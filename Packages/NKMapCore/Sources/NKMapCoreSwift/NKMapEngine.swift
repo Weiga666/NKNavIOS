@@ -646,40 +646,69 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         basePreferences: NKRoutePreferences
     ) async -> [NKCalculatedRoute] {
         await runConcurrentRead { [self] () -> [NKCalculatedRoute] in
-            var candidates: [NKCalculatedRoute] = []
-            if let primary = calculateRouteSync(
-                from: origin, to: destination, originHeadingDegrees: originHeadingDegrees,
-                preferences: basePreferences, strategyLabel: "最快推薦"
-            ) {
-                candidates.append(primary)
-            }
-            if !basePreferences.fewerTrafficLights {
-                var lowLight = basePreferences
-                lowLight.fewerTrafficLights = true
-                if let r2 = calculateRouteSync(
-                    from: origin, to: destination, originHeadingDegrees: originHeadingDegrees,
-                    preferences: lowLight, strategyLabel: "少紅綠燈"
-                ) {
-                    if candidates.first?.trafficLightCount != r2.trafficLightCount ||
-                       abs((candidates.first?.totalDistanceMeters ?? 0) - r2.totalDistanceMeters) > 120 {
-                        candidates.append(r2)
-                    }
-                }
-            }
-            if basePreferences.vehicle == .car && !basePreferences.avoidTolls {
-                var noToll = basePreferences
-                noToll.avoidTolls = true
-                if let r3 = calculateRouteSync(
-                    from: origin, to: destination, originHeadingDegrees: originHeadingDegrees,
-                    preferences: noToll, strategyLabel: "避開收費"
-                ) {
-                    if abs((candidates.first?.totalDistanceMeters ?? 0) - r3.totalDistanceMeters) > 250 {
-                        candidates.append(r3)
-                    }
-                }
-            }
-            return candidates
+            calculateRouteAlternativesSync(
+                from: origin,
+                to: destination,
+                originHeadingDegrees: originHeadingDegrees,
+                basePreferences: basePreferences
+            )
         }
+    }
+
+    private func calculateRouteAlternativesSync(
+        from origin: CLLocationCoordinate2D,
+        to destination: CLLocationCoordinate2D,
+        originHeadingDegrees: Double?,
+        basePreferences: NKRoutePreferences
+    ) -> [NKCalculatedRoute] {
+        var candidates: [NKCalculatedRoute] = []
+        if let primary = calculateRouteSync(
+            from: origin,
+            to: destination,
+            originHeadingDegrees: originHeadingDegrees,
+            preferences: basePreferences,
+            strategyLabel: "最快推薦"
+        ) {
+            candidates.append(primary)
+        }
+
+        let baseDistMeters: Double = candidates.first?.totalDistanceMeters ?? 0.0
+        let baseLightCount: UInt32? = candidates.first?.trafficLightCount
+
+        if !basePreferences.fewerTrafficLights {
+            var lowLight = basePreferences
+            lowLight.fewerTrafficLights = true
+            if let r2 = calculateRouteSync(
+                from: origin,
+                to: destination,
+                originHeadingDegrees: originHeadingDegrees,
+                preferences: lowLight,
+                strategyLabel: "少紅綠燈"
+            ) {
+                let distDiff: Double = Swift.abs(baseDistMeters - r2.totalDistanceMeters)
+                if baseLightCount != r2.trafficLightCount || distDiff > 120.0 {
+                    candidates.append(r2)
+                }
+            }
+        }
+
+        if basePreferences.vehicle == .car && !basePreferences.avoidTolls {
+            var noToll = basePreferences
+            noToll.avoidTolls = true
+            if let r3 = calculateRouteSync(
+                from: origin,
+                to: destination,
+                originHeadingDegrees: originHeadingDegrees,
+                preferences: noToll,
+                strategyLabel: "避開收費"
+            ) {
+                let distDiff: Double = Swift.abs(baseDistMeters - r3.totalDistanceMeters)
+                if distDiff > 250.0 {
+                    candidates.append(r3)
+                }
+            }
+        }
+        return candidates
     }
 
     // MARK: - Heading & Curve-Aware Map-Matching (DEF-01 & DEF-03)
