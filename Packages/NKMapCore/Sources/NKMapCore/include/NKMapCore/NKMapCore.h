@@ -10,6 +10,7 @@
 #include "NKMapCore/SpeedCamera.hpp"
 #include "NKMapCore/VectorTileEncoder.hpp"
 
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,6 +18,13 @@
 namespace nkmap {
 
 using ByteVector = std::vector<uint8_t>;
+
+// Safe Swift 6 C++ Interop bulk byte copy without exposing an interior pointer (`SWIFT_RETURNS_INDEPENDENT_VALUE` safe)
+inline void copyBytesOut(const ByteVector& src, uint8_t* dst, size_t count) noexcept {
+    if (dst != nullptr && count > 0 && count <= src.size()) {
+        std::memcpy(dst, src.data(), count);
+    }
+}
 
 // Swift 6 C++ Interop friendly engine facade (copyable PIMPL handle + POD/std::string/std::vector value APIs)
 class NKMapContext {

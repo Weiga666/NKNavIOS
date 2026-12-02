@@ -466,17 +466,23 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
     }
 
     private func runConcurrentRead<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
-        await withCheckedContinuation { continuation in
-            engineQueue.async {
-                continuation.resume(returning: work())
+        await withCheckedContinuation { (continuation: CheckedContinuation<T, Never>) in
+            engineQueue.async { [self] in
+                pthread_rwlock_rdlock(&rwLock)
+                let result = work()
+                pthread_rwlock_unlock(&rwLock)
+                continuation.resume(returning: result)
             }
         }
     }
 
     private func runExclusiveWrite<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
-        await withCheckedContinuation { continuation in
-            engineQueue.async(flags: .barrier) {
-                continuation.resume(returning: work())
+        await withCheckedContinuation { (continuation: CheckedContinuation<T, Never>) in
+            engineQueue.async(flags: .barrier) { [self] in
+                pthread_rwlock_wrlock(&rwLock)
+                let result = work()
+                pthread_rwlock_unlock(&rwLock)
+                continuation.resume(returning: result)
             }
         }
     }
@@ -486,22 +492,18 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
     }
 
     public func openMapDirectory(at directoryURL: URL) async -> Bool {
-        await runExclusiveWrite { [self] in
-            withWriteLock {
-                let pathStr = std.string(directoryURL.path(percentEncoded: false))
-                let ok = ctx.openMapDirectory(pathStr)
-                storedMapRootURL = ok ? directoryURL : nil
-                return ok
-            }
+        await runExclusiveWrite { [self] () -> Bool in
+            let pathStr = std.string(directoryURL.path(percentEncoded: false))
+            let ok = ctx.openMapDirectory(pathStr)
+            storedMapRootURL = ok ? directoryURL : nil
+            return ok
         }
     }
 
     public func close() async {
-        await runExclusiveWrite { [self] in
-            withWriteLock {
-                ctx.close()
-                storedMapRootURL = nil
-            }
+        await runExclusiveWrite { [self] () -> Void in
+            ctx.close()
+            storedMapRootURL = nil
         }
     }
 
@@ -510,17 +512,15 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
     }
 
     public func diagnostics() async -> NKMapDiagnostics {
-        await runConcurrentRead { [self] in
-            withReadLock {
-                NKMapDiagnostics(
-                    roadLinks: Int(ctx.roadLinkCount()),
-                    roadNodes: Int(ctx.roadNodeCount()),
-                    doorplates: ctx.doorplateCount(),
-                    pois: ctx.poiCount(),
-                    speedCameras: Int(ctx.speedCameraCount()),
-                    voiceClips: Int(ctx.voiceClipCount())
-                )
-            }
+        await runConcurrentRead { [self] () -> NKMapDiagnostics in
+            NKMapDiagnostics(
+                roadLinks: Int(ctx.roadLinkCount()),
+                roadNodes: Int(ctx.roadNodeCount()),
+                doorplates: ctx.doorplateCount(),
+                pois: ctx.poiCount(),
+                speedCameras: Int(ctx.speedCameraCount()),
+                voiceClips: Int(ctx.voiceClipCount())
+            )
         }
     }
 
@@ -534,19 +534,24 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
 
     @inline(__always)
     private static func copyByteVector(_ vec: nkmap.ByteVector) -> Data? {
-        guard !vec.empty(), let ptr = vec.data() else { return nil }
-        return Data(bytes: ptr, count: Int(vec.size()))
+        let count = Int(vec.size())
+        guard count > 0 else { return nil }
+        var out = Data(count: count)
+        out.withUnsafeMutableBytes { rawBuf in
+            if let dst = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) {
+                nkmap.copyBytesOut(vec, dst, vec.size())
+            }
+        }
+        return out
     }
 
     // MARK: - Parallel On-the-Fly MapLibre Metal MVT v2.1 Tile Generation
 
     public func vectorTileMvtData(z: Int32, x: Int32, y: Int32) async -> Data {
-        await runConcurrentRead { [self] in
-            withReadLock {
-                guard ctx.isOpen() else { return Data() }
-                let vec = ctx.getVectorTileMvt(z, x, y)
-                return Self.copyByteVector(vec) ?? Data()
-            }
+        await runConcurrentRead { [self] () -> Data in
+            guard ctx.isOpen() else { return Data() }
+            let vec = ctx.getVectorTileMvt(z, x, y)
+            return Self.copyByteVector(vec) ?? Data()
         }
     }
 
@@ -559,16 +564,14 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         preferences: NKRoutePreferences,
         strategyLabel: String = "推薦路線"
     ) async -> NKCalculatedRoute? {
-        await runConcurrentRead { [self] in
-            withReadLock {
-                calculateRouteSync(
-                    from: origin,
-                    to: destination,
-                    originHeadingDegrees: originHeadingDegrees,
-                    preferences: preferences,
-                    strategyLabel: strategyLabel
-                )
-            }
+        await runConcurrentRead { [self] () -> NKCalculatedRoute? in
+            calculateRouteSync(
+                from: origin,
+                to: destination,
+                originHeadingDegrees: originHeadingDegrees,
+                preferences: preferences,
+                strategyLabel: strategyLabel
+            )
         }
     }
 
@@ -642,42 +645,40 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         originHeadingDegrees: Double? = nil,
         basePreferences: NKRoutePreferences
     ) async -> [NKCalculatedRoute] {
-        await runConcurrentRead { [self] in
-            withReadLock {
-                var candidates: [NKCalculatedRoute] = []
-                if let primary = calculateRouteSync(
-                    from: origin, to: destination, originHeadingDegrees: originHeadingDegrees,
-                    preferences: basePreferences, strategyLabel: "最快推薦"
-                ) {
-                    candidates.append(primary)
-                }
-                if !basePreferences.fewerTrafficLights {
-                    var lowLight = basePreferences
-                    lowLight.fewerTrafficLights = true
-                    if let r2 = calculateRouteSync(
-                        from: origin, to: destination, originHeadingDegrees: originHeadingDegrees,
-                        preferences: lowLight, strategyLabel: "少紅綠燈"
-                    ) {
-                        if candidates.first?.trafficLightCount != r2.trafficLightCount ||
-                           abs((candidates.first?.totalDistanceMeters ?? 0) - r2.totalDistanceMeters) > 120 {
-                            candidates.append(r2)
-                        }
-                    }
-                }
-                if basePreferences.vehicle == .car && !basePreferences.avoidTolls {
-                    var noToll = basePreferences
-                    noToll.avoidTolls = true
-                    if let r3 = calculateRouteSync(
-                        from: origin, to: destination, originHeadingDegrees: originHeadingDegrees,
-                        preferences: noToll, strategyLabel: "避開收費"
-                    ) {
-                        if abs((candidates.first?.totalDistanceMeters ?? 0) - r3.totalDistanceMeters) > 250 {
-                            candidates.append(r3)
-                        }
-                    }
-                }
-                return candidates
+        await runConcurrentRead { [self] () -> [NKCalculatedRoute] in
+            var candidates: [NKCalculatedRoute] = []
+            if let primary = calculateRouteSync(
+                from: origin, to: destination, originHeadingDegrees: originHeadingDegrees,
+                preferences: basePreferences, strategyLabel: "最快推薦"
+            ) {
+                candidates.append(primary)
             }
+            if !basePreferences.fewerTrafficLights {
+                var lowLight = basePreferences
+                lowLight.fewerTrafficLights = true
+                if let r2 = calculateRouteSync(
+                    from: origin, to: destination, originHeadingDegrees: originHeadingDegrees,
+                    preferences: lowLight, strategyLabel: "少紅綠燈"
+                ) {
+                    if candidates.first?.trafficLightCount != r2.trafficLightCount ||
+                       abs((candidates.first?.totalDistanceMeters ?? 0) - r2.totalDistanceMeters) > 120 {
+                        candidates.append(r2)
+                    }
+                }
+            }
+            if basePreferences.vehicle == .car && !basePreferences.avoidTolls {
+                var noToll = basePreferences
+                noToll.avoidTolls = true
+                if let r3 = calculateRouteSync(
+                    from: origin, to: destination, originHeadingDegrees: originHeadingDegrees,
+                    preferences: noToll, strategyLabel: "避開收費"
+                ) {
+                    if abs((candidates.first?.totalDistanceMeters ?? 0) - r3.totalDistanceMeters) > 250 {
+                        candidates.append(r3)
+                    }
+                }
+            }
+            return candidates
         }
     }
 
@@ -690,61 +691,57 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         layerLock: NKRoadLayerLock,
         unlockBigBikeFreeway: Bool = false
     ) async -> NKRoadSnapInfo? {
-        await runConcurrentRead { [self] in
-            withReadLock {
-                guard ctx.isOpen() else { return nil }
-                let pos = Self.makeWgs(coordinate)
-                let hasHdg = (headingDegrees != nil && headingDegrees! >= 0)
-                let snap = ctx.snapLocation(
-                    pos,
-                    vehicle.cxxValue,
-                    layerLock.cxxValue,
-                    hasHdg,
-                    headingDegrees ?? 0.0,
-                    unlockBigBikeFreeway
-                )
-                guard snap.distance_m >= 0 else { return nil }
+        await runConcurrentRead { [self] () -> NKRoadSnapInfo? in
+            guard ctx.isOpen() else { return nil }
+            let pos = Self.makeWgs(coordinate)
+            let hasHdg = (headingDegrees != nil && headingDegrees! >= 0)
+            let snap = ctx.snapLocation(
+                pos,
+                vehicle.cxxValue,
+                layerLock.cxxValue,
+                hasHdg,
+                headingDegrees ?? 0.0,
+                unlockBigBikeFreeway
+            )
+            guard snap.distance_m >= 0 else { return nil }
 
-                return NKRoadSnapInfo(
-                    globalLinkID: snap.global_link_id,
-                    snappedCoordinate: CLLocationCoordinate2D(
-                        latitude: snap.snapped_wgs84.lat,
-                        longitude: snap.snapped_wgs84.lon
-                    ),
-                    distanceMeters: snap.distance_m,
-                    roadHeadingDegrees: snap.road_heading_deg,
-                    roadName: String(snap.road_name),
-                    speedLimitKmh: Int(snap.speed_limit_kmh),
-                    isElevated: snap.is_elevated,
-                    isTunnel: snap.is_tunnel,
-                    hasParallelElevatedOrSurface: snap.has_parallel_elevated_or_surface
-                )
-            }
+            return NKRoadSnapInfo(
+                globalLinkID: snap.global_link_id,
+                snappedCoordinate: CLLocationCoordinate2D(
+                    latitude: snap.snapped_wgs84.lat,
+                    longitude: snap.snapped_wgs84.lon
+                ),
+                distanceMeters: snap.distance_m,
+                roadHeadingDegrees: snap.road_heading_deg,
+                roadName: String(snap.road_name),
+                speedLimitKmh: Int(snap.speed_limit_kmh),
+                isElevated: snap.is_elevated,
+                isTunnel: snap.is_tunnel,
+                hasParallelElevatedOrSurface: snap.has_parallel_elevated_or_surface
+            )
         }
     }
 
     // MARK: - Offline Taiwan Doorplate / POI / Intersection Search
 
     public func searchAddress(_ query: String, limit: Int = 25) async -> [NKAddressItem] {
-        await runConcurrentRead { [self] in
-            withReadLock {
-                guard ctx.isOpen() else { return [] }
-                let vec = ctx.searchAddress(std.string(query), limit)
-                var out: [NKAddressItem] = []
-                out.reserveCapacity(vec.size())
-                for i in 0..<vec.size() {
-                    let item = vec[i]
-                    out.append(NKAddressItem(
-                        fullAddress: String(item.full_address),
-                        county: String(item.county),
-                        town: String(item.town),
-                        road: String(item.road),
-                        doorplate: String(item.doorplate),
-                        coordinate: CLLocationCoordinate2D(latitude: item.wgs84.lat, longitude: item.wgs84.lon)
-                    ))
-                }
-                return out
+        await runConcurrentRead { [self] () -> [NKAddressItem] in
+            guard ctx.isOpen() else { return [] }
+            let vec = ctx.searchAddress(std.string(query), limit)
+            var out: [NKAddressItem] = []
+            out.reserveCapacity(vec.size())
+            for i in 0..<vec.size() {
+                let item = vec[i]
+                out.append(NKAddressItem(
+                    fullAddress: String(item.full_address),
+                    county: String(item.county),
+                    town: String(item.town),
+                    road: String(item.road),
+                    doorplate: String(item.doorplate),
+                    coordinate: CLLocationCoordinate2D(latitude: item.wgs84.lat, longitude: item.wgs84.lon)
+                ))
             }
+            return out
         }
     }
 
@@ -754,27 +751,25 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         radiusMeters: Double = 5000,
         limit: Int = 30
     ) async -> [NKPoiItem] {
-        await runConcurrentRead { [self] in
-            withReadLock {
-                guard ctx.isOpen() else { return [] }
-                let c = Self.makeWgs(center)
-                let vec = ctx.searchPoi(std.string(keyword), c, radiusMeters, limit)
-                var out: [NKPoiItem] = []
-                out.reserveCapacity(vec.size())
-                for i in 0..<vec.size() {
-                    let p = vec[i]
-                    out.append(NKPoiItem(
-                        id: p.poi_id,
-                        name: String(p.name),
-                        branchName: String(p.branch_or_alias),
-                        address: String(p.full_address),
-                        phone: String(p.phone),
-                        distanceMeters: p.distance_m,
-                        coordinate: CLLocationCoordinate2D(latitude: p.wgs84.lat, longitude: p.wgs84.lon)
-                    ))
-                }
-                return out
+        await runConcurrentRead { [self] () -> [NKPoiItem] in
+            guard ctx.isOpen() else { return [] }
+            let c = Self.makeWgs(center)
+            let vec = ctx.searchPoi(std.string(keyword), c, radiusMeters, limit)
+            var out: [NKPoiItem] = []
+            out.reserveCapacity(vec.size())
+            for i in 0..<vec.size() {
+                let p = vec[i]
+                out.append(NKPoiItem(
+                    id: p.poi_id,
+                    name: String(p.name),
+                    branchName: String(p.branch_or_alias),
+                    address: String(p.full_address),
+                    phone: String(p.phone),
+                    distanceMeters: p.distance_m,
+                    coordinate: CLLocationCoordinate2D(latitude: p.wgs84.lat, longitude: p.wgs84.lon)
+                ))
             }
+            return out
         }
     }
 
@@ -783,23 +778,21 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         roadB: String,
         areaHint: String = ""
     ) async -> [NKIntersectionItem] {
-        await runConcurrentRead { [self] in
-            withReadLock {
-                guard ctx.isOpen() else { return [] }
-                let vec = ctx.searchIntersection(std.string(roadA), std.string(roadB), std.string(areaHint))
-                var out: [NKIntersectionItem] = []
-                out.reserveCapacity(vec.size())
-                for i in 0..<vec.size() {
-                    let it = vec[i]
-                    out.append(NKIntersectionItem(
-                        description: String(it.description),
-                        roadA: String(it.road_a),
-                        roadB: String(it.road_b),
-                        coordinate: CLLocationCoordinate2D(latitude: it.wgs84.lat, longitude: it.wgs84.lon)
-                    ))
-                }
-                return out
+        await runConcurrentRead { [self] () -> [NKIntersectionItem] in
+            guard ctx.isOpen() else { return [] }
+            let vec = ctx.searchIntersection(std.string(roadA), std.string(roadB), std.string(areaHint))
+            var out: [NKIntersectionItem] = []
+            out.reserveCapacity(vec.size())
+            for i in 0..<vec.size() {
+                let it = vec[i]
+                out.append(NKIntersectionItem(
+                    description: String(it.description),
+                    roadA: String(it.road_a),
+                    roadB: String(it.road_b),
+                    coordinate: CLLocationCoordinate2D(latitude: it.wgs84.lat, longitude: it.wgs84.lon)
+                ))
             }
+            return out
         }
     }
 
@@ -811,28 +804,26 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         speedKmh: Double,
         lookaheadMeters: Double = 850
     ) async -> [NKSpeedCameraAlert] {
-        await runConcurrentRead { [self] in
-            withReadLock {
-                guard ctx.isOpen() else { return [] }
-                let p = Self.makeWgs(coordinate)
-                let vec = ctx.getApproachingCameras(p, headingDegrees, speedKmh, lookaheadMeters)
-                var out: [NKSpeedCameraAlert] = []
-                out.reserveCapacity(vec.size())
-                for i in 0..<vec.size() {
-                    let a = vec[i]
-                    out.append(NKSpeedCameraAlert(
-                        id: a.camera.camera_id,
-                        coordinate: CLLocationCoordinate2D(latitude: a.camera.wgs84.lat, longitude: a.camera.wgs84.lon),
-                        distanceMeters: a.distance_m,
-                        speedLimitKmh: Int(a.camera.speed_limit_kmh),
-                        category: a.camera.category,
-                        extraZoneLengthMeters: Int(a.camera.extra_length_m),
-                        isOverspeed: a.is_overspeed,
-                        overspeedDeltaKmh: a.overspeed_kmh
-                    ))
-                }
-                return out
+        await runConcurrentRead { [self] () -> [NKSpeedCameraAlert] in
+            guard ctx.isOpen() else { return [] }
+            let p = Self.makeWgs(coordinate)
+            let vec = ctx.getApproachingCameras(p, headingDegrees, speedKmh, lookaheadMeters)
+            var out: [NKSpeedCameraAlert] = []
+            out.reserveCapacity(vec.size())
+            for i in 0..<vec.size() {
+                let a = vec[i]
+                out.append(NKSpeedCameraAlert(
+                    id: a.camera.camera_id,
+                    coordinate: CLLocationCoordinate2D(latitude: a.camera.wgs84.lat, longitude: a.camera.wgs84.lon),
+                    distanceMeters: a.distance_m,
+                    speedLimitKmh: Int(a.camera.speed_limit_kmh),
+                    category: a.camera.category,
+                    extraZoneLengthMeters: Int(a.camera.extra_length_m),
+                    isOverspeed: a.is_overspeed,
+                    overspeedDeltaKmh: a.overspeed_kmh
+                ))
             }
+            return out
         }
     }
 
@@ -844,55 +835,49 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         currTime: TimeInterval,
         currSpeedKmh: Double
     ) async -> [NKVirtualGateEvent] {
-        await runConcurrentRead { [self] in
-            withReadLock {
-                guard ctx.isOpen() else { return [] }
-                let p0 = Self.makeWgs(prevCoord)
-                let p1 = Self.makeWgs(currCoord)
-                let vec = ctx.evaluateVirtualGate(p0, prevTime, prevSpeedKmh, p1, currTime, currSpeedKmh)
-                var out: [NKVirtualGateEvent] = []
-                out.reserveCapacity(vec.size())
-                for i in 0..<vec.size() {
-                    let ev = vec[i]
-                    out.append(NKVirtualGateEvent(
-                        id: UUID(),
-                        cameraID: ev.camera_id,
-                        latitude: ev.camera_location.lat,
-                        longitude: ev.camera_location.lon,
-                        crossingTimestamp: ev.timestamp_sec,
-                        passSpeedKmh: ev.pass_speed_kmh,
-                        speedLimitKmh: Int(ev.speed_limit_kmh),
-                        speedDeltaKmh: ev.speed_delta_kmh,
-                        lateralOffsetMeters: ev.lateral_offset_m,
-                        category: ev.category,
-                        zoneLengthMeters: Int(ev.extra_length_m)
-                    ))
-                }
-                return out
+        await runConcurrentRead { [self] () -> [NKVirtualGateEvent] in
+            guard ctx.isOpen() else { return [] }
+            let p0 = Self.makeWgs(prevCoord)
+            let p1 = Self.makeWgs(currCoord)
+            let vec = ctx.evaluateVirtualGate(p0, prevTime, prevSpeedKmh, p1, currTime, currSpeedKmh)
+            var out: [NKVirtualGateEvent] = []
+            out.reserveCapacity(vec.size())
+            for i in 0..<vec.size() {
+                let ev = vec[i]
+                out.append(NKVirtualGateEvent(
+                    id: UUID(),
+                    cameraID: ev.camera_id,
+                    latitude: ev.camera_location.lat,
+                    longitude: ev.camera_location.lon,
+                    crossingTimestamp: ev.timestamp_sec,
+                    passSpeedKmh: ev.pass_speed_kmh,
+                    speedLimitKmh: Int(ev.speed_limit_kmh),
+                    speedDeltaKmh: ev.speed_delta_kmh,
+                    lateralOffsetMeters: ev.lateral_offset_m,
+                    category: ev.category,
+                    zoneLengthMeters: Int(ev.extra_length_m)
+                ))
             }
+            return out
         }
     }
 
     // MARK: - Zero-Copy PNG / WAV / Live CCTV Assets
 
     public func junctionImagePngData(named name: String, underpass: Bool = false) async -> Data? {
-        await runConcurrentRead { [self] in
-            withReadLock {
-                guard ctx.isOpen() else { return nil }
-                let vec = ctx.copyJunctionPng(std.string(name), underpass)
-                return Self.copyByteVector(vec)
-            }
+        await runConcurrentRead { [self] () -> Data? in
+            guard ctx.isOpen() else { return nil }
+            let vec = ctx.copyJunctionPng(std.string(name), underpass)
+            return Self.copyByteVector(vec)
         }
     }
 
     public func defaultVoiceWavData(semanticCode: UInt32) async -> Data? {
-        await runConcurrentRead { [self] in
-            withReadLock {
-                guard ctx.isOpen() else { return nil }
-                let resolved = NKVoiceSlotCatalog.gsdFallbackCode(for: semanticCode)
-                let vec = ctx.copyDefaultVoiceWav(resolved)
-                return Self.copyByteVector(vec)
-            }
+        await runConcurrentRead { [self] () -> Data? in
+            guard ctx.isOpen() else { return nil }
+            let resolved = NKVoiceSlotCatalog.gsdFallbackCode(for: semanticCode)
+            let vec = ctx.copyDefaultVoiceWav(resolved)
+            return Self.copyByteVector(vec)
         }
     }
 
@@ -900,27 +885,25 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         at center: CLLocationCoordinate2D,
         radiusMeters: Double = 2500
     ) async -> [NKCctvStationItem] {
-        await runConcurrentRead { [self] in
-            withReadLock {
-                guard ctx.isOpen() else { return [] }
-                let c = Self.makeWgs(center)
-                let vec = ctx.findNearbyCctv(c, radiusMeters)
-                var out: [NKCctvStationItem] = []
-                out.reserveCapacity(vec.size())
-                for i in 0..<vec.size() {
-                    let st = vec[i]
-                    let code = String(st.stream_id)
-                    out.append(NKCctvStationItem(
-                        id: "\(code)-\(i)",
-                        name: String(st.name),
-                        streamCode: code,
-                        coordinate: CLLocationCoordinate2D(latitude: st.wgs84.lat, longitude: st.wgs84.lon),
-                        mileageMeters: st.mileage_m,
-                        isExit: st.is_exit
-                    ))
-                }
-                return out
+        await runConcurrentRead { [self] () -> [NKCctvStationItem] in
+            guard ctx.isOpen() else { return [] }
+            let c = Self.makeWgs(center)
+            let vec = ctx.findNearbyCctv(c, radiusMeters)
+            var out: [NKCctvStationItem] = []
+            out.reserveCapacity(vec.size())
+            for i in 0..<vec.size() {
+                let st = vec[i]
+                let code = String(st.stream_id)
+                out.append(NKCctvStationItem(
+                    id: "\(code)-\(i)",
+                    name: String(st.name),
+                    streamCode: code,
+                    coordinate: CLLocationCoordinate2D(latitude: st.wgs84.lat, longitude: st.wgs84.lon),
+                    mileageMeters: st.mileage_m,
+                    isExit: st.is_exit
+                ))
             }
+            return out
         }
     }
 }
