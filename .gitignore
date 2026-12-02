@@ -1,0 +1,27 @@
+# Xcode / SwiftPM / Build Artifacts
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+build/
+.build/
+.swiftpm/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Large Local Map Dataset (never upload 2.8 GB MAP.zip to Git!)
+MAP/
+MAP.zip
+*.dbz
+*.uib
+*.GSD
+*.nkbak
+*.nvpack
+
+# OS Junk
+.DS_Store
+Thumbs.db
+
+__pycache__/
+*.pyc

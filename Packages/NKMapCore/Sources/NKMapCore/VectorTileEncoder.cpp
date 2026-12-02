@@ -1,0 +1,726 @@
+#include "NKMapCore/VectorTileEncoder.hpp"
+#include "NKMapCore/FourKzVfs.hpp"
+#include "NKMapCore/ZlibCompat.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <unordered_map>
+
+namespace nkmap {
+
+namespace {
+
+// ============================================================================
+// Zero-Dependency Mapbox Vector Tile v2.1 Protobuf Wire Writer
+// ============================================================================
+
+inline void writeVarint(std::vector<uint8_t>& buf, uint64_t val) {
+    while (val >= 0x80u) {
+        buf.push_back(static_cast<uint8_t>((val & 0x7Fu) | 0x80u));
+        val >>= 7;
+    }
+    buf.push_back(static_cast<uint8_t>(val));
+}
+
+inline uint32_t zigZag32(int32_t n) noexcept {
+    return (static_cast<uint32_t>(n) << 1) ^ static_cast<uint32_t>(n >> 31);
+}
+
+inline void writeTagAndBytes(std::vector<uint8_t>& buf, uint32_t field_num, const void* data, size_t len) {
+    writeVarint(buf, (static_cast<uint64_t>(field_num) << 3) | 2u);
+    writeVarint(buf, len);
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    buf.insert(buf.end(), bytes, bytes + len);
+}
+
+struct MvtValue {
+    enum class Kind : uint8_t { String, Float, Int } kind = Kind::String;
+    std::string str_val;
+    float flt_val = 0.0f;
+    int64_t int_val = 0;
+
+    bool operator<(const MvtValue& o) const {
+        if (kind != o.kind) return kind < o.kind;
+        switch (kind) {
+            case Kind::String: return str_val < o.str_val;
+            case Kind::Float: return flt_val < o.flt_val;
+            case Kind::Int: return int_val < o.int_val;
+        }
+        return false;
+    }
+};
+
+class MvtLayerBuilder {
+public:
+    MvtLayerBuilder(std::string name, uint32_t extent)
+        : name_(std::move(name)), extent_(extent) {}
+
+    bool empty() const noexcept { return features_.empty(); }
+    size_t featureCount() const noexcept { return features_.size(); }
+
+    uint32_t internKey(const std::string& k) {
+        auto it = key_index_.find(k);
+        if (it != key_index_.end()) return it->second;
+        const uint32_t idx = static_cast<uint32_t>(keys_.size());
+        keys_.push_back(k);
+        key_index_.emplace(k, idx);
+        return idx;
+    }
+
+    uint32_t internString(const std::string& s) {
+        MvtValue v{MvtValue::Kind::String, s, 0.0f, 0};
+        return internVal(v);
+    }
+
+    uint32_t internFloat(float f) {
+        // Round to 0.1m precision to deduplicate building heights cleanly
+        const float rounded = std::round(f * 10.0f) / 10.0f;
+        MvtValue v{MvtValue::Kind::Float, {}, rounded, 0};
+        return internVal(v);
+    }
+
+    uint32_t internInt(int64_t n) {
+        MvtValue v{MvtValue::Kind::Int, {}, 0.0f, n};
+        return internVal(v);
+    }
+
+    void addPointFeature(int32_t px, int32_t py, const std::vector<uint32_t>& kv_tags) {
+        std::vector<uint32_t> geom;
+        geom.reserve(3);
+        geom.push_back(1u | (1u << 3)); // MoveTo(1)
+        geom.push_back(zigZag32(px));
+        geom.push_back(zigZag32(py));
+        emitFeature(1 /* POINT */, geom, kv_tags);
+    }
+
+    void addLineStringFeature(const std::vector<std::pair<int32_t, int32_t>>& pts,
+                              const std::vector<uint32_t>& kv_tags) {
+        std::vector<std::pair<int32_t, int32_t>> clean;
+        clean.reserve(pts.size());
+        for (const auto& p : pts) {
+            if (clean.empty() || clean.back() != p) {
+                clean.push_back(p);
+            }
+        }
+        if (clean.size() < 2) return;
+
+        std::vector<uint32_t> geom;
+        geom.reserve(2 + clean.size() * 2);
+        geom.push_back(1u | (1u << 3)); // MoveTo(1)
+        geom.push_back(zigZag32(clean[0].first));
+        geom.push_back(zigZag32(clean[0].second));
+        geom.push_back(2u | (static_cast<uint32_t>(clean.size() - 1) << 3)); // LineTo(N-1)
+        int32_t cx = clean[0].first;
+        int32_t cy = clean[0].second;
+        for (size_t i = 1; i < clean.size(); ++i) {
+            const int32_t dx = clean[i].first - cx;
+            const int32_t dy = clean[i].second - cy;
+            geom.push_back(zigZag32(dx));
+            geom.push_back(zigZag32(dy));
+            cx = clean[i].first;
+            cy = clean[i].second;
+        }
+        emitFeature(2 /* LINESTRING */, geom, kv_tags);
+    }
+
+    // Encode triangulated polygon or 3D building mesh into MVT exterior CW rings
+    void addTriangulatedPolygonFeature(const std::vector<std::pair<int32_t, int32_t>>& verts,
+                                       const std::vector<uint16_t>& indices,
+                                       const std::vector<uint32_t>& kv_tags) {
+        if (verts.size() < 3 || indices.size() < 3) return;
+
+        // Extract outer boundary half-edges (edges whose reverse is not present)
+        std::map<std::pair<uint16_t, uint16_t>, int> edge_counts;
+        for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+            const uint16_t a = indices[i];
+            const uint16_t b = indices[i + 1];
+            const uint16_t c = indices[i + 2];
+            if (a >= verts.size() || b >= verts.size() || c >= verts.size()) continue;
+            if (a == b || b == c || c == a) continue;
+            edge_counts[{a, b}]++;
+            edge_counts[{b, c}]++;
+            edge_counts[{c, a}]++;
+        }
+
+        std::unordered_map<uint16_t, uint16_t> next_v;
+        bool simple_boundary = true;
+        for (const auto& [e, cnt] : edge_counts) {
+            auto rev = edge_counts.find({e.second, e.first});
+            const int rev_cnt = (rev != edge_counts.end()) ? rev->second : 0;
+            if (cnt > rev_cnt) {
+                if (next_v.find(e.first) != next_v.end()) {
+                    simple_boundary = false;
+                    break;
+                }
+                next_v[e.first] = e.second;
+            }
+        }
+
+        std::vector<std::vector<std::pair<int32_t, int32_t>>> rings;
+        if (simple_boundary && next_v.size() >= 3) {
+            while (!next_v.empty()) {
+                const uint16_t start = next_v.begin()->first;
+                uint16_t cur = start;
+                std::vector<std::pair<int32_t, int32_t>> ring;
+                while (true) {
+                    auto it = next_v.find(cur);
+                    if (it == next_v.end()) break;
+                    const uint16_t nxt = it->second;
+                    next_v.erase(it);
+                    if (ring.empty() || ring.back() != verts[cur]) {
+                        ring.push_back(verts[cur]);
+                    }
+                    cur = nxt;
+                    if (cur == start) break;
+                }
+                if (ring.size() >= 3 && ring.front() == ring.back()) {
+                    ring.pop_back();
+                }
+                if (ring.size() >= 3) {
+                    rings.push_back(std::move(ring));
+                }
+            }
+        }
+
+        // Fallback to per-triangle exterior rings if boundary has pinched vertices
+        if (rings.empty()) {
+            for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+                const uint16_t a = indices[i], b = indices[i + 1], c = indices[i + 2];
+                if (a >= verts.size() || b >= verts.size() || c >= verts.size()) continue;
+                if (verts[a] == verts[b] || verts[b] == verts[c] || verts[c] == verts[a]) continue;
+                rings.push_back({verts[a], verts[b], verts[c]});
+            }
+        }
+
+        std::vector<uint32_t> geom;
+        int32_t cx = 0, cy = 0;
+        for (auto& ring : rings) {
+            // MVT v2.1 exterior ring requires positive signed shoelace area in Y-down tile coords
+            int64_t area2 = 0;
+            for (size_t i = 0; i < ring.size(); ++i) {
+                const auto& p0 = ring[i];
+                const auto& p1 = ring[(i + 1) % ring.size()];
+                area2 += static_cast<int64_t>(p0.first) * p1.second -
+                         static_cast<int64_t>(p1.first) * p0.second;
+            }
+            if (area2 == 0) continue;
+            if (area2 < 0) {
+                std::reverse(ring.begin(), ring.end());
+            }
+
+            geom.push_back(1u | (1u << 3)); // MoveTo(1)
+            geom.push_back(zigZag32(ring[0].first - cx));
+            geom.push_back(zigZag32(ring[0].second - cy));
+            cx = ring[0].first;
+            cy = ring[0].second;
+
+            geom.push_back(2u | (static_cast<uint32_t>(ring.size() - 1) << 3)); // LineTo(N-1)
+            for (size_t i = 1; i < ring.size(); ++i) {
+                geom.push_back(zigZag32(ring[i].first - cx));
+                geom.push_back(zigZag32(ring[i].second - cy));
+                cx = ring[i].first;
+                cy = ring[i].second;
+            }
+            geom.push_back(7u | (1u << 3)); // ClosePath(1)
+        }
+
+        if (!geom.empty()) {
+            emitFeature(3 /* POLYGON */, geom, kv_tags);
+        }
+    }
+
+    void appendToTileBuffer(std::vector<uint8_t>& tile_buf) const {
+        if (features_.empty()) return;
+
+        std::vector<uint8_t> layer_buf;
+        layer_buf.reserve(256 + features_.size() * 48);
+
+        // required uint32 version = 15 (tag 0x78) -> 2
+        layer_buf.push_back(0x78);
+        layer_buf.push_back(0x02);
+
+        // required string name = 1
+        writeTagAndBytes(layer_buf, 1, name_.data(), name_.size());
+
+        // repeated Feature features = 2
+        for (const auto& f : features_) {
+            writeTagAndBytes(layer_buf, 2, f.data(), f.size());
+        }
+
+        // repeated string keys = 3
+        for (const auto& k : keys_) {
+            writeTagAndBytes(layer_buf, 3, k.data(), k.size());
+        }
+
+        // repeated Value values = 4
+        std::vector<uint8_t> val_buf;
+        for (const auto& v : values_) {
+            val_buf.clear();
+            switch (v.kind) {
+                case MvtValue::Kind::String:
+                    writeTagAndBytes(val_buf, 1, v.str_val.data(), v.str_val.size());
+                    break;
+                case MvtValue::Kind::Float:
+                    val_buf.push_back((2u << 3) | 5u);
+                    val_buf.resize(val_buf.size() + 4);
+                    std::memcpy(val_buf.data() + val_buf.size() - 4, &v.flt_val, 4);
+                    break;
+                case MvtValue::Kind::Int:
+                    val_buf.push_back((4u << 3) | 0u);
+                    writeVarint(val_buf, static_cast<uint64_t>(v.int_val));
+                    break;
+            }
+            writeTagAndBytes(layer_buf, 4, val_buf.data(), val_buf.size());
+        }
+
+        // optional uint32 extent = 5
+        layer_buf.push_back((5u << 3) | 0u);
+        writeVarint(layer_buf, extent_);
+
+        // Tile.layers = 3
+        writeTagAndBytes(tile_buf, 3, layer_buf.data(), layer_buf.size());
+    }
+
+private:
+    uint32_t internVal(const MvtValue& v) {
+        auto it = val_index_.find(v);
+        if (it != val_index_.end()) return it->second;
+        const uint32_t idx = static_cast<uint32_t>(values_.size());
+        values_.push_back(v);
+        val_index_.emplace(v, idx);
+        return idx;
+    }
+
+    void emitFeature(uint32_t geom_type,
+                     const std::vector<uint32_t>& geom_cmds,
+                     const std::vector<uint32_t>& kv_tags) {
+        std::vector<uint8_t> f;
+        f.reserve(16 + geom_cmds.size() * 2 + kv_tags.size() * 2);
+
+        // id = 1
+        f.push_back(0x08);
+        writeVarint(f, next_id_++);
+
+        // tags = 2 [packed]
+        if (!kv_tags.empty()) {
+            std::vector<uint8_t> packed_tags;
+            for (uint32_t t : kv_tags) writeVarint(packed_tags, t);
+            writeTagAndBytes(f, 2, packed_tags.data(), packed_tags.size());
+        }
+
+        // type = 3
+        f.push_back(0x18);
+        writeVarint(f, geom_type);
+
+        // geometry = 4 [packed]
+        std::vector<uint8_t> packed_geom;
+        packed_geom.reserve(geom_cmds.size() * 2);
+        for (uint32_t g : geom_cmds) writeVarint(packed_geom, g);
+        writeTagAndBytes(f, 4, packed_geom.data(), packed_geom.size());
+
+        features_.push_back(std::move(f));
+    }
+
+    std::string name_;
+    uint32_t extent_ = 4096;
+    uint64_t next_id_ = 1;
+    std::vector<std::vector<uint8_t>> features_;
+    std::vector<std::string> keys_;
+    std::unordered_map<std::string, uint32_t> key_index_;
+    std::vector<MvtValue> values_;
+    std::map<MvtValue, uint32_t> val_index_;
+};
+
+} // namespace
+
+// ============================================================================
+// VectorTileEncoder::TidxArchive
+// ============================================================================
+
+bool VectorTileEncoder::TidxArchive::openPair(
+    const std::filesystem::path& tidx_path, const std::filesystem::path& tzip_path) {
+    close();
+    if (!tidx.open(tidx_path) || !tzip.open(tzip_path) || tidx.size() < 0x3C) {
+        close();
+        return false;
+    }
+
+    const uint8_t* p = tidx.data();
+    uint32_t lvl_cnt = 0;
+    std::memcpy(&origin_x, p + 0x30, 4);
+    std::memcpy(&origin_y, p + 0x34, 4);
+    std::memcpy(&lvl_cnt, p + 0x38, 4);
+    if (lvl_cnt == 0 || lvl_cnt > 16 || 0x3Cull + static_cast<uint64_t>(lvl_cnt) * 24ull > tidx.size()) {
+        close();
+        return false;
+    }
+
+    levels.resize(lvl_cnt);
+    for (uint32_t i = 0; i < lvl_cnt; ++i) {
+        const uint8_t* lp = p + 0x3C + static_cast<size_t>(i) * 24;
+        std::memcpy(&levels[i].min_tx, lp + 0, 4);
+        std::memcpy(&levels[i].count_tx, lp + 4, 4);
+        std::memcpy(&levels[i].min_ty, lp + 8, 4);
+        std::memcpy(&levels[i].count_ty, lp + 12, 4);
+        std::memcpy(&levels[i].tile_size_m, lp + 16, 4);
+        std::memcpy(&levels[i].table_offset, lp + 20, 4);
+    }
+    return true;
+}
+
+void VectorTileEncoder::TidxArchive::close() {
+    levels.clear();
+    tidx.close();
+    tzip.close();
+}
+
+bool VectorTileEncoder::TidxArchive::decompressTile(
+    size_t level_idx, int32_t tx, int32_t ty, std::vector<uint8_t>& out_buf) const {
+    if (level_idx >= levels.size()) return false;
+    const auto& lv = levels[level_idx];
+    if (tx < lv.min_tx || tx >= lv.min_tx + lv.count_tx ||
+        ty < lv.min_ty || ty >= lv.min_ty + lv.count_ty) {
+        return false;
+    }
+
+    const uint64_t idx = static_cast<uint64_t>(tx - lv.min_tx) * static_cast<uint64_t>(lv.count_ty) +
+                         static_cast<uint64_t>(ty - lv.min_ty);
+    const uint64_t entry_off = static_cast<uint64_t>(lv.table_offset) + idx * 12ull;
+    if (entry_off + 12ull > tidx.size()) return false;
+
+    uint32_t zoff = 0, uncomp_sz = 0, comp_sz = 0;
+    std::memcpy(&zoff, tidx.data() + entry_off + 0, 4);
+    std::memcpy(&uncomp_sz, tidx.data() + entry_off + 4, 4);
+    std::memcpy(&comp_sz, tidx.data() + entry_off + 8, 4);
+    if (comp_sz == 0 || uncomp_sz == 0 ||
+        static_cast<uint64_t>(zoff) + static_cast<uint64_t>(comp_sz) > tzip.size()) {
+        return false;
+    }
+
+    out_buf.resize(uncomp_sz);
+    uLongf dest_len = static_cast<uLongf>(uncomp_sz);
+    const int zrc = ::uncompress(out_buf.data(), &dest_len, tzip.data() + zoff, static_cast<uLong>(comp_sz));
+    if (zrc != Z_OK) {
+        out_buf.clear();
+        return false;
+    }
+    out_buf.resize(static_cast<size_t>(dest_len));
+    return true;
+}
+
+// ============================================================================
+// VectorTileEncoder
+// ============================================================================
+
+bool VectorTileEncoder::open(const std::filesystem::path& map3d_dir) {
+    close();
+    if (!map_archive_.openPair(map3d_dir / "map.tidx", map3d_dir / "map.tzip")) {
+        return false;
+    }
+    // city.tidx/city.tzip holds 3D building footprints + heights (optional on minimal maps, present in MAP.zip)
+    city_archive_.openPair(map3d_dir / "city.tidx", map3d_dir / "city.tzip");
+    loaded_ = true;
+    return true;
+}
+
+void VectorTileEncoder::close() {
+    loaded_ = false;
+    map_archive_.close();
+    city_archive_.close();
+}
+
+size_t VectorTileEncoder::selectMapLevelForZoom(int z, size_t num_levels) noexcept {
+    size_t lvl = 0;
+    if (z >= 14) lvl = 0;      // 500m tiles
+    else if (z >= 12) lvl = 1; // 2,000m tiles
+    else if (z >= 10) lvl = 2; // 8,000m tiles
+    else if (z >= 8) lvl = 3;  // 32,000m tiles
+    else lvl = 4;              // 128,000m tiles
+    return (lvl < num_levels) ? lvl : (num_levels - 1);
+}
+
+std::vector<uint8_t> VectorTileEncoder::encodeTile(
+    int z, int tile_x, int tile_y, VectorTileStats* out_stats, uint32_t extent) const {
+    VectorTileStats stats{};
+    if (!loaded_) {
+        if (out_stats) *out_stats = stats;
+        return {};
+    }
+
+    const Twd97Box bbox = GeoProjection::webMercatorTileToTwd97Box(z, tile_x, tile_y);
+    // Clip guard buffer: [-256, extent + 256] in tile pixels
+    const int32_t clip_min = -256;
+    const int32_t clip_max = static_cast<int32_t>(extent) + 256;
+
+    MvtLayerBuilder polygons_layer("polygons", extent);
+    MvtLayerBuilder roads_layer("roads", extent);
+    MvtLayerBuilder buildings_layer("buildings", extent);
+    MvtLayerBuilder labels_layer("road_labels", extent);
+
+    const uint32_t poly_k_class = polygons_layer.internKey("class");
+    const uint32_t poly_k_style = polygons_layer.internKey("style");
+    const uint32_t road_k_class = roads_layer.internKey("class");
+    const uint32_t road_k_style = roads_layer.internKey("style");
+    const uint32_t bld_k_class = buildings_layer.internKey("class");
+    const uint32_t bld_k_height = buildings_layer.internKey("height");
+    const uint32_t lbl_k_name = labels_layer.internKey("name");
+    const uint32_t lbl_k_angle = labels_layer.internKey("angle_deg");
+
+    auto toTilePx = [&](float rel_x, float rel_y, int32_t ox, int32_t oy) -> std::pair<int32_t, int32_t> {
+        const double tx_m = static_cast<double>(ox) + static_cast<double>(rel_x);
+        const double ty_m = static_cast<double>(oy) + static_cast<double>(rel_y);
+        const Wgs84Coord ll = GeoProjection::twd97ToWgs84(tx_m, ty_m);
+        int32_t px = 0, py = 0;
+        GeoProjection::wgs84ToTileLocal(ll.lon, ll.lat, z, tile_x, tile_y, extent, px, py);
+        return {px, py};
+    };
+
+    auto inGuardBand = [&](const std::pair<int32_t, int32_t>& p) noexcept {
+        return p.first >= clip_min && p.first <= clip_max &&
+               p.second >= clip_min && p.second <= clip_max;
+    };
+
+    // 1. Decode intersecting map.tzip tiles at the matching zoom LOD
+    const size_t map_lvl = selectMapLevelForZoom(z, map_archive_.levels.size());
+    const double map_tsz = static_cast<double>(map_archive_.levels[map_lvl].tile_size_m);
+    const int32_t min_mtx = static_cast<int32_t>(std::floor((bbox.min_x - map_archive_.origin_x) / map_tsz));
+    const int32_t max_mtx = static_cast<int32_t>(std::floor((bbox.max_x - map_archive_.origin_x) / map_tsz));
+    const int32_t min_mty = static_cast<int32_t>(std::floor((bbox.min_y - map_archive_.origin_y) / map_tsz));
+    const int32_t max_mty = static_cast<int32_t>(std::floor((bbox.max_y - map_archive_.origin_y) / map_tsz));
+
+    std::vector<uint8_t> raw_tile;
+    for (int32_t mtx = min_mtx; mtx <= max_mtx; ++mtx) {
+        for (int32_t mty = min_mty; mty <= max_mty; ++mty) {
+            if (!map_archive_.decompressTile(map_lvl, mtx, mty, raw_tile) || raw_tile.size() < 4) {
+                continue;
+            }
+            stats.source_tiles_decoded++;
+            uint32_t layer_cnt = 0;
+            std::memcpy(&layer_cnt, raw_tile.data(), 4);
+            size_t pos = 4;
+
+            for (uint32_t li = 0; li < layer_cnt && pos + 36 <= raw_tile.size(); ++li) {
+                char lname_raw[9]{};
+                std::memcpy(lname_raw, raw_tile.data() + pos, 8);
+                int32_t ltype = 0, style_id = 0, fcnt = 0;
+                std::memcpy(&ltype, raw_tile.data() + pos + 8, 4);
+                std::memcpy(&style_id, raw_tile.data() + pos + 12, 4);
+                std::memcpy(&fcnt, raw_tile.data() + pos + 32, 4);
+                pos += 36;
+                if (fcnt <= 0) continue;
+                if (pos + 4 > raw_tile.size()) break;
+
+                uint32_t blen = 0;
+                std::memcpy(&blen, raw_tile.data() + pos, 4);
+                pos += 4;
+                if (pos + blen > raw_tile.size()) break;
+
+                const uint8_t* payload = raw_tile.data() + pos;
+                pos += blen;
+                const std::string lname(lname_raw);
+
+                if (ltype == 1) {
+                    // Polyline layer (roads, railways, centerlines)
+                    const uint32_t v_cls = roads_layer.internString(lname);
+                    const uint32_t v_sty = roads_layer.internInt(style_id);
+                    const std::vector<uint32_t> tags = {road_k_class, v_cls, road_k_style, v_sty};
+
+                    size_t p = 0;
+                    for (int32_t fi = 0; fi < fcnt && p + 16 <= blen; ++fi) {
+                        uint32_t vcnt = 0;
+                        std::memcpy(&vcnt, payload + p + 12, 4);
+                        p += 16;
+                        if (p + static_cast<size_t>(vcnt) * 8 > blen) break;
+
+                        std::vector<std::pair<int32_t, int32_t>> pts;
+                        pts.reserve(vcnt);
+                        bool any_inside = false;
+                        for (uint32_t vi = 0; vi < vcnt; ++vi) {
+                            float vx = 0.0f, vy = 0.0f;
+                            std::memcpy(&vx, payload + p + vi * 8, 4);
+                            std::memcpy(&vy, payload + p + vi * 8 + 4, 4);
+                            auto pt = toTilePx(vx, vy, map_archive_.origin_x, map_archive_.origin_y);
+                            if (inGuardBand(pt)) any_inside = true;
+                            pts.push_back(pt);
+                        }
+                        p += static_cast<size_t>(vcnt) * 8;
+                        if (any_inside) {
+                            roads_layer.addLineStringFeature(pts, tags);
+                        }
+                    }
+                } else if (ltype == 2) {
+                    // Triangulated 2D polygon layer (water, parks, wide road surfaces, tunnels)
+                    const uint32_t v_cls = polygons_layer.internString(lname);
+                    const uint32_t v_sty = polygons_layer.internInt(style_id);
+                    const std::vector<uint32_t> tags = {poly_k_class, v_cls, poly_k_style, v_sty};
+
+                    size_t p = 0;
+                    for (int32_t fi = 0; fi < fcnt && p + 20 <= blen; ++fi) {
+                        uint32_t vcnt = 0, icnt = 0;
+                        std::memcpy(&vcnt, payload + p + 12, 4);
+                        std::memcpy(&icnt, payload + p + 16, 4);
+                        p += 20;
+                        const size_t need = static_cast<size_t>(vcnt) * 8 + static_cast<size_t>(icnt) * 2;
+                        if (p + need > blen) break;
+
+                        std::vector<std::pair<int32_t, int32_t>> verts;
+                        verts.reserve(vcnt);
+                        bool any_inside = false;
+                        for (uint32_t vi = 0; vi < vcnt; ++vi) {
+                            float vx = 0.0f, vy = 0.0f;
+                            std::memcpy(&vx, payload + p + vi * 8, 4);
+                            std::memcpy(&vy, payload + p + vi * 8 + 4, 4);
+                            auto pt = toTilePx(vx, vy, map_archive_.origin_x, map_archive_.origin_y);
+                            if (inGuardBand(pt)) any_inside = true;
+                            verts.push_back(pt);
+                        }
+                        p += static_cast<size_t>(vcnt) * 8;
+
+                        std::vector<uint16_t> idx(icnt);
+                        if (icnt > 0) {
+                            std::memcpy(idx.data(), payload + p, static_cast<size_t>(icnt) * 2);
+                        }
+                        p += static_cast<size_t>(icnt) * 2;
+
+                        if (any_inside) {
+                            polygons_layer.addTriangulatedPolygonFeature(verts, idx, tags);
+                        }
+                    }
+                } else if (ltype == 10) {
+                    // UTF-16LE road/area label layer (RNAME*, ANAME*)
+                    size_t p = 0;
+                    for (int32_t fi = 0; fi < fcnt && p + 14 <= blen; ++fi) {
+                        float lx = 0.0f, ly = 0.0f;
+                        uint16_t char_len = 0;
+                        std::memcpy(&lx, payload + p + 0, 4);
+                        std::memcpy(&ly, payload + p + 4, 4);
+                        std::memcpy(&char_len, payload + p + 12, 2);
+                        p += 14;
+                        const size_t str_bytes = static_cast<size_t>(char_len + 1) * 2;
+                        if (p + str_bytes + 12 > blen) break;
+
+                        std::string text = FourKzVfs::utf16leToUtf8(payload + p, static_cast<size_t>(char_len) * 2, true);
+                        p += str_bytes;
+
+                        float dir_x = 1.0f, dir_y = 0.0f;
+                        std::memcpy(&dir_x, payload + p + 0, 4);
+                        std::memcpy(&dir_y, payload + p + 4, 4);
+                        p += 12; // dir_x, dir_y, seg_len
+
+                        auto pt = toTilePx(lx, ly, map_archive_.origin_x, map_archive_.origin_y);
+                        if (!text.empty() && pt.first >= 0 && pt.first <= static_cast<int32_t>(extent) &&
+                            pt.second >= 0 && pt.second <= static_cast<int32_t>(extent)) {
+                            // Convert TWD97 (X-right, Y-up) tangent vector to screen clockwise angle
+                            const float angle_deg = static_cast<float>(std::atan2(-dir_y, dir_x) * (180.0 / 3.14159265358979323846));
+                            const std::vector<uint32_t> tags = {
+                                lbl_k_name, labels_layer.internString(text),
+                                lbl_k_angle, labels_layer.internFloat(angle_deg)
+                            };
+                            labels_layer.addPointFeature(pt.first, pt.second, tags);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Decode 3D Extruded Buildings from city.tzip (lvl 0 = 500m) when z >= 15
+    if (z >= 15 && !city_archive_.levels.empty()) {
+        const double c_tsz = static_cast<double>(city_archive_.levels[0].tile_size_m);
+        const int32_t min_ctx = static_cast<int32_t>(std::floor((bbox.min_x - city_archive_.origin_x) / c_tsz));
+        const int32_t max_ctx = static_cast<int32_t>(std::floor((bbox.max_x - city_archive_.origin_x) / c_tsz));
+        const int32_t min_cty = static_cast<int32_t>(std::floor((bbox.min_y - city_archive_.origin_y) / c_tsz));
+        const int32_t max_cty = static_cast<int32_t>(std::floor((bbox.max_y - city_archive_.origin_y) / c_tsz));
+
+        for (int32_t ctx = min_ctx; ctx <= max_ctx; ++ctx) {
+            for (int32_t cty = min_cty; cty <= max_cty; ++cty) {
+                if (!city_archive_.decompressTile(0, ctx, cty, raw_tile) || raw_tile.size() < 4) {
+                    continue;
+                }
+                stats.source_tiles_decoded++;
+                uint32_t layer_cnt = 0;
+                std::memcpy(&layer_cnt, raw_tile.data(), 4);
+                size_t pos = 4;
+
+                for (uint32_t li = 0; li < layer_cnt && pos + 36 <= raw_tile.size(); ++li) {
+                    char lname_raw[9]{};
+                    std::memcpy(lname_raw, raw_tile.data() + pos, 8);
+                    int32_t ltype = 0, fcnt = 0;
+                    std::memcpy(&ltype, raw_tile.data() + pos + 8, 4);
+                    std::memcpy(&fcnt, raw_tile.data() + pos + 32, 4);
+                    pos += 36;
+                    if (fcnt <= 0) continue;
+                    if (pos + 4 > raw_tile.size()) break;
+
+                    uint32_t blen = 0;
+                    std::memcpy(&blen, raw_tile.data() + pos, 4);
+                    pos += 4;
+                    if (pos + blen > raw_tile.size()) break;
+
+                    const uint8_t* payload = raw_tile.data() + pos;
+                    pos += blen;
+                    if (ltype != 3) continue;
+
+                    const uint32_t v_cls = buildings_layer.internString(std::string(lname_raw));
+                    size_t p = 0;
+                    for (int32_t fi = 0; fi < fcnt && p + 16 <= blen; ++fi) {
+                        uint16_t vcnt = 0, icnt = 0;
+                        std::memcpy(&vcnt, payload + p + 12, 2);
+                        std::memcpy(&icnt, payload + p + 14, 2);
+                        p += 16;
+                        const size_t need = static_cast<size_t>(vcnt) * 12 + static_cast<size_t>(icnt) * 2;
+                        if (p + need > blen) break;
+
+                        std::vector<std::pair<int32_t, int32_t>> verts;
+                        verts.reserve(vcnt);
+                        float max_height_m = 4.0f;
+                        bool any_inside = false;
+                        for (uint16_t vi = 0; vi < vcnt; ++vi) {
+                            float vx = 0.0f, vy = 0.0f, vh = 0.0f;
+                            std::memcpy(&vx, payload + p + vi * 12 + 0, 4);
+                            std::memcpy(&vy, payload + p + vi * 12 + 4, 4);
+                            std::memcpy(&vh, payload + p + vi * 12 + 8, 4);
+                            if (vh > max_height_m) max_height_m = vh;
+                            auto pt = toTilePx(vx, vy, city_archive_.origin_x, city_archive_.origin_y);
+                            if (inGuardBand(pt)) any_inside = true;
+                            verts.push_back(pt);
+                        }
+                        p += static_cast<size_t>(vcnt) * 12;
+
+                        std::vector<uint16_t> idx(icnt);
+                        if (icnt > 0) {
+                            std::memcpy(idx.data(), payload + p, static_cast<size_t>(icnt) * 2);
+                        }
+                        p += static_cast<size_t>(icnt) * 2;
+
+                        if (any_inside) {
+                            const std::vector<uint32_t> tags = {
+                                bld_k_class, v_cls,
+                                bld_k_height, buildings_layer.internFloat(max_height_m)
+                            };
+                            buildings_layer.addTriangulatedPolygonFeature(verts, idx, tags);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    std::vector<uint8_t> mvt_out;
+    mvt_out.reserve(32768);
+    polygons_layer.appendToTileBuffer(mvt_out);
+    roads_layer.appendToTileBuffer(mvt_out);
+    buildings_layer.appendToTileBuffer(mvt_out);
+    labels_layer.appendToTileBuffer(mvt_out);
+
+    stats.polygon_features = static_cast<uint32_t>(polygons_layer.featureCount());
+    stats.road_features = static_cast<uint32_t>(roads_layer.featureCount());
+    stats.building_3d_features = static_cast<uint32_t>(buildings_layer.featureCount());
+    stats.label_features = static_cast<uint32_t>(labels_layer.featureCount());
+    stats.mvt_bytes = mvt_out.size();
+    if (out_stats) *out_stats = stats;
+    return mvt_out;
+}
+
+} // namespace nkmap

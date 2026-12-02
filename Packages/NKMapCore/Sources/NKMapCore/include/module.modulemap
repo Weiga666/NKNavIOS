@@ -1,0 +1,5 @@
+module NKMapCore {
+    header "NKMapCore/NKMapCore.h"
+    requires cplusplus20
+    export *
+}

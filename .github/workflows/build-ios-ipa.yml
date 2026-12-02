@@ -1,0 +1,50 @@
+name: Build NKNavIOS Unsigned IPA (SideStore / AltStore / Sideloadly)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate --spec project.yml
+
+      - name: Resolve Swift Package Dependencies (MapLibre Metal + ZIPFoundation + NKMapCore)
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project NKNavIOS.xcodeproj \
+            -scheme NKNavIOS
+
+      - name: Build Unsigned Release App (Free Apple ID & SideStore Friendly)
+        run: |
+          xcodebuild build \
+            -project NKNavIOS.xcodeproj \
+            -scheme NKNavIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package NKNavIOS-SideStore.ipa
+        run: |
+          mkdir -p build/Payload
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/NKNavIOS.app build/Payload/
+          cd build && zip -qry NKNavIOS-SideStore.ipa Payload
+
+      - name: Upload SideStore IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NKNavIOS-SideStore-IPA
+          path: build/NKNavIOS-SideStore.ipa

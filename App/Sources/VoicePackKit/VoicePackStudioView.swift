@@ -1,0 +1,356 @@
+import SwiftUI
+import SwiftData
+import AVFoundation
+import UniformTypeIdentifiers
+import NKMapCoreSwift
+
+/// Interactive 40-Slot 1-to-1 Voice Pack Teleprompter Recording & Import Studio (`VoicePackKit`).
+/// - Pure `SOUND.GSD` default fallback for any unrecorded slot (even recording 3 slots works immediately!)
+/// - Off-main `-16 LUFS` loudness normalization (`ARCH-02` Fix) + WAV/MP3/M4A file importer
+/// - Helmet Bluetooth anti-clipping lead-in silence slider (`0...500 ms`) & `.nvpack` AirDrop export
+public struct VoicePackStudioView: View {
+    @Bindable public var audioManager: AudioPromptManager
+    public let theme: ThemeManager
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedCategory: NKVoiceCategory = .turnAndLane
+    @State private var activeTeleprompterSlot: NKVoiceSlot = NKVoiceSlotCatalog.allSlots[0]
+    @State private var isRecordingMic: Bool = false
+    @State private var isNormalizingAudio: Bool = false
+    @State private var recorder: AVAudioRecorder?
+    @State private var showingNewPackAlert: Bool = false
+    @State private var newPackTitle: String = ""
+    @State private var showingAudioImporter: Bool = false
+    @State private var showingNvpackImporter: Bool = false
+    @State private var exportedNvpackURL: URL?
+    @State private var statusBanner: String?
+
+    public init(audioManager: AudioPromptManager, theme: ThemeManager) {
+        self.audioManager = audioManager
+        self.theme = theme
+    }
+
+    private var activePack: NKCustomVoicePackManifest? {
+        audioManager.installedPacks.first { $0.id == audioManager.activePackID }
+    }
+
+    private var filteredSlots: [NKVoiceSlot] {
+        NKVoiceSlotCatalog.allSlots.filter { $0.category == selectedCategory }
+    }
+
+    public var body: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                packHeaderAndBluetoothBar
+                teleprompterStageCard
+                categoryPicker
+                slotChecklist
+            }
+            .navigationTitle("自訂語音包工作坊")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("完成") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        showingNvpackImporter = true
+                    } label: {
+                        Label("匯入語音包", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        showingNewPackAlert = true
+                    } label: {
+                        Label("新增語音包", systemImage: "plus.circle.fill")
+                    }
+                }
+            }
+            .alert("建立新自訂語音包", isPresented: $showingNewPackAlert) {
+                TextField("語音包名稱（如：專屬導航語音）", text: $newPackTitle)
+                    .writingToolsBehavior(.disabled)
+                Button("建立") {
+                    let title = newPackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    _ = audioManager.createNewPack(name: title.isEmpty ? "我的自訂語音包" : title)
+                    newPackTitle = ""
+                }
+                Button("取消", role: .cancel) {}
+            }
+            .fileImporter(
+                isPresented: $showingAudioImporter,
+                allowedContentTypes: [.audio, .wav, .mp3, .mpeg4Audio],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    let slot = activeTeleprompterSlot
+                    Task { await importExternalAudioClip(from: url, for: slot) }
+                }
+            }
+            .fileImporter(
+                isPresented: $showingNvpackImporter,
+                allowedContentTypes: [.data, .zip],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    Task {
+                        try? await audioManager.importVoicePack(from: url)
+                        statusBanner = "已成功匯入 .nvpack 語音包！"
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Pack Selector & Bluetooth Anti-Clipping Control
+
+    private var packHeaderAndBluetoothBar: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Picker("啟用中語音包", selection: $audioManager.activePackID) {
+                    Text("官方預設語音 (SOUND.GSD)").tag(UUID?.none)
+                    ForEach(audioManager.installedPacks) { pack in
+                        Text("\(pack.packName) (\(pack.slotFiles.count)/40)").tag(UUID?.some(pack.id))
+                    }
+                }
+                .pickerStyle(.menu)
+
+                Spacer()
+
+                if let pack = activePack {
+                    Button {
+                        Task {
+                            exportedNvpackURL = try? await audioManager.exportVoicePack(packID: pack.id)
+                        }
+                    } label: {
+                        Label("打包 .nvpack", systemImage: "square.and.arrow.up")
+                            .font(.caption.bold())
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                if let shareURL = exportedNvpackURL {
+                    ShareLink(item: shareURL) {
+                        Text("分享")
+                            .font(.caption.bold())
+                    }
+                }
+            }
+
+            HStack(spacing: 10) {
+                Image(systemName: "headphones")
+                    .foregroundStyle(theme.routeGlowColor)
+                Text("藍牙耳機防吞字前導靜音：\(audioManager.bluetoothLeadInSilenceMs) ms")
+                    .font(.caption.monospacedDigit())
+                Slider(
+                    value: Binding(
+                        get: { Double(audioManager.bluetoothLeadInSilenceMs) },
+                        set: { audioManager.bluetoothLeadInSilenceMs = Int($0.rounded()) }
+                    ),
+                    in: 0...500,
+                    step: 20
+                )
+            }
+
+            if isNormalizingAudio {
+                ProgressView("正在背景執行 -16 LUFS 響度平衡與防破音處理...")
+                    .font(.caption)
+            } else if let msg = statusBanner {
+                Text(msg)
+                    .font(.caption.bold())
+                    .foregroundStyle(.green)
+            }
+        }
+        .padding(.horizontal)
+    }
+
+    // MARK: - Teleprompter Recording Card
+
+    private var teleprompterStageCard: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("第 \(activeTeleprompterSlot.slotNumber) / 40 句 • \(activeTeleprompterSlot.title)")
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let pack = activePack, pack.slotFiles[activeTeleprompterSlot.id] != nil {
+                    Label("已自訂 (-16 LUFS)", systemImage: "checkmark.seal.fill")
+                        .font(.caption.bold())
+                        .foregroundStyle(.green)
+                } else {
+                    Text("未錄製（自動回退預設語音）")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Text("「\(activeTeleprompterSlot.teleprompterLine)」")
+                .font(.title2.bold())
+                .multilineTextAlignment(.center)
+                .padding(.vertical, 6)
+
+            HStack(spacing: 12) {
+                Button {
+                    Task { await audioManager.previewDefaultGsdSlot(activeTeleprompterSlot.id) }
+                } label: {
+                    Label("試聽原音", systemImage: "speaker.wave.2.fill")
+                        .font(.caption.bold())
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    toggleMicRecording(for: activeTeleprompterSlot)
+                } label: {
+                    Label(
+                        isRecordingMic ? "點擊結束錄音" : "開始錄音",
+                        systemImage: isRecordingMic ? "stop.circle.fill" : "mic.circle.fill"
+                    )
+                    .font(.subheadline.bold())
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(isRecordingMic ? Color.red : theme.routeGlowColor, in: Capsule())
+                    .foregroundStyle(isRecordingMic ? .white : .black)
+                }
+                .buttonStyle(.plain)
+                .disabled(isNormalizingAudio)
+
+                Button {
+                    showingAudioImporter = true
+                } label: {
+                    Label("匯入音檔", systemImage: "folder.badge.plus")
+                        .font(.caption.bold())
+                }
+                .buttonStyle(.bordered)
+                .disabled(isNormalizingAudio)
+
+                if let pack = activePack, pack.slotFiles[activeTeleprompterSlot.id] != nil {
+                    Button {
+                        audioManager.previewCustomSlot(activeTeleprompterSlot.id, in: pack.id)
+                    } label: {
+                        Image(systemName: "play.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(.green)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal)
+    }
+
+    private var categoryPicker: some View {
+        Picker("分類", selection: $selectedCategory) {
+            ForEach(NKVoiceCategory.allCases, id: \.self) { cat in
+                Text(cat.rawValue).tag(cat)
+            }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal)
+    }
+
+    private var slotChecklist: some View {
+        List(filteredSlots) { slot in
+            let hasCustom = activePack?.slotFiles[slot.id] != nil
+            HStack {
+                Button {
+                    activeTeleprompterSlot = slot
+                } label: {
+                    HStack(spacing: 10) {
+                        Text("\(slot.slotNumber)")
+                            .font(.caption.monospacedDigit().bold())
+                            .frame(width: 26, height: 26)
+                            .background(
+                                hasCustom ? Color.green.opacity(0.25) : Color.secondary.opacity(0.15),
+                                in: Circle()
+                            )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(slot.title).font(.subheadline.bold())
+                            Text(slot.teleprompterLine)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                if hasCustom, let pack = activePack {
+                    Button(role: .destructive) {
+                        audioManager.removeSlotOverride(slotID: slot.id, in: pack.id)
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward.circle")
+                            .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .listStyle(.plain)
+    }
+
+    // MARK: - Off-Main Recording & Import Pipeline (`ARCH-02` Fix)
+
+    private func ensureEditablePack() -> NKCustomVoicePackManifest {
+        if let existing = activePack { return existing }
+        return audioManager.createNewPack(name: "我的自訂語音包")
+    }
+
+    private func toggleMicRecording(for slot: NKVoiceSlot) {
+        if isRecordingMic {
+            recorder?.stop()
+            let rawURL = recorder?.url
+            recorder = nil
+            isRecordingMic = false
+            if let rawURL {
+                Task { await finalizeClip(sourceURL: rawURL, for: slot) }
+            }
+            return
+        }
+
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+        try? session.setActive(true)
+
+        let rawURL = FileManager.default.temporaryDirectory.appendingPathComponent("raw_rec_\(slot.id).wav")
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatLinearPCM),
+            AVSampleRateKey: 24_000,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16
+        ]
+        if let rec = try? AVAudioRecorder(url: rawURL, settings: settings) {
+            rec.record()
+            recorder = rec
+            isRecordingMic = true
+        }
+    }
+
+    private func importExternalAudioClip(from securityURL: URL, for slot: NKVoiceSlot) async {
+        let accessed = securityURL.startAccessingSecurityScopedResource()
+        defer { if accessed { securityURL.stopAccessingSecurityScopedResource() } }
+        await finalizeClip(sourceURL: securityURL, for: slot)
+    }
+
+    private func finalizeClip(sourceURL: URL, for slot: NKVoiceSlot) async {
+        var pack = ensureEditablePack()
+        let outFileName = "slot_\(slot.id).wav"
+        let dstURL = audioManager.folderURL(for: pack.id).appendingPathComponent(outFileName)
+        isNormalizingAudio = true
+        defer { isNormalizingAudio = false }
+
+        do {
+            try await LoudnessNormalizer.trimAndNormalizeAsync(sourceURL: sourceURL, destinationWavURL: dstURL)
+            pack.slotFiles[slot.id] = outFileName
+            audioManager.saveManifest(pack)
+            statusBanner = "已儲存「\(slot.title)」並完成 -16 LUFS 響度平衡"
+        } catch {
+            statusBanner = "音訊處理失敗：\(error.localizedDescription)"
+        }
+    }
+}
+
+#Preview("VoicePack Studio") {
+    let deps = NKAppDependencies(inMemoryPreview: true)
+    VoicePackStudioView(audioManager: deps.audioManager, theme: deps.themeManager)
+        .modelContainer(deps.modelContainer)
+}

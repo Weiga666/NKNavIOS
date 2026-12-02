@@ -1,0 +1,68 @@
+name: NKNavIOS
+options:
+  bundleIdPrefix: com.personal.nknav
+  deploymentTarget:
+    iOS: "18.0" # Runs on iOS 18+ and unlocks native .glassEffect() Liquid Glass on iOS 26 SDK
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+packages:
+  NKMapCore:
+    path: Packages/NKMapCore
+  MapLibreNative:
+    url: https://github.com/maplibre/maplibre-gl-native-distribution
+    from: 6.8.0
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation
+    from: 0.9.19
+
+targets:
+  NKNavIOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/Sources
+    info:
+      path: App/Resources/Info.plist
+    resources:
+      - path: App/Resources/Assets.xcassets
+      - path: App/Resources/PrivacyInfo.xcprivacy
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.nknav.app
+        MARKETING_VERSION: 1.0.0
+        CURRENT_PROJECT_VERSION: 1
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: 6.0
+        SWIFT_OBJC_INTEROP_MODE: objcxx
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        # Universal Sandbox: NO paid-only entitlements (no iCloud, no CarPlay Maps, no WeatherKit)
+        CODE_SIGN_ENTITLEMENTS: ""
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+    dependencies:
+      - package: NKMapCore
+        product: NKMapCoreSwift
+      - package: MapLibreNative
+        product: MapLibre
+      - package: ZIPFoundation
+        product: ZIPFoundation
+      - sdk: libsqlite3.tbd
+      - sdk: libz.tbd
+
+  # Optional Share Extension target ("用 NKNav 導航" in Google Maps / LINE system share sheet).
+  # Note: Free Apple ID / SideStore users who want to conserve weekly App IDs can build ONLY
+  # the `NKNavIOS` scheme — Smart Clipboard + `nknav://` URL scheme still work with 1 App ID!
+  NKShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: App/ShareExtension
+        excludes:
+          - Info.plist
+    info:
+      path: App/ShareExtension/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.nknav.app.share
+        SWIFT_VERSION: 6.0
+        APPLICATION_EXTENSION_API_ONLY: YES

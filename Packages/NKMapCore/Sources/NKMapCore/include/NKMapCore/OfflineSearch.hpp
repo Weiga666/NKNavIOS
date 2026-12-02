@@ -1,0 +1,119 @@
+#pragma once
+#include "NKMapCore/FourKzVfs.hpp"
+#include "NKMapCore/GeoProjection.hpp"
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace nkmap {
+
+struct AddressResult {
+    std::string county;
+    std::string town;
+    std::string road;
+    std::string doorplate;      // e.g. "7號", "8巷7號"
+    std::string full_address;   // e.g. "台北市信義區信義路五段7號"
+    Twd97Coord twd97{};
+    Wgs84Coord wgs84{};
+};
+
+struct PoiResult {
+    uint32_t poi_id = 0;
+    std::string name;
+    std::string branch_or_alias;
+    std::string full_address;
+    std::string phone;
+    uint32_t kind_code = 0;
+    double distance_m = 0.0;
+    Twd97Coord twd97{};
+    Wgs84Coord wgs84{};
+};
+
+struct IntersectionResult {
+    std::string county;
+    std::string town;
+    std::string road_a;
+    std::string road_b;
+    std::string description;    // e.g. "台北市信義區 信義路五段 × 松智路"
+    Twd97Coord twd97{};
+    Wgs84Coord wgs84{};
+};
+
+// Zero-conversion offline search engine over addr.dbz (6.68M Taiwan doorplates),
+// poi.dbz (898,580 POIs), and inters.dbz (road intersections).
+class OfflineSearch {
+public:
+    bool open(const std::filesystem::path& map_root_dir);
+    void close();
+
+    bool isOpen() const noexcept { return loaded_; }
+    size_t roadCount() const noexcept { return addr_roads_.size(); }
+    uint32_t doorplateCount() const noexcept { return total_doorplates_; }
+    uint32_t poiCount() const noexcept { return total_pois_; }
+
+    // Normalize Taiwan address text: "臺"->"台", fullwidth digits/letters -> ASCII,
+    // Arabic section numbers "5段"->"五段" for road matching.
+    static std::string normalizeTaiwanQuery(std::string_view input);
+
+    // Offline Taiwan doorplate search (e.g. "臺北市信義區信義路5段7號", "台北市信義路五段7號")
+    std::vector<AddressResult> searchAddress(std::string_view query, size_t max_results = 20) const;
+
+    // Spatial + keyword POI search over poi.dbz (898k POIs)
+    std::vector<PoiResult> searchPoi(std::string_view keyword,
+                                     Wgs84Coord center,
+                                     double max_radius_m = 5000.0,
+                                     size_t max_results = 30) const;
+
+    // Offline road intersection search (e.g. "信義路五段", "松仁路")
+    std::vector<IntersectionResult> searchIntersection(std::string_view road_a,
+                                                       std::string_view road_b,
+                                                       std::string_view county_or_town_hint = "",
+                                                       size_t max_results = 20) const;
+
+private:
+    struct AdminEntry {
+        uint16_t parent_idx = 0;
+        uint16_t sub_start = 0;
+        std::string name; // Normalized ("臺"->"台")
+        int32_t x = 0;
+        int32_t y = 0;
+    };
+
+    struct AddrRoadEntry {
+        uint16_t town_idx = 0;
+        uint32_t road_name_idx = 0;
+        uint32_t hn_start = 0;
+        uint32_t hn_end = 0;
+        int32_t x = 0;
+        int32_t y = 0;
+        std::string road_name; // Preloaded UTF-8 (70,390 entries ~ 1.5 MiB RAM for instant <1ms scan)
+    };
+
+    struct PoiSpatialItem {
+        uint32_t poi_id = 0;
+        uint32_t name_idx = 0;
+        int32_t x = 0;
+        int32_t y = 0;
+    };
+
+    FourKzVfs addr_vfs_;
+    FourKzVfs poi_vfs_;
+    FourKzVfs inters_vfs_;
+
+    std::vector<AdminEntry> admins_;
+    std::vector<AddrRoadEntry> addr_roads_;
+    uint32_t addr_hn_vfs_offset_ = 0;
+    uint32_t total_doorplates_ = 0;
+
+    uint32_t poi_body_vfs_offset_ = 0;
+    uint32_t total_pois_ = 0;
+    // 2km spatial grid for instant nearby POI queries without scanning all 898k records
+    std::unordered_map<int64_t, std::vector<PoiSpatialItem>> poi_grid_;
+
+    bool loaded_ = false;
+};
+
+} // namespace nkmap

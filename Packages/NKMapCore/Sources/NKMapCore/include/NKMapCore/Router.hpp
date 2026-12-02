@@ -1,0 +1,74 @@
+#pragma once
+#include "NKMapCore/RoadNetwork.hpp"
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace nkmap {
+
+struct RouteOptions {
+    VehicleType vehicle = VehicleType::Car;
+    bool avoid_tolls = false;             // 避開收費道路
+    bool fewer_traffic_lights = false;    // 少紅綠燈優先 (整合 TrafficLight.dat)
+    bool avoid_narrow_alleys = false;     // 避開極窄小巷 (整合 net.width)
+    bool unlock_bigbike_freeway = false;  // 大型重機國道路權解鎖開關
+    RoadLayerFilter start_layer = RoadLayerFilter::Auto;
+    bool has_origin_heading = false;      // 若提供車頭方向，避免逆向出發或違規迴轉 (DEF-02)
+    double origin_heading_deg = 0.0;
+};
+
+enum class ManeuverType : uint8_t {
+    Depart = 0,
+    Continue = 1,
+    SlightRight = 2,
+    TurnRight = 3,
+    SharpRight = 4,
+    SlightLeft = 5,
+    TurnLeft = 6,
+    SharpLeft = 7,
+    UTurn = 8,
+    TwoStageLeftTurn = 9, // 台灣白牌機車兩段式左轉 (HookTurnInfo.dat)
+    EnterRamp = 10,
+    EnterTunnel = 11,
+    Arrive = 12
+};
+
+struct RouteStep {
+    ManeuverType maneuver = ManeuverType::Continue;
+    std::string road_name;
+    std::string junction_image_name;      // Matches EntryImg800_480.uib (from Entryinfo.dat)
+    double distance_m = 0.0;
+    double duration_sec = 0.0;
+    Wgs84Coord location{};
+    uint32_t polyline_vertex_index = 0;   // Exact index in RouteResult.geometry (DEF-04)
+    uint32_t voice_semantic_code = 0;     // Maps directly to SOUND.GSD / 40-slot VoicePackKit!
+    bool is_elevated = false;
+    bool is_tunnel = false;
+};
+
+struct RouteResult {
+    bool success = false;
+    VehicleType vehicle = VehicleType::Car;
+    double total_distance_m = 0.0;
+    double total_duration_sec = 0.0;
+    uint32_t traffic_light_count = 0;
+    uint32_t hook_turn_count = 0;
+    std::vector<uint32_t> link_ids;
+    std::vector<Wgs84Coord> geometry;
+    std::vector<RouteStep> steps;
+    double compute_time_ms = 0.0;
+};
+
+class Router {
+public:
+    explicit Router(const RoadNetwork& network) noexcept : net_(network) {}
+
+    RouteResult computeRoute(Wgs84Coord origin, Wgs84Coord destination, const RouteOptions& opts) const;
+
+private:
+    double edgeCostSeconds(const CompactLink& cl, bool forward_se, const RouteOptions& opts) const noexcept;
+
+    const RoadNetwork& net_;
+};
+
+} // namespace nkmap

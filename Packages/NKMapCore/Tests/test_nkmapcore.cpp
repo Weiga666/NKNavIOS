@@ -1,0 +1,466 @@
+#include "NKMapCore/NKMapCore.h"
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string>
+
+using namespace nkmap;
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool cond, const char* expr, int line, const std::string& msg = {}) {
+    if (!cond) {
+        std::cerr << "[FAIL] line " << line << ": " << expr;
+        if (!msg.empty()) std::cerr << " (" << msg << ")";
+        std::cerr << "\n";
+        ++g_failures;
+    }
+}
+
+#define CHECK(expr) check((expr), #expr, __LINE__)
+#define CHECK_MSG(expr, msg) check((expr), #expr, __LINE__, (msg))
+
+// Compute Slippy Tile (x, y) for WGS84 (lon, lat) at zoom z
+std::pair<int, int> wgs84ToSlippyTile(double lon_deg, double lat_deg, int z) {
+    const double n = static_cast<double>(1 << z);
+    const int tx = static_cast<int>(std::floor((lon_deg + 180.0) / 360.0 * n));
+    const double lat_rad = lat_deg * (3.14159265358979323846 / 180.0);
+    const int ty = static_cast<int>(std::floor(
+        (1.0 - std::log(std::tan(lat_rad) + 1.0 / std::cos(lat_rad)) / 3.14159265358979323846) * 0.5 * n));
+    return {tx, ty};
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    // Force UTF-8 console output on Windows
+    std::string map_dir = "C:/Users/server/.gemini/antigravity/brain/87fa9938-f3fa-4036-8a5b-3bf363a3f9ed/scratch/MAP_EXTRACTED/MAP";
+    if (argc > 1) {
+        map_dir = argv[1];
+    }
+
+    std::cout << "================================================================\n";
+    std::cout << " NKMapCore C++20 Empirical Verification & Benchmark Suite\n";
+    std::cout << " Target Dataset: " << map_dir << "\n";
+    std::cout << "================================================================\n\n";
+
+    // ------------------------------------------------------------------------
+    // 1. Coordinate Projection Round-Trip Accuracy (< 0.1 mm)
+    // ------------------------------------------------------------------------
+    {
+        const Wgs84Coord tpe101{121.564468, 25.033964};
+        const Twd97Coord tm2 = GeoProjection::wgs84ToTwd97(tpe101.lon, tpe101.lat);
+        const Wgs84Coord back = GeoProjection::twd97ToWgs84(tm2.x, tm2.y);
+        const Twd97Coord tm2_back = GeoProjection::wgs84ToTwd97(back.lon, back.lat);
+        const double err_m = GeoProjection::planarDistance(tm2.x, tm2.y, tm2_back.x, tm2_back.y);
+        std::cout << "[1] GeoProjection Taipei 101 TWD97=(" << tm2.x << ", " << tm2.y
+                  << ") round-trip err=" << (err_m * 1000.0) << " mm\n";
+        CHECK(err_m < 1e-4);
+    }
+
+    // ------------------------------------------------------------------------
+    // 2. Cold-Start Mount of Entire 2.80 GiB MAP/ Directory
+    // ------------------------------------------------------------------------
+    NKMapContext ctx;
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool opened = ctx.openMapDirectory(map_dir);
+    const auto t1 = std::chrono::steady_clock::now();
+    const double open_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    CHECK_MSG(opened, "Failed to open MAP directory");
+    if (!opened) return 1;
+
+    std::cout << "[2] Mounted raw MAP/ directory in " << open_ms << " ms:\n"
+              << "    - Meshes:        " << ctx.roadNetwork().meshCount() << "\n"
+              << "    - Road Links:    " << ctx.roadLinkCount() << "\n"
+              << "    - Unified Nodes: " << ctx.roadNodeCount() << "\n"
+              << "    - Hook Turns:    " << ctx.roadNetwork().hookTurnCount() << "\n"
+              << "    - Doorplates:    " << ctx.doorplateCount() << "\n"
+              << "    - POIs:          " << ctx.poiCount() << "\n"
+              << "    - Speed Cameras: " << ctx.speedCameraCount() << "\n"
+              << "    - Voice Clips:   " << ctx.voiceClipCount() << "\n"
+              << "    - Ramp CCTVs:    " << ctx.cctvCatalog().count() << "\n";
+
+    CHECK(ctx.roadNetwork().meshCount() == 667);
+    CHECK(ctx.roadLinkCount() > 1500000);
+    CHECK(ctx.doorplateCount() > 6600000);
+    CHECK(ctx.poiCount() > 890000);
+    CHECK(ctx.speedCameraCount() == 5832);
+    CHECK(ctx.voiceClipCount() == 108);
+
+    // ------------------------------------------------------------------------
+    // 3. 3-Vehicle Routing Proof #1: Taipei Bridge (台北大橋 機車專用道 vs 汽車/重機主橋面)
+    // ------------------------------------------------------------------------
+    {
+        // Datong Dist. (民權西路/延平北路口附近) -> Sanchong Dist. (重新路一段)
+        const Wgs84Coord taipei_side{121.51320, 25.06285};
+        const Wgs84Coord sanchong_side{121.49850, 25.06265};
+
+        RouteOptions opt_car{VehicleType::Car};
+        RouteOptions opt_bigbike{VehicleType::BigBike};
+        RouteOptions opt_scooter{VehicleType::Scooter};
+
+        const auto r_car = ctx.calculateRoute(taipei_side, sanchong_side, opt_car);
+        const auto r_big = ctx.calculateRoute(taipei_side, sanchong_side, opt_bigbike);
+        const auto r_sct = ctx.calculateRoute(taipei_side, sanchong_side, opt_scooter);
+
+        CHECK_MSG(r_car.success, "Taipei Bridge Car route failed");
+        CHECK_MSG(r_big.success, "Taipei Bridge BigBike route failed");
+        CHECK_MSG(r_sct.success, "Taipei Bridge Scooter route failed");
+
+        bool car_uses_scooter_banned_deck = false;
+        for (uint32_t lid : r_car.link_ids) {
+            const auto& cl = ctx.roadNetwork().link(lid);
+            CHECK((cl.allow_mask & 0x001) != 0);
+            if ((cl.allow_mask & 0x004) == 0) car_uses_scooter_banned_deck = true;
+        }
+        for (uint32_t lid : r_big.link_ids) {
+            const auto& cl = ctx.roadNetwork().link(lid);
+            CHECK((cl.allow_mask & 0x002) != 0);
+        }
+        bool scooter_uses_car_banned_ramp = false;
+        for (uint32_t lid : r_sct.link_ids) {
+            const auto& cl = ctx.roadNetwork().link(lid);
+            CHECK((cl.allow_mask & 0x004) != 0);
+            if ((cl.allow_mask & 0x001) == 0) scooter_uses_car_banned_ramp = true;
+        }
+
+        std::cout << "[3] Taipei Bridge Cross-River 3-Vehicle Verification:\n"
+                  << "    - Car:     " << r_car.total_distance_m << " m, " << r_car.compute_time_ms
+                  << " ms (uses scooter-banned main deck=" << (car_uses_scooter_banned_deck ? "YES" : "NO") << ")\n"
+                  << "    - BigBike: " << r_big.total_distance_m << " m, " << r_big.compute_time_ms << " ms\n"
+                  << "    - Scooter: " << r_sct.total_distance_m << " m, " << r_sct.compute_time_ms
+                  << " ms (uses scooter-only ramp=" << (scooter_uses_car_banned_ramp ? "YES" : "NO")
+                  << ", hook_turns=" << r_sct.hook_turn_count << ")\n";
+
+        CHECK(car_uses_scooter_banned_deck);
+        CHECK(r_car.link_ids != r_sct.link_ids);
+    }
+
+    // ------------------------------------------------------------------------
+    // 4. 3-Vehicle Routing Proof #2: Cross-City National Freeway (台北 <-> 桃園南崁)
+    // ------------------------------------------------------------------------
+    {
+        const Wgs84Coord taipei_yuanshan{121.52680, 25.07250};
+        const Wgs84Coord taoyuan_nankan{121.29820, 25.05150};
+
+        RouteOptions opt_car{VehicleType::Car};
+        RouteOptions opt_big_locked{VehicleType::BigBike, false, false, false, false};
+        RouteOptions opt_big_unlocked{VehicleType::BigBike, false, false, false, true};
+        RouteOptions opt_scooter{VehicleType::Scooter};
+
+        const auto r_car = ctx.calculateRoute(taipei_yuanshan, taoyuan_nankan, opt_car);
+        const auto r_big_locked = ctx.calculateRoute(taipei_yuanshan, taoyuan_nankan, opt_big_locked);
+        const auto r_big_unlocked = ctx.calculateRoute(taipei_yuanshan, taoyuan_nankan, opt_big_unlocked);
+        const auto r_sct = ctx.calculateRoute(taipei_yuanshan, taoyuan_nankan, opt_scooter);
+
+        CHECK_MSG(r_car.success, "Taipei->Taoyuan Car route failed");
+        CHECK_MSG(r_big_locked.success, "Taipei->Taoyuan BigBike (default) route failed");
+        CHECK_MSG(r_big_unlocked.success, "Taipei->Taoyuan BigBike (unlocked) route failed");
+        CHECK_MSG(r_sct.success, "Taipei->Taoyuan Scooter route failed");
+
+        uint32_t car_fwy_links = 0, big_locked_fwy_links = 0, big_unlocked_fwy_links = 0;
+        for (uint32_t lid : r_car.link_ids) {
+            const auto& cl = ctx.roadNetwork().link(lid);
+            CHECK((cl.allow_mask & 0x001) != 0);
+            if (cl.frc == 0) ++car_fwy_links;
+        }
+        for (uint32_t lid : r_big_locked.link_ids) {
+            const auto& cl = ctx.roadNetwork().link(lid);
+            CHECK((cl.allow_mask & 0x002) != 0);
+            if (cl.frc == 0 && (cl.allow_mask & 0x002) == 0) ++big_locked_fwy_links;
+        }
+        for (uint32_t lid : r_big_unlocked.link_ids) {
+            const auto& cl = ctx.roadNetwork().link(lid);
+            if (cl.frc == 0) ++big_unlocked_fwy_links;
+        }
+        for (uint32_t lid : r_sct.link_ids) {
+            const auto& cl = ctx.roadNetwork().link(lid);
+            CHECK((cl.allow_mask & 0x004) != 0);
+        }
+
+        std::cout << "[4] Taipei -> Taoyuan Intercity Routing (~25 km):\n"
+                  << "    - Car (Freeway):             " << (r_car.total_distance_m / 1000.0) << " km, "
+                  << (r_car.total_duration_sec / 60.0) << " min, fwy_links=" << car_fwy_links
+                  << ", calc=" << r_car.compute_time_ms << " ms\n"
+                  << "    - BigBike (Default Law):     " << (r_big_locked.total_distance_m / 1000.0) << " km, "
+                  << (r_big_locked.total_duration_sec / 60.0) << " min, banned_fwy=" << big_locked_fwy_links
+                  << ", calc=" << r_big_locked.compute_time_ms << " ms\n"
+                  << "    - BigBike (Unlock Freeway):  " << (r_big_unlocked.total_distance_m / 1000.0) << " km, "
+                  << (r_big_unlocked.total_duration_sec / 60.0) << " min, fwy_links=" << big_unlocked_fwy_links
+                  << ", calc=" << r_big_unlocked.compute_time_ms << " ms\n"
+                  << "    - Scooter (Surface Roads):   " << (r_sct.total_distance_m / 1000.0) << " km, "
+                  << (r_sct.total_duration_sec / 60.0) << " min, lights=" << r_sct.traffic_light_count
+                  << ", hook_turns=" << r_sct.hook_turn_count << ", calc=" << r_sct.compute_time_ms << " ms\n";
+
+        CHECK(car_fwy_links > 10);
+        CHECK(big_locked_fwy_links == 0);
+        CHECK(big_unlocked_fwy_links > 10);
+
+        // Also verify "Fewer Traffic Lights" preference in urban Taipei
+        const Wgs84Coord tpe_main{121.5170, 25.0462};
+        const Wgs84Coord tpe_101{121.5645, 25.0337};
+        RouteOptions sct_norm{VehicleType::Scooter, false, false, false, false};
+        RouteOptions sct_low_tl{VehicleType::Scooter, false, true, false, false};
+        const auto rn = ctx.calculateRoute(tpe_main, tpe_101, sct_norm);
+        const auto rl = ctx.calculateRoute(tpe_main, tpe_101, sct_low_tl);
+        CHECK(rn.success && rl.success);
+        std::cout << "    - Urban Scooter Traffic Lights: normal=" << rn.traffic_light_count
+                  << " vs fewer_lights_mode=" << rl.traffic_light_count << "\n";
+        CHECK(rl.traffic_light_count <= rn.traffic_light_count);
+
+        // Full-Island Cross-Taiwan Benchmark: Taipei 101 -> Kaohsiung 85 Sky Tower (~355 km)
+        const Wgs84Coord kh_85{120.3005, 22.6116};
+        const auto r_island = ctx.calculateRoute(tpe_101, kh_85, opt_car);
+        CHECK_MSG(r_island.success, "Taipei 101 -> Kaohsiung 85 Sky Tower full-island route failed");
+        std::cout << "    - Full-Island Benchmark (Taipei 101 -> Kaohsiung 85 Tower): "
+                  << (r_island.total_distance_m / 1000.0) << " km, "
+                  << (r_island.total_duration_sec / 3600.0) << " hr, links=" << r_island.link_ids.size()
+                  << ", calc=" << r_island.compute_time_ms << " ms\n";
+    }
+
+    // ------------------------------------------------------------------------
+    // 5. Smart [高架 ⇅ 平面] Parallel Road Snapping (Civic Blvd / Jianguo Viaduct)
+    // ------------------------------------------------------------------------
+    {
+        // Jianguo S. Rd Viaduct overlapping Jianguo S. Rd surface lanes
+        const Wgs84Coord viaduct_pt{121.53762, 25.03850};
+        const auto snap_elev = ctx.snapLocation(viaduct_pt, VehicleType::Car, RoadLayerFilter::ElevatedOnly);
+        const auto snap_surf = ctx.snapLocation(viaduct_pt, VehicleType::Car, RoadLayerFilter::SurfaceOnly);
+        CHECK(snap_elev.distance_m >= 0.0 && snap_elev.distance_m < 50.0);
+        CHECK(snap_surf.distance_m >= 0.0 && snap_surf.distance_m < 50.0);
+        CHECK(ctx.roadNetwork().link(snap_elev.global_link_id).isElevated());
+        CHECK(!ctx.roadNetwork().link(snap_surf.global_link_id).isElevated());
+        CHECK(snap_elev.has_parallel_elevated_or_surface);
+        std::cout << "[5] Smart Elevated/Surface Overlap Snapping (Jianguo Viaduct):\n"
+                  << "    - Elevated link=" << snap_elev.global_link_id << " dist=" << snap_elev.distance_m
+                  << "m (" << ctx.roadNetwork().roadName(ctx.roadNetwork().link(snap_elev.global_link_id).rname_idx) << ")\n"
+                  << "    - Surface  link=" << snap_surf.global_link_id << " dist=" << snap_surf.distance_m
+                  << "m (" << ctx.roadNetwork().roadName(ctx.roadNetwork().link(snap_surf.global_link_id).rname_idx) << ")\n"
+                  << "    - Trigger [高架 ⇅ 平面] Capsule: "
+                  << (snap_elev.has_parallel_elevated_or_surface ? "TRUE" : "FALSE") << "\n";
+    }
+
+    // ------------------------------------------------------------------------
+    // 6. Offline Search: 6.68M Doorplates + 898k POIs + Intersections
+    // ------------------------------------------------------------------------
+    {
+        const auto s0 = std::chrono::steady_clock::now();
+        // Deliberately use "臺" and Arabic "5段" to verify Taiwan query normalization!
+        const auto addrs = ctx.searchAddress("臺北市信義區信義路5段7號", 5);
+        const auto s1 = std::chrono::steady_clock::now();
+        const double addr_ms = std::chrono::duration<double, std::milli>(s1 - s0).count();
+
+        CHECK_MSG(!addrs.empty(), "Taipei 101 doorplate search returned empty");
+        if (!addrs.empty()) {
+            std::cout << "[6] Offline Search Verification:\n"
+                      << "    - Doorplate ('臺北市信義區信義路5段7號'): " << addrs[0].full_address
+                      << " -> (" << addrs[0].wgs84.lon << ", " << addrs[0].wgs84.lat << ") in "
+                      << addr_ms << " ms\n";
+            CHECK(addrs[0].full_address == "台北市信義區信義路五段7號");
+            CHECK(std::abs(addrs[0].wgs84.lon - 121.5648) < 0.002);
+            CHECK(std::abs(addrs[0].wgs84.lat - 25.0337) < 0.002);
+        }
+
+        const auto p0 = std::chrono::steady_clock::now();
+        const auto pois = ctx.searchPoi("7-ELEVEN", {121.5645, 25.0339}, 1500.0, 5);
+        const auto p1 = std::chrono::steady_clock::now();
+        const double poi_ms = std::chrono::duration<double, std::milli>(p1 - p0).count();
+        CHECK_MSG(!pois.empty(), "Nearby 7-ELEVEN POI search returned empty");
+        if (!pois.empty()) {
+            std::cout << "    - Nearby POI ('7-ELEVEN'): " << pois[0].name
+                      << " (" << pois[0].branch_or_alias << ") | " << pois[0].full_address
+                      << " | tel=" << pois[0].phone << " | dist=" << pois[0].distance_m
+                      << "m in " << poi_ms << " ms\n";
+        }
+
+        const auto inters = ctx.searchIntersection("信義路五段", "松仁路", "信義區");
+        CHECK_MSG(!inters.empty(), "Intersection search returned empty");
+        if (!inters.empty()) {
+            std::cout << "    - Intersection: " << inters[0].description
+                      << " -> (" << inters[0].wgs84.lon << ", " << inters[0].wgs84.lat << ")\n";
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 7. Speed Camera Virtual Gate Exact Pass-Through Speed Interpolation
+    // ------------------------------------------------------------------------
+    {
+        // Pick a real speed camera with non-zero speed limit
+        SpeedCameraRecord target_cam{};
+        for (const auto& c : ctx.speedCameras().allCameras()) {
+            if (c.speed_limit_kmh >= 50) {
+                target_cam = c;
+                break;
+            }
+        }
+        CHECK(target_cam.speed_limit_kmh >= 50);
+
+        // Construct a 1Hz GPS segment moving North (+Y) with 3.5m East lateral lane offset:
+        // P0 is 10m South of camera (alpha = 0.25 along 40m step -> P1 is 30m North of camera)
+        const Wgs84Coord p0 = GeoProjection::twd97ToWgs84(target_cam.x + 3.5, target_cam.y - 10.0);
+        const Wgs84Coord p1 = GeoProjection::twd97ToWgs84(target_cam.x + 3.5, target_cam.y + 30.0);
+        const auto events = ctx.evaluateVirtualGate(p0, 100.0, 52.0, p1, 101.0, 68.0);
+
+        bool matched_target = false;
+        for (const auto& ev : events) {
+            if (ev.camera_id == target_cam.camera_id) {
+                matched_target = true;
+                std::cout << "[7] TripBlackBox Virtual Gate Pass Telemetry:\n"
+                          << "    - Camera #" << ev.camera_id << " (limit=" << static_cast<int>(ev.speed_limit_kmh)
+                          << " km/h): crossing_t=" << ev.timestamp_sec << "s (expected 100.25s)"
+                          << ", pass_speed=" << ev.pass_speed_kmh << " km/h (expected 56.0 km/h)"
+                          << ", lateral=" << ev.lateral_offset_m << "m\n";
+                CHECK(std::abs(ev.timestamp_sec - 100.25) < 0.01);
+                CHECK(std::abs(ev.pass_speed_kmh - 56.0) < 0.1);
+                CHECK(std::abs(ev.lateral_offset_m - 3.5) < 0.1);
+            }
+        }
+        CHECK_MSG(matched_target, "Virtual Gate did not detect camera crossing");
+    }
+
+    // ------------------------------------------------------------------------
+    // 8. Real-Time MVT v2.1 Vector Tile Encoding & Zero-Copy PNG/WAV Assets
+    // ------------------------------------------------------------------------
+    {
+        const auto [tx, ty] = wgs84ToSlippyTile(121.5645, 25.0340, 16);
+        VectorTileStats stats{};
+        const auto v0 = std::chrono::steady_clock::now();
+        const auto mvt = ctx.tileEncoder().encodeTile(16, tx, ty, &stats);
+        const auto v1 = std::chrono::steady_clock::now();
+        const double mvt_ms = std::chrono::duration<double, std::milli>(v1 - v0).count();
+
+        std::cout << "[8] MapLibre Metal On-the-Fly MVT v2.1 Tile (z=16, x=" << tx << ", y=" << ty << "):\n"
+                  << "    - Encoded in " << mvt_ms << " ms -> " << stats.mvt_bytes << " bytes\n"
+                  << "    - Features: polygons=" << stats.polygon_features
+                  << ", roads=" << stats.road_features
+                  << ", 3D_buildings=" << stats.building_3d_features
+                  << ", road_labels=" << stats.label_features << "\n";
+
+        CHECK(stats.mvt_bytes > 4000);
+        CHECK(stats.road_features > 0);
+        CHECK(stats.polygon_features > 0);
+        CHECK(stats.building_3d_features > 0);
+        CHECK(stats.label_features > 0);
+        // Verify Protobuf Tile.layers tag (field 3, wire type 2 = 0x1A)
+        CHECK(!mvt.empty() && mvt[0] == 0x1A);
+
+        // Verify SOUND.GSD RIFF WAVE header
+        const auto wav0 = ctx.voiceBank().getDefaultWavByIndex(0);
+        CHECK(wav0.size() > 44);
+        CHECK(std::memcmp(wav0.data(), "RIFF", 4) == 0 && std::memcmp(wav0.data() + 8, "WAVE", 4) == 0);
+
+        // Verify UIB_1.2 PNG header (\x89PNG\r\n\x1a\n)
+        const auto png0 = ctx.underpassImages().getPngByIndex(0);
+        static constexpr uint8_t kPngMagic[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+        CHECK(png0.size() > 64);
+        CHECK(std::memcmp(png0.data(), kPngMagic, 8) == 0);
+
+        // Verify nearby ramp CCTV lookup near Wugu Interchange
+        const auto cctvs = ctx.findNearbyCctv({121.4533, 25.0740}, 1500.0);
+        CHECK(!cctvs.empty());
+        std::cout << "    - Assets Verified: SOUND.GSD WAV[0]=" << wav0.size()
+                  << "B, underpass.uib PNG[0]=" << png0.size()
+                  << "B (" << ctx.underpassImages().entries()[0].name << "), Wugu CCTV="
+                  << (cctvs.empty() ? "none" : cctvs[0].name) << "\n";
+    }
+
+    // ------------------------------------------------------------------------
+    // 9. Stage 4 Defect Audit Regressions (DEF-01, DEF-02, DEF-03, DEF-09a, DEF-11a)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[9] Stage 4 Defect Audit Regression Suite:\n";
+
+        // DEF-01: Heading-aware snapping across divided Freeway 1 (Wugu-Sanchong: East 90 deg vs West 276 deg)
+        const Wgs84Coord fwy_median{121.46626, 25.07595};
+        const auto snap_east = ctx.snapLocation(fwy_median, VehicleType::Car, RoadLayerFilter::Auto, true, 90.0, false);
+        const auto snap_west = ctx.snapLocation(fwy_median, VehicleType::Car, RoadLayerFilter::Auto, true, 270.0, false);
+        CHECK(snap_east.distance_m >= 0.0 && snap_west.distance_m >= 0.0);
+        CHECK(snap_east.global_link_id != snap_west.global_link_id);
+        std::cout << "    - [DEF-01] Divided Road Heading Snap: East(90)->link=" << snap_east.global_link_id
+                  << "(hdg=" << snap_east.road_heading_deg << "), West(270)->link=" << snap_west.global_link_id
+                  << "(hdg=" << snap_west.road_heading_deg << ")\n";
+
+        // DEF-02: Same-Link Short-Hop Direct Routing (no city-block looping!)
+        const auto poly_east = ctx.roadNetwork().linkPolyline(snap_east.global_link_id);
+        CHECK(poly_east.size() >= 2);
+        if (poly_east.size() >= 2) {
+            // Interpolate along actual polyline segment [0 -> 1] so test points lie ON the curved road deck!
+            const double f_orig = snap_east.snapped_forward_se ? 0.25 : 0.75;
+            const double f_dest = snap_east.snapped_forward_se ? 0.75 : 0.25;
+            const Twd97Coord p_a{
+                poly_east[0].x * (1.0 - f_orig) + poly_east[1].x * f_orig,
+                poly_east[0].y * (1.0 - f_orig) + poly_east[1].y * f_orig
+            };
+            const Twd97Coord p_b{
+                poly_east[0].x * (1.0 - f_dest) + poly_east[1].x * f_dest,
+                poly_east[0].y * (1.0 - f_dest) + poly_east[1].y * f_dest
+            };
+            RouteOptions same_opt{VehicleType::Car};
+            same_opt.has_origin_heading = true;
+            same_opt.origin_heading_deg = snap_east.road_heading_deg;
+            same_opt.start_layer = ctx.roadNetwork().link(snap_east.global_link_id).isElevated()
+                                       ? RoadLayerFilter::ElevatedOnly
+                                       : RoadLayerFilter::Auto;
+            const auto r_same = ctx.calculateRoute(
+                GeoProjection::twd97ToWgs84(p_a.x, p_a.y),
+                GeoProjection::twd97ToWgs84(p_b.x, p_b.y),
+                same_opt
+            );
+            CHECK_MSG(r_same.success, "Same-link direct route failed");
+            CHECK(r_same.link_ids.size() == 1);
+            std::cout << "    - [DEF-02] Same-Link Direct Route: links=" << r_same.link_ids.size()
+                      << ", dist=" << r_same.total_distance_m << "m, calc=" << r_same.compute_time_ms << " ms\n";
+        }
+
+        // DEF-03: BigBike Unlock Freeway must NOT unlock urban car-only links (frc >= 3)
+        size_t urban_car_only_checked = 0;
+        for (size_t lid = 0; lid < ctx.roadLinkCount() && urban_car_only_checked < 50; ++lid) {
+            const auto& cl = ctx.roadNetwork().link(static_cast<uint32_t>(lid));
+            if (cl.frc >= 3 && !cl.isRamp() && (cl.allow_mask & 0x001) != 0 && (cl.allow_mask & 0x002) == 0) {
+                CHECK(!cl.isVehicleAllowed(VehicleType::BigBike, true));
+                ++urban_car_only_checked;
+            }
+        }
+        std::cout << "    - [DEF-03] Urban Car-Only Protection Verified on " << urban_car_only_checked << " links\n";
+
+        // DEF-09a: Opposite-Direction Speed Camera Rejection
+        const auto& cam0 = ctx.speedCameras().allCameras()[0]; // enforcedHeadingDeg = 36 deg
+        const double rev_hdg = std::fmod(cam0.enforcedHeadingDeg() + 180.0, 360.0);
+        const double rad = rev_hdg * (3.14159265358979323846 / 180.0);
+        // Move in opposite direction (216 deg) right past cam0
+        const Wgs84Coord rev_p0 = GeoProjection::twd97ToWgs84(cam0.x - std::sin(rad) * 15.0, cam0.y - std::cos(rad) * 15.0);
+        const Wgs84Coord rev_p1 = GeoProjection::twd97ToWgs84(cam0.x + std::sin(rad) * 25.0, cam0.y + std::cos(rad) * 25.0);
+        const auto rev_alerts = ctx.getApproachingCameras(rev_p0, rev_hdg, 70.0, 300.0);
+        const auto rev_gates = ctx.evaluateVirtualGate(rev_p0, 200.0, 70.0, rev_p1, 201.0, 70.0);
+        bool false_positive = false;
+        for (const auto& a : rev_alerts) if (a.camera.camera_id == cam0.camera_id) false_positive = true;
+        for (const auto& g : rev_gates) if (g.camera_id == cam0.camera_id) false_positive = true;
+        CHECK_MSG(!false_positive, "Opposite-direction camera was NOT filtered out!");
+        std::cout << "    - [DEF-09a] Opposite-Carriageway Camera Rejected: false_positive="
+                  << (false_positive ? "YES" : "NO") << "\n";
+
+        // DEF-11a: Doorplate with floor/unit suffix ("89樓之1")
+        const auto floor_addrs = ctx.searchAddress("臺北市信義區信義路5段7號89樓之1", 3);
+        CHECK_MSG(!floor_addrs.empty() && floor_addrs[0].full_address == "台北市信義區信義路五段7號",
+                  "Floor-suffixed Taiwan doorplate search failed");
+        if (!floor_addrs.empty()) {
+            std::cout << "    - [DEF-11a] Floor-Suffix Doorplate ('...7號89樓之1') -> "
+                      << floor_addrs[0].full_address << "\n";
+        }
+    }
+
+    std::cout << "\n================================================================\n";
+    if (g_failures == 0) {
+        std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";
+    } else {
+        std::cout << " FAILED with " << g_failures << " assertion error(s).\n";
+    }
+    std::cout << "================================================================\n";
+    return (g_failures == 0) ? 0 : 1;
+}

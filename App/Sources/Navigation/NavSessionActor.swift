@@ -1,0 +1,562 @@
+import Foundation
+import CoreLocation
+import UIKit
+import SwiftData
+import NKMapCoreSwift
+
+public enum NKNavigationDriveMode: String, Sendable, Equatable {
+    case idle = "瀏覽地圖"
+    case cruiseRadar = "純巡航測速"
+    case activeNavigation = "導航中"
+}
+
+/// Central navigation & cruise-mode state machine coordinating `NKMapRoutingClient`, `NKTelemetryProviding`,
+/// `AudioPromptManager`, `TripRecorder`, `ThemeManager`, and `NavLiveActivityController`.
+///
+/// Stage 4 + Stage 5 Hardening:
+/// - DEF-04 Fix: Live along-track polyline projection dynamically updates `remainingDistanceMeters` & `remainingDurationSeconds`.
+/// - DEF-06 Fix: Exact Point-to-Segment perpendicular distance + 3-sample hysteresis + 6s cooldown + `isRerouting` lock.
+/// - DEF-08 Fix: 15-second cooldown on overspeed voice warning.
+/// - DEF-12a Fix: Manages `UIApplication.shared.isIdleTimerDisabled` so screen never auto-locks mid-ride.
+/// - ARCH-01 Fix: Constructor dependency injection + `NKMapRoutingClient` / `NKTelemetryProviding` seams (zero cold-start `nil` weak wiring!).
+/// - SWUI-01 Fix: Decodes 800x480 junction PNG (`activeJunctionImage: UIImage?`) ONCE per ramp instead of 10x/sec inside SwiftUI `body`!
+@MainActor
+@Observable
+public final class NavSessionController {
+    public private(set) var driveMode: NKNavigationDriveMode = .idle
+    public var preferences = NKRoutePreferences()
+
+    // Live Telemetry & Map-Matched Road State
+    public private(set) var currentCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
+    public private(set) var currentHeading: Double = 0.0
+    public private(set) var currentSpeedKmh: Double = 0.0
+    public private(set) var currentRoadName: String = "信義路五段"
+    public private(set) var currentSpeedLimitKmh: Int = 50
+    public private(set) var isOnElevatedRoad: Bool = false
+    public private(set) var isInTunnel: Bool = false
+    public private(set) var showParallelLayerSwitchButton: Bool = false
+    public private(set) var isDeadReckoningInTunnel: Bool = false
+
+    // Active Route & Turn-by-Turn Guidance
+    public private(set) var destinationName: String = ""
+    public private(set) var destinationCoordinate: CLLocationCoordinate2D?
+    public private(set) var activeRoute: NKCalculatedRoute?
+    public private(set) var currentStepIndex: Int = 0
+    public private(set) var activePolylineSegmentIndex: Int = 0
+    public private(set) var distanceToNextManeuverMeters: Double = 0.0
+    public private(set) var remainingDistanceMeters: Double = 0.0
+    public private(set) var remainingDurationSeconds: Double = 0.0
+    /// Pre-decoded once per ramp (`SWUI-01` Fix: avoids decoding 800x480 PNG inside SwiftUI `body` at 10Hz).
+    public private(set) var activeJunctionImage: UIImage?
+    public private(set) var approachingCameras: [NKSpeedCameraAlert] = []
+    public private(set) var destinationEtaWeather: NKDestinationWeatherSummary?
+
+    private var loadedJunctionImageName: String?
+    private var cumulativeRemainingMeters: [Double] = []
+
+    // Off-route debounce & reroute guard (DEF-06)
+    private var consecutiveOffRouteSamples: Int = 0
+    private var isRerouting: Bool = false
+    private var lastRerouteTimestamp: TimeInterval = 0
+
+    // Simulation Mode (1x / 2x / 4x)
+    public private(set) var isSimulating: Bool = false
+    public var simulationSpeedMultiplier: Double = 1.0
+    private var simTask: Task<Void, Never>?
+    private var simCoordIndex: Int = 0
+
+    // Dedup & Cooldown for spoken prompts (DEF-08)
+    private var lastSpokenStepKey: String = ""
+    private var lastSpokenCameraID: Int32 = -1
+    private var lastOverspeedVoiceTimestamp: TimeInterval = 0
+    private var previousSample: NKFusedTelemetrySample?
+
+    // Constructor-injected collaborators (`ARCH-01` Fix)
+    public let routingClient: any NKMapRoutingClient
+    private let sensorFusion: any NKTelemetryProviding
+    private let themeManager: ThemeManager
+    private let audioManager: AudioPromptManager
+    private let tripRecorder: TripRecorder
+    public let liveClient: ServerlessLiveClient
+
+    public init(
+        routingClient: any NKMapRoutingClient = NKMapEngine.shared,
+        sensorFusion: any NKTelemetryProviding,
+        themeManager: ThemeManager,
+        audioManager: AudioPromptManager,
+        tripRecorder: TripRecorder,
+        liveClient: ServerlessLiveClient = ServerlessLiveClient()
+    ) {
+        self.routingClient = routingClient
+        self.sensorFusion = sensorFusion
+        self.themeManager = themeManager
+        self.audioManager = audioManager
+        self.tripRecorder = tripRecorder
+        self.liveClient = liveClient
+
+        self.sensorFusion.onTelemetryUpdate = { [weak self] sample in
+            Task { @MainActor [weak self] in
+                await self?.processTelemetrySample(sample)
+            }
+        }
+    }
+
+    public static func makePreviewController(modelContainer: ModelContainer) -> NavSessionController {
+        let theme = ThemeManager()
+        let audio = AudioPromptManager()
+        let recorder = TripRecorder(modelContainer: modelContainer)
+        return NavSessionController(
+            routingClient: NKPreviewMapRoutingClient(),
+            sensorFusion: NKPreviewTelemetryService(),
+            themeManager: theme,
+            audioManager: audio,
+            tripRecorder: recorder
+        )
+    }
+
+    public func setVehicleMode(_ mode: NKVehicleMode) {
+        preferences.vehicle = mode
+        if mode == .scooter { preferences.avoidNarrowAlleys = false }
+        themeManager.onVehicleModeChanged(mode)
+        if driveMode == .activeNavigation, let dest = destinationCoordinate {
+            Task { await startNavigation(to: dest, title: destinationName) }
+        }
+    }
+
+    // MARK: - Start / Stop Modes
+
+    public func startCruiseRadarMode() {
+        stopSimulation()
+        driveMode = .cruiseRadar
+        UIApplication.shared.isIdleTimerDisabled = true
+        sensorFusion.start()
+        tripRecorder.beginTripIfNeeded(modeLabel: "純巡航測速", vehicle: preferences.vehicle, destinationTitle: nil)
+        audioManager.enqueuePrompt(slotID: 900050)
+    }
+
+    public func startNavigation(
+        to destination: CLLocationCoordinate2D,
+        title: String,
+        precomputedRoute: NKCalculatedRoute? = nil
+    ) async {
+        stopSimulation()
+        destinationName = title
+        destinationCoordinate = destination
+
+        let route: NKCalculatedRoute?
+        if let pre = precomputedRoute {
+            route = pre
+        } else {
+            route = await routingClient.calculateRoute(
+                from: currentCoordinate,
+                to: destination,
+                originHeadingDegrees: currentSpeedKmh > 5.0 ? currentHeading : nil,
+                preferences: preferences,
+                strategyLabel: "推薦路線"
+            )
+        }
+        guard let route else { return }
+
+        applyNewActiveRoute(route)
+        driveMode = .activeNavigation
+        UIApplication.shared.isIdleTimerDisabled = true
+
+        sensorFusion.start()
+        tripRecorder.beginTripIfNeeded(modeLabel: "導航行程", vehicle: preferences.vehicle, destinationTitle: title)
+        audioManager.enqueuePrompt(slotID: 900001)
+        NavLiveActivityController.shared.startOrUpdate(
+            destination: title,
+            nextRoad: route.steps.first?.roadName ?? "",
+            maneuverSymbol: route.steps.first?.maneuver.sfSymbolName ?? "arrow.up",
+            distanceMeters: Int(distanceToNextManeuverMeters),
+            etaMinutes: max(1, Int(route.expectedTravelTimeSeconds / 60))
+        )
+
+        let etaDate = Date().addingTimeInterval(route.expectedTravelTimeSeconds)
+        if let weather = await liveClient.fetchEtaWeather(at: destination, arrivalTime: etaDate) {
+            destinationEtaWeather = weather
+            if preferences.vehicle != .car && weather.precipitationProbabilityPercent >= 60 {
+                audioManager.enqueuePrompt(slotID: 900100)
+            }
+        }
+    }
+
+    private func applyNewActiveRoute(_ route: NKCalculatedRoute) {
+        activeRoute = route
+        currentStepIndex = (route.steps.count > 1 && route.steps[0].maneuver == .depart) ? 1 : 0
+        activePolylineSegmentIndex = 0
+        consecutiveOffRouteSamples = 0
+        lastSpokenStepKey = ""
+        loadedJunctionImageName = nil
+        activeJunctionImage = nil
+        cumulativeRemainingMeters = Self.buildCumulativeRemainingTable(for: route.coordinates)
+        remainingDistanceMeters = route.totalDistanceMeters
+        remainingDurationSeconds = route.expectedTravelTimeSeconds
+        distanceToNextManeuverMeters = route.steps.first?.distanceMeters ?? 0
+    }
+
+    public func stopSession() {
+        stopSimulation()
+        UIApplication.shared.isIdleTimerDisabled = false
+        sensorFusion.stop()
+        sensorFusion.clearManualLayerLock()
+        tripRecorder.finishActiveTrip()
+        NavLiveActivityController.shared.end()
+        driveMode = .idle
+        activeRoute = nil
+        cumulativeRemainingMeters = []
+        loadedJunctionImageName = nil
+        activeJunctionImage = nil
+        approachingCameras = []
+        destinationEtaWeather = nil
+        showParallelLayerSwitchButton = false
+        themeManager.setTunnelEnvironment(false)
+    }
+
+    // MARK: - Smart [高架 ⇅ 平面] Instant 0.1s Switch
+
+    public func switchParallelRoadLayer() async {
+        let locked = sensorFusion.toggleElevatedSurfaceManualLock(currentlyElevated: isOnElevatedRoad)
+        preferences.startLayer = locked
+        isOnElevatedRoad = (locked == .elevatedOnly)
+        audioManager.enqueuePrompt(slotID: 900073)
+
+        if driveMode == .activeNavigation, let dest = destinationCoordinate {
+            if let rerouted = await routingClient.calculateRoute(
+                from: currentCoordinate,
+                to: dest,
+                originHeadingDegrees: currentSpeedKmh > 5.0 ? currentHeading : nil,
+                preferences: preferences,
+                strategyLabel: locked.displayBadge
+            ) {
+                applyNewActiveRoute(rerouted)
+            }
+        }
+    }
+
+    // MARK: - Structured Concurrency Simulation Mode (1x / 2x / 4x)
+
+    public func startSimulation(multiplier: Double = 2.0) {
+        guard let route = activeRoute, route.coordinates.count >= 2 else { return }
+        simulationSpeedMultiplier = multiplier
+        isSimulating = true
+        simCoordIndex = 0
+        simTask?.cancel()
+        simTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(400))
+                guard let self, !Task.isCancelled, self.isSimulating else { break }
+                await self.stepSimulation()
+            }
+        }
+    }
+
+    public func stopSimulation() {
+        isSimulating = false
+        simTask?.cancel()
+        simTask = nil
+    }
+
+    private func stepSimulation() async {
+        guard let route = activeRoute else { stopSimulation(); return }
+        let stepStride = max(1, Int(simulationSpeedMultiplier))
+        guard simCoordIndex < route.coordinates.count else {
+            stopSimulation()
+            audioManager.enqueuePrompt(slotID: 900016)
+            return
+        }
+        let coord = route.coordinates[simCoordIndex]
+        let nextIdx = min(simCoordIndex + 1, route.coordinates.count - 1)
+        let nextCoord = route.coordinates[nextIdx]
+        let brg = Self.bearingDegrees(from: coord, to: nextCoord)
+
+        let fakeSample = NKFusedTelemetrySample(
+            timestamp: Date().timeIntervalSince1970,
+            coordinate: coord,
+            altitudeMeters: 15.0,
+            relativeClimb8sMeters: 0.0,
+            deltaPitchDegrees: 0.0,
+            speedKmh: 58.0 * simulationSpeedMultiplier,
+            headingDegrees: brg,
+            hasReliableMovementHeading: true,
+            isDeadReckoningInTunnel: false,
+            inferredLayerLock: preferences.startLayer
+        )
+        simCoordIndex += stepStride
+        await processTelemetrySample(fakeSample)
+    }
+
+    // MARK: - Core 1Hz-10Hz Telemetry & Guidance Pipeline
+
+    private func processTelemetrySample(_ sample: NKFusedTelemetrySample) async {
+        currentCoordinate = sample.coordinate
+        if sample.hasReliableMovementHeading {
+            currentHeading = sample.headingDegrees
+        }
+        currentSpeedKmh = sample.speedKmh
+        isDeadReckoningInTunnel = sample.isDeadReckoningInTunnel
+
+        // 1. Curve & Heading-Aware Map-Matching (DEF-01 & DEF-03)
+        if let snap = await routingClient.snapLocation(
+            sample.coordinate,
+            headingDegrees: sample.hasReliableMovementHeading ? sample.headingDegrees : nil,
+            vehicle: preferences.vehicle,
+            layerLock: sample.inferredLayerLock,
+            unlockBigBikeFreeway: preferences.unlockBigBikeFreeway
+        ) {
+            currentCoordinate = snap.snappedCoordinate
+            if sample.isDeadReckoningInTunnel || sample.speedKmh > 6.0 {
+                currentHeading = snap.roadHeadingDegrees
+            }
+            if !snap.roadName.isEmpty { currentRoadName = snap.roadName }
+            if snap.speedLimitKmh > 0 { currentSpeedLimitKmh = snap.speedLimitKmh }
+            isOnElevatedRoad = snap.isElevated
+            isInTunnel = snap.isTunnel
+            showParallelLayerSwitchButton = snap.hasParallelElevatedOrSurface
+            sensorFusion.notifyParallelOverlapState(snap.hasParallelElevatedOrSurface)
+            sensorFusion.currentRoadIsTunnel = snap.isTunnel
+            sensorFusion.tunnelReferenceHeadingDeg = snap.isTunnel ? snap.roadHeadingDegrees : nil
+            themeManager.setTunnelEnvironment(snap.isTunnel)
+        }
+
+        // 2. Direction-Filtered Speed Camera Alerts & Overspeed Cooldown (DEF-08 & DEF-09)
+        let cams = await routingClient.approachingCameras(
+            at: currentCoordinate,
+            headingDegrees: currentHeading,
+            speedKmh: currentSpeedKmh,
+            lookaheadMeters: 850
+        )
+        approachingCameras = cams
+        if let nearestCam = cams.first, nearestCam.distanceMeters < 550 {
+            if nearestCam.id != lastSpokenCameraID {
+                lastSpokenCameraID = nearestCam.id
+                audioManager.enqueuePrompt(slotID: 700006)
+            } else if nearestCam.isOverspeed && nearestCam.overspeedDeltaKmh > 5.0 {
+                if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
+                    lastOverspeedVoiceTimestamp = sample.timestamp
+                    audioManager.enqueuePrompt(slotID: 700999)
+                }
+            }
+        }
+
+        if let prev = previousSample, driveMode != .idle {
+            let gateEvents = await routingClient.evaluateVirtualGate(
+                from: prev.coordinate,
+                prevTime: prev.timestamp,
+                prevSpeedKmh: prev.speedKmh,
+                to: currentCoordinate,
+                currTime: sample.timestamp,
+                currSpeedKmh: currentSpeedKmh
+            )
+            tripRecorder.recordSample(
+                sample: sample,
+                roadLayer: isOnElevatedRoad ? 1 : 0,
+                virtualGateEvents: gateEvents
+            )
+        }
+        previousSample = sample
+
+        // 3. Exact Point-to-Segment Projection, Live ETA Countdown & Debounced Reroute (DEF-04 & DEF-06)
+        guard driveMode == .activeNavigation, let route = activeRoute, route.coordinates.count >= 2 else { return }
+
+        let proj = Self.projectAlongPolyline(
+            point: currentCoordinate,
+            polyline: route.coordinates,
+            hintIndex: activePolylineSegmentIndex
+        )
+        activePolylineSegmentIndex = proj.segmentIndex
+
+        if !isSimulating && !isInTunnel && sample.speedKmh > 8.0 && proj.perpendicularDistanceMeters > 48.0 {
+            consecutiveOffRouteSamples += 1
+            if consecutiveOffRouteSamples >= 3 &&
+               !isRerouting &&
+               (sample.timestamp - lastRerouteTimestamp) >= 6.0,
+               let dest = destinationCoordinate {
+                isRerouting = true
+                lastRerouteTimestamp = sample.timestamp
+                consecutiveOffRouteSamples = 0
+                audioManager.enqueuePrompt(slotID: 900006)
+                if let rerouted = await routingClient.calculateRoute(
+                    from: currentCoordinate,
+                    to: dest,
+                    originHeadingDegrees: currentHeading,
+                    preferences: preferences,
+                    strategyLabel: "偏航重算"
+                ) {
+                    applyNewActiveRoute(rerouted)
+                }
+                isRerouting = false
+                return
+            }
+        } else {
+            consecutiveOffRouteSamples = 0
+        }
+
+        if proj.segmentIndex + 1 < cumulativeRemainingMeters.count {
+            let remFromNextVtx = cumulativeRemainingMeters[proj.segmentIndex + 1]
+            let remOnCurSeg = (1.0 - proj.segmentFraction) * proj.segmentLengthMeters
+            let updatedRemDist = max(0.0, remFromNextVtx + remOnCurSeg)
+            remainingDistanceMeters = updatedRemDist
+
+            let totalDist = max(1.0, route.totalDistanceMeters)
+            let progressRatio = updatedRemDist / totalDist
+            remainingDurationSeconds = max(0.0, route.expectedTravelTimeSeconds * progressRatio)
+        }
+
+        guard !route.steps.isEmpty else { return }
+        while currentStepIndex + 1 < route.steps.count {
+            let step = route.steps[currentStepIndex]
+            let radialDist = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
+            let passedAlongPolyline = (proj.segmentIndex > step.polylineVertexIndex) ||
+                                      (proj.segmentIndex == step.polylineVertexIndex && proj.segmentFraction > 0.5)
+            if radialDist < 28.0 || passedAlongPolyline {
+                currentStepIndex += 1
+                loadedJunctionImageName = nil
+                activeJunctionImage = nil
+                if currentStepIndex == route.steps.count - 1 && radialDist < 35.0 {
+                    audioManager.enqueuePrompt(slotID: 900016)
+                }
+            } else {
+                break
+            }
+        }
+
+        let step = route.steps[min(currentStepIndex, route.steps.count - 1)]
+        let stepVtx = min(step.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+        let distToTurn: Double
+        if stepVtx < cumulativeRemainingMeters.count {
+            distToTurn = max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[stepVtx])
+        } else {
+            distToTurn = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
+        }
+        distanceToNextManeuverMeters = distToTurn
+
+        if distToTurn <= 320 && distToTurn > 110 {
+            let key = "\(currentStepIndex)-300"
+            if lastSpokenStepKey != key {
+                lastSpokenStepKey = key
+                audioManager.enqueuePrompt(slotID: 300300)
+                audioManager.enqueuePrompt(slotID: step.voiceSemanticCode)
+            }
+        } else if distToTurn <= 95 {
+            let key = "\(currentStepIndex)-80"
+            if lastSpokenStepKey != key {
+                lastSpokenStepKey = key
+                audioManager.enqueuePrompt(slotID: step.voiceSemanticCode)
+            }
+        }
+
+        // SWUI-01 Fix: Decode 800x480 Junction View PNG ONCE when entering 450m range, never inside SwiftUI `body`!
+        if distToTurn <= 450, let imgName = step.junctionImageName {
+            if loadedJunctionImageName != imgName {
+                loadedJunctionImageName = imgName
+                if let pngData = await routingClient.junctionImagePngData(named: imgName, underpass: false) {
+                    activeJunctionImage = UIImage(data: pngData)
+                }
+            }
+        } else if activeJunctionImage != nil {
+            loadedJunctionImageName = nil
+            activeJunctionImage = nil
+        }
+
+        NavLiveActivityController.shared.startOrUpdate(
+            destination: destinationName,
+            nextRoad: step.roadName,
+            maneuverSymbol: step.maneuver.sfSymbolName,
+            distanceMeters: Int(distToTurn),
+            etaMinutes: max(1, Int(remainingDurationSeconds / 60))
+        )
+    }
+
+    // MARK: - Exact Polyline Projection & Cumulative Distance Helpers (DEF-04 & DEF-06)
+
+    private struct PolylineProjection {
+        let segmentIndex: Int
+        let segmentFraction: Double
+        let segmentLengthMeters: Double
+        let perpendicularDistanceMeters: Double
+    }
+
+    private static func buildCumulativeRemainingTable(for coords: [CLLocationCoordinate2D]) -> [Double] {
+        guard coords.count >= 2 else { return [0.0] }
+        var rem = Array(repeating: 0.0, count: coords.count)
+        for i in stride(from: coords.count - 2, through: 0, by: -1) {
+            rem[i] = rem[i + 1] + planarApproxDistanceMeters(coords[i], coords[i + 1])
+        }
+        return rem
+    }
+
+    private static func projectAlongPolyline(
+        point: CLLocationCoordinate2D,
+        polyline: [CLLocationCoordinate2D],
+        hintIndex: Int
+    ) -> PolylineProjection {
+        let segCount = polyline.count - 1
+        let winStart = max(0, hintIndex - 5)
+        let winEnd = min(segCount - 1, hintIndex + 40)
+
+        let localBest = scanSegments(point: point, polyline: polyline, range: winStart...winEnd)
+        if localBest.perpendicularDistanceMeters <= 75.0 || segCount <= 45 {
+            return localBest
+        }
+        return scanSegments(point: point, polyline: polyline, range: 0...(segCount - 1))
+    }
+
+    private static func scanSegments(
+        point: CLLocationCoordinate2D,
+        polyline: [CLLocationCoordinate2D],
+        range: ClosedRange<Int>
+    ) -> PolylineProjection {
+        let cosLat = cos(point.latitude * .pi / 180.0)
+        let mPerLat = 111_132.0
+        let mPerLon = 111_320.0 * cosLat
+
+        var bestIdx = range.lowerBound
+        var bestT = 0.0
+        var bestSegLen = 0.0
+        var bestDist2 = Double.greatestFiniteMagnitude
+
+        for i in range {
+            let a = polyline[i]
+            let b = polyline[i + 1]
+            let ax = (a.longitude - point.longitude) * mPerLon
+            let ay = (a.latitude - point.latitude) * mPerLat
+            let bx = (b.longitude - point.longitude) * mPerLon
+            let by = (b.latitude - point.latitude) * mPerLat
+
+            let vx = bx - ax, vy = by - ay
+            let len2 = vx * vx + vy * vy
+            let t = (len2 > 1e-6) ? max(0.0, min(1.0, -(ax * vx + ay * vy) / len2)) : 0.0
+            let px = ax + t * vx, py = ay + t * vy
+            let d2 = px * px + py * py
+            if d2 < bestDist2 {
+                bestDist2 = d2
+                bestIdx = i
+                bestT = t
+                bestSegLen = sqrt(len2)
+            }
+        }
+        return PolylineProjection(
+            segmentIndex: bestIdx,
+            segmentFraction: bestT,
+            segmentLengthMeters: bestSegLen,
+            perpendicularDistanceMeters: sqrt(bestDist2)
+        )
+    }
+
+    private static func planarApproxDistanceMeters(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
+        let mPerLat = 111_132.0
+        let mPerLon = 111_320.0 * cos(a.latitude * .pi / 180.0)
+        let dx = (b.longitude - a.longitude) * mPerLon
+        let dy = (b.latitude - a.latitude) * mPerLat
+        return hypot(dx, dy)
+    }
+
+    private static func bearingDegrees(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> Double {
+        let lat1 = a.latitude * .pi / 180, lat2 = b.latitude * .pi / 180
+        let dLon = (b.longitude - a.longitude) * .pi / 180
+        let y = sin(dLon) * cos(lat2)
+        let x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon)
+        return fmod(atan2(y, x) * 180 / .pi + 360, 360)
+    }
+}
