@@ -109,7 +109,8 @@ public struct NKRecordedCameraPass: Identifiable, Sendable, Codable, Equatable {
 /// Structured trip headers, favorites, and speed-camera pass events live in SwiftData (`NKTripPersistenceActor`).
 public actor TripTrackStoreActor {
     private static let currentSchemaVersion: Int32 = 1
-    private var db: OpaquePointer?
+    /// Serialized by `TripTrackStoreActor` during lifetime and uniquely owned (`refcount == 0`) inside `deinit`.
+    nonisolated(unsafe) private var db: OpaquePointer?
     private let databaseURL: URL
 
     public init(databaseURL: URL? = nil) {
