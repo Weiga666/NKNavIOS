@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #endif
 import CoreLocation
+import CxxStdlib
 import NKMapCore
 
 /// Swift 6 Sendable vehicle mode mapped 1:1 to `nkmap::VehicleType`

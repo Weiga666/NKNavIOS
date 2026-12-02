@@ -9,10 +9,6 @@ let package = Package(
     ],
     products: [
         .library(
-            name: "NKMapCore",
-            targets: ["NKMapCore", "NKMapCoreSwift"]
-        ),
-        .library(
             name: "NKMapCoreSwift",
             targets: ["NKMapCoreSwift"]
         )
@@ -35,7 +31,7 @@ let package = Package(
             dependencies: ["NKMapCore"],
             path: "Sources/NKMapCoreSwift",
             swiftSettings: [
-                .interoperabilityMode(.cxx)
+                .interoperabilityMode(.Cxx)
             ]
         )
     ],
