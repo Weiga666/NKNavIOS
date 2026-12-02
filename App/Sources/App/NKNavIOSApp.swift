@@ -345,16 +345,24 @@ public struct RootNavigationShellView: View {
         guard pb.changeCount != lastCheckedClipboardChangeCount else { return }
         lastCheckedClipboardChangeCount = pb.changeCount
 
-        Task { @MainActor in
-            guard let detected = try? await UIPasteboard.general.detectedPatterns(for: [\.probableWebURL]),
-                  detected.contains(\.probableWebURL),
-                  let str = UIPasteboard.general.string,
-                  GoogleMapsLinkParser.containsGoogleMapsLink(str),
-                  let resolved = await GoogleMapsLinkParser.resolveSharedInput(str) else {
-                return
-            }
+        let onResolved: @MainActor @Sendable (NKResolvedSharedDestination) -> Void = { resolved in
             withAnimation(.spring()) {
                 clipboardResolvedLink = resolved
+            }
+        }
+
+        pb.detectPatterns(for: [.probableWebURL]) { result in
+            guard case .success(let patterns) = result,
+                  patterns.contains(.probableWebURL) else {
+                return
+            }
+            Task { @MainActor in
+                guard let str = UIPasteboard.general.string,
+                      GoogleMapsLinkParser.containsGoogleMapsLink(str),
+                      let resolved = await GoogleMapsLinkParser.resolveSharedInput(str) else {
+                    return
+                }
+                onResolved(resolved)
             }
         }
     }
