@@ -61,7 +61,7 @@ public struct ServerlessLiveClient: Sendable {
         var bestDiff = Double.greatestFiniteMagnitude
         for (i, tStr) in hourly.time.enumerated() {
             if let dt = df.date(from: tStr) {
-                let diff = abs(dt.timeIntervalSince(targetDate))
+                let diff = Swift.abs(dt.timeIntervalSince(targetDate))
                 if diff < bestDiff {
                     bestDiff = diff
                     bestIdx = i

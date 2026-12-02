@@ -8,8 +8,8 @@ public struct NKResolvedSharedDestination: Sendable, Equatable {
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.title == rhs.title &&
-        abs(lhs.coordinate.latitude - rhs.coordinate.latitude) < 1e-6 &&
-        abs(lhs.coordinate.longitude - rhs.coordinate.longitude) < 1e-6
+        Swift.abs(lhs.coordinate.latitude - rhs.coordinate.latitude) < 1e-6 &&
+        Swift.abs(lhs.coordinate.longitude - rhs.coordinate.longitude) < 1e-6
     }
 }
 
@@ -117,7 +117,7 @@ public enum GoogleMapsLinkParser {
               m.numberOfRanges >= 3,
               let lat = Double(ns.substring(with: m.range(at: 1))),
               let lon = Double(ns.substring(with: m.range(at: 2))),
-              abs(lat) <= 90, abs(lon) <= 180 else {
+              Swift.abs(lat) <= 90.0, Swift.abs(lon) <= 180.0 else {
             return nil
         }
         return CLLocationCoordinate2D(latitude: lat, longitude: lon)

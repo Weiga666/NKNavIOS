@@ -32,11 +32,11 @@ public final class MapDataManager {
     public private(set) var state: State = .notInstalled
     private let extractionQueue = DispatchQueue(label: "com.personal.nknav.mapzip", qos: .userInitiated)
 
-    public static var documentsDirectory: URL {
+    nonisolated public static var documentsDirectory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
 
-    public static var mapRootDirectory: URL {
+    nonisolated public static var mapRootDirectory: URL {
         documentsDirectory.appendingPathComponent("MAP", isDirectory: true)
     }
 
@@ -91,15 +91,18 @@ public final class MapDataManager {
             try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
 
             let queue = extractionQueue
+            let progressHandler: @MainActor @Sendable (Double, String) -> Void = { [weak self] frac, name in
+                self?.state = .extracting(progress: frac, currentEntry: name)
+            }
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                queue.async { [weak self] in
+                queue.async {
                     do {
                         try Self.extractFilteredZipSync(
                             zipURL: securityScopedURL,
                             to: stagingDir,
                             onProgress: { frac, name in
-                                Task { @MainActor [weak self] in
-                                    self?.state = .extracting(progress: frac, currentEntry: name)
+                                Task {
+                                    await progressHandler(frac, name)
                                 }
                             }
                         )

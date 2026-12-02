@@ -64,13 +64,7 @@ public struct TripHistoryView: View {
 
     private var tripList: some View {
         List {
-            if let fetchErr = $tripRecords.fetchError {
-                ContentUnavailableView(
-                    "讀取行程紀錄失敗",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text(fetchErr.localizedDescription)
-                )
-            } else if tripRecords.isEmpty {
+            if tripRecords.isEmpty {
                 ContentUnavailableView(
                     "尚無行車紀錄",
                     systemImage: "car.rear.road.lane.dashed",

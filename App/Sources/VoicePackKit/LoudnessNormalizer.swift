@@ -48,11 +48,11 @@ public enum LoudnessNormalizer {
         // 1. Detect leading & trailing silence below -44 dBFS (amplitude ~ 0.0063)
         let silenceThresh: Float = 0.0063
         var startIdx = 0
-        while startIdx < frameLength && abs(ch0[startIdx]) < silenceThresh {
+        while startIdx < frameLength && Swift.abs(ch0[startIdx]) < silenceThresh {
             startIdx += 1
         }
         var endIdx = frameLength - 1
-        while endIdx > startIdx && abs(ch0[endIdx]) < silenceThresh {
+        while endIdx > startIdx && Swift.abs(ch0[endIdx]) < silenceThresh {
             endIdx -= 1
         }
 
@@ -88,7 +88,7 @@ public enum LoudnessNormalizer {
         for i in 0..<trimmedLen {
             let amplified = ch0[startIdx + i] * clampedGain
             // Smooth soft-knee peak limiter at -1.0 dBTP
-            if abs(amplified) > ceiling {
+            if Swift.abs(amplified) > ceiling {
                 outCh[i] = copysign(ceiling + tanh(amplified - copysign(ceiling, amplified)) * (1.0 - ceiling), amplified)
             } else {
                 outCh[i] = amplified

@@ -210,6 +210,32 @@ public struct NKVirtualGateEvent: Identifiable, Sendable, Codable {
     public let lateralOffsetMeters: Double
     public let category: UInt8
     public let zoneLengthMeters: Int
+
+    public init(
+        id: UUID,
+        cameraID: Int32,
+        latitude: Double,
+        longitude: Double,
+        crossingTimestamp: TimeInterval,
+        passSpeedKmh: Double,
+        speedLimitKmh: Int,
+        speedDeltaKmh: Double,
+        lateralOffsetMeters: Double,
+        category: UInt8,
+        zoneLengthMeters: Int
+    ) {
+        self.id = id
+        self.cameraID = cameraID
+        self.latitude = latitude
+        self.longitude = longitude
+        self.crossingTimestamp = crossingTimestamp
+        self.passSpeedKmh = passSpeedKmh
+        self.speedLimitKmh = speedLimitKmh
+        self.speedDeltaKmh = speedDeltaKmh
+        self.lateralOffsetMeters = lateralOffsetMeters
+        self.category = category
+        self.zoneLengthMeters = zoneLengthMeters
+    }
 }
 
 public struct NKCctvStationItem: Identifiable, Sendable {

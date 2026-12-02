@@ -10,8 +10,8 @@ build/
 *.dSYM.zip
 *.dSYM
 
-# Large Local Map Dataset (never upload 2.8 GB MAP.zip to Git!)
-MAP/
+# Large Local Map Dataset (never upload 2.8 GB MAP.zip to Git! Anchored to root so App/Sources/Map is tracked!)
+/MAP/
 MAP.zip
 *.dbz
 *.uib

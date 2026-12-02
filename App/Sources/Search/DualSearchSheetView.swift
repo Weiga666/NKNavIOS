@@ -252,13 +252,7 @@ public struct DualSearchSheetView: View {
                     }
 
                 case .favorites:
-                    if let fetchErr = $favoriteModels.fetchError {
-                        ContentUnavailableView(
-                            "無法讀取常用收藏",
-                            systemImage: "exclamationmark.triangle",
-                            description: Text(fetchErr.localizedDescription)
-                        )
-                    } else if favoriteModels.isEmpty {
+                    if favoriteModels.isEmpty {
                         ContentUnavailableView(
                             "尚無常用收藏地點",
                             systemImage: "star.slash",

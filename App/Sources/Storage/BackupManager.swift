@@ -55,7 +55,7 @@ public final class BackupManager {
     private let trackStore: TripTrackStoreActor
     private let archiveQueue = DispatchQueue(label: "com.personal.nknav.backup", qos: .userInitiated)
 
-    public static var userDataDirectory: URL {
+    nonisolated public static var userDataDirectory: URL {
         let url = MapDataManager.documentsDirectory.appendingPathComponent("UserData", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

@@ -167,7 +167,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     if let base = self.baselineMountPitchDeg {
-                        if abs(self.climbDelta8s) < 1.2 {
+                        if Swift.abs(self.climbDelta8s) < 1.2 {
                             self.baselineMountPitchDeg = base * 0.995 + rawPitch * 0.005
                         }
                     } else {
@@ -302,7 +302,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
             ekfHeadingDeg = course
         } else if ekfSpeedMps < 0.8, let compass = latestCompassHeadingDeg {
             let diff = fmod(compass - ekfHeadingDeg + 540.0, 360.0) - 180.0
-            if abs(diff) > 15.0 {
+            if Swift.abs(diff) > 15.0 {
                 ekfHeadingDeg = fmod(ekfHeadingDeg + diff * 0.15 + 360.0, 360.0)
             }
         }
@@ -339,7 +339,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
 
         if let refHdg = tunnelReferenceHeadingDeg {
             let err = fmod(refHdg - ekfHeadingDeg + 540.0, 360.0) - 180.0
-            if abs(err) < 60.0 {
+            if Swift.abs(err) < 60.0 {
                 ekfHeadingDeg = fmod(ekfHeadingDeg + err * 0.35 + 360.0, 360.0)
             }
         }

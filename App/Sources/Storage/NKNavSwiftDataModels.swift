@@ -1,12 +1,12 @@
 import Foundation
-import SwiftData
+@preconcurrency import SwiftData
 import CoreLocation
 import NKMapCoreSwift
 
 // MARK: - SwiftData Schema V1 (100% Local `cloudKitDatabase: .none` — Free Apple ID & SideStore Safe)
 
 public enum NKNavSchemaV1: VersionedSchema {
-    public static let versionIdentifier = Schema.Version(1, 0, 0)
+    nonisolated(unsafe) public static let versionIdentifier = Schema.Version(1, 0, 0)
 
     public static var models: [any PersistentModel.Type] {
         [
