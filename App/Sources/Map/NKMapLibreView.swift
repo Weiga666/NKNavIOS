@@ -130,7 +130,9 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             accentHex: routeGlowHex,
             highContrast: highContrast
         )
-        let mapView = MLNMapView(frame: .zero, styleURL: styleURL)
+        let initialBounds = UIScreen.main.bounds
+        let mapView = MLNMapView(frame: initialBounds, styleURL: styleURL)
+        mapView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         mapView.delegate = context.coordinator
         context.coordinator.applyThermalAwareFrameRate(to: mapView)
         context.coordinator.observeThermalState(for: mapView)
@@ -138,7 +140,18 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         mapView.compassView.isHidden = true
         mapView.logoView.isHidden = true
         mapView.attributionButton.isHidden = true
-        mapView.showsUserLocation = true
+
+        if CLLocationCoordinate2DIsValid(userCoordinate) {
+            let (targetZoom, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: speedKmh)
+            mapView.setCenter(userCoordinate, zoomLevel: targetZoom, direction: userHeading, animated: false)
+            let cam = MLNMapCamera(
+                lookingAtCenter: userCoordinate,
+                acrossDistance: pow(2.0, 20.0 - targetZoom) * 18.0,
+                pitch: targetPitch,
+                heading: userHeading
+            )
+            mapView.setCamera(cam, animated: false)
+        }
 
         let lp = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
         mapView.addGestureRecognizer(lp)
@@ -162,8 +175,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             context.coordinator.syncOverlaysIfNeeded(on: mapView)
         }
 
-        // DEF-10a Fix: Only drive 3D camera automatically when `isFollowingUser == true`!
-        if isFollowingUser && CLLocationCoordinate2DIsValid(userCoordinate) {
+        // DEF-10a Fix: Only drive 3D camera automatically when `isFollowingUser == true` and bounds are non-zero!
+        if isFollowingUser && mapView.bounds.width > 10 && CLLocationCoordinate2DIsValid(userCoordinate) {
             let (targetZoom, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: speedKmh)
             let cam = MLNMapCamera(
                 lookingAtCenter: userCoordinate,
@@ -257,6 +270,16 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             MainActor.assumeIsolated {
                 invalidateOverlayCache()
                 syncOverlaysIfNeeded(on: mapView, force: true)
+                if parent.isFollowingUser && CLLocationCoordinate2DIsValid(parent.userCoordinate) {
+                    let (targetZoom, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: parent.speedKmh)
+                    let cam = MLNMapCamera(
+                        lookingAtCenter: parent.userCoordinate,
+                        acrossDistance: pow(2.0, 20.0 - targetZoom) * 18.0,
+                        pitch: targetPitch,
+                        heading: parent.userHeading
+                    )
+                    mapView.setCamera(cam, animated: false)
+                }
             }
         }
 

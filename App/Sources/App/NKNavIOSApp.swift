@@ -296,7 +296,7 @@ public struct RootNavigationShellView: View {
         }
         .fileImporter(
             isPresented: $showingOnboardingZipPicker,
-            allowedContentTypes: [.zip, .archive],
+            allowedContentTypes: [.zip, .archive, .data, .content, .item],
             allowsMultipleSelection: false
         ) { result in
             if case .success(let urls) = result, let url = urls.first {
