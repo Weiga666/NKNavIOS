@@ -181,9 +181,12 @@ bool OfflineSearch::open(const std::filesystem::path& map_root_dir) {
         admins_[i].y = ay;
     }
     // Populate parent_idx for towns using county sub_start ranges [0..21]
-    for (uint16_t c = 0; c < 22 && static_cast<size_t>(c + 1) < admins_.size(); ++c) {
+    // Fix: When c == 21 (the 22nd county), admins_[22] is already a town (not a county), so use admins_.size() as s1!
+    for (uint16_t c = 0; c < 22 && c < admins_.size(); ++c) {
         const uint16_t s0 = admins_[c].sub_start;
-        const uint16_t s1 = admins_[c + 1].sub_start;
+        const uint16_t s1 = (c + 1 < 22 && static_cast<size_t>(c + 1) < admins_.size())
+                                ? admins_[c + 1].sub_start
+                                : static_cast<uint16_t>(admins_.size());
         for (uint16_t t = s0; t < s1 && t < admins_.size(); ++t) {
             admins_[t].parent_idx = c;
         }
@@ -284,8 +287,8 @@ std::vector<AddressResult> OfflineSearch::searchAddress(std::string_view query, 
 
     // 2. Optional Town/District prefix match
     int matched_town = -1;
-    const size_t town_begin = (matched_county >= 0) ? admins_[matched_county].sub_start : 23;
-    const size_t town_end = (matched_county >= 0 && matched_county + 1 < static_cast<int>(admins_.size()))
+    const size_t town_begin = (matched_county >= 0) ? admins_[matched_county].sub_start : 22;
+    const size_t town_end = (matched_county >= 0 && matched_county + 1 < 22 && matched_county + 1 < static_cast<int>(admins_.size()))
                                 ? admins_[matched_county + 1].sub_start
                                 : admins_.size();
     for (size_t t = town_begin; t < town_end && t < admins_.size(); ++t) {
@@ -306,11 +309,29 @@ std::vector<AddressResult> OfflineSearch::searchAddress(std::string_view query, 
     for (uint32_t ri = 0; ri < addr_roads_.size(); ++ri) {
         const auto& rd = addr_roads_[ri];
         if (rd.road_name.empty() || rd.town_idx >= admins_.size()) continue;
+        const uint16_t pidx = admins_[rd.town_idx].parent_idx;
+        if (pidx >= admins_.size()) continue;
         if (matched_town >= 0 && rd.town_idx != static_cast<uint16_t>(matched_town)) continue;
-        if (matched_county >= 0 && admins_[rd.town_idx].parent_idx != static_cast<uint16_t>(matched_county)) continue;
+        if (matched_county >= 0 && pidx != static_cast<uint16_t>(matched_county)) continue;
 
         if (rem.rfind(rd.road_name, 0) == 0) {
             candidates.push_back({ri, rem.substr(rd.road_name.size())});
+        }
+    }
+
+    // Fuzzy road-name fallback if user typed a partial road name (e.g. "信義路" without "五段")
+    if (candidates.empty() && rem.size() >= 6) {
+        for (uint32_t ri = 0; ri < addr_roads_.size() && candidates.size() < max_results * 2; ++ri) {
+            const auto& rd = addr_roads_[ri];
+            if (rd.road_name.empty() || rd.town_idx >= admins_.size()) continue;
+            const uint16_t pidx = admins_[rd.town_idx].parent_idx;
+            if (pidx >= admins_.size()) continue;
+            if (matched_town >= 0 && rd.town_idx != static_cast<uint16_t>(matched_town)) continue;
+            if (matched_county >= 0 && pidx != static_cast<uint16_t>(matched_county)) continue;
+
+            if (rd.road_name.find(rem) != std::string::npos) {
+                candidates.push_back({ri, {}});
+            }
         }
     }
 
@@ -501,7 +522,8 @@ std::vector<IntersectionResult> OfflineSearch::searchIntersection(
 
         if (!nhint.empty() && town_idx < admins_.size()) {
             const auto& tname = admins_[town_idx].name;
-            const auto& cname = admins_[admins_[town_idx].parent_idx].name;
+            const uint16_t pidx = admins_[town_idx].parent_idx;
+            const std::string cname = (pidx < admins_.size()) ? admins_[pidx].name : std::string{};
             if ((cname + tname).find(nhint) == std::string::npos) continue;
         }
 
@@ -524,7 +546,10 @@ std::vector<IntersectionResult> OfflineSearch::searchIntersection(
             IntersectionResult ir;
             if (town_idx < admins_.size()) {
                 ir.town = admins_[town_idx].name;
-                ir.county = admins_[admins_[town_idx].parent_idx].name;
+                const uint16_t pidx = admins_[town_idx].parent_idx;
+                if (pidx < admins_.size()) {
+                    ir.county = admins_[pidx].name;
+                }
             }
             ir.road_a = rname_a;
             ir.road_b = rname_b;

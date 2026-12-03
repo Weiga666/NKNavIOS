@@ -49,6 +49,7 @@ public protocol NKTelemetryProviding: AnyObject {
     var currentRoadIsTunnel: Bool { get set }
     var tunnelReferenceHeadingDeg: Double? { get set }
 
+    func startBrowseLocation()
     func start()
     func stop()
     func toggleElevatedSurfaceManualLock(currentlyElevated: Bool) -> NKRoadLayerLock
@@ -65,6 +66,7 @@ public final class NKPreviewTelemetryService: NKTelemetryProviding {
     private var layerOverride: NKRoadLayerLock = .automatic
 
     public init() {}
+    public func startBrowseLocation() {}
     public func start() {}
     public func stop() {}
 
@@ -127,6 +129,16 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         // Defer touching CLLocationManager hardware & background flags until the user actually starts Cruise / Navigation!
     }
 
+    /// Foreground-only GPS & compass tracking for Browse mode so the map immediately centers on the user's real position!
+    public func startBrowseLocation() {
+        locationManager.delegate = self
+        locationManager.desiredAccuracy = kCLLocationAccuracyBest
+        locationManager.distanceFilter = 2.0
+        locationManager.requestWhenInUseAuthorization()
+        locationManager.startUpdatingLocation()
+        locationManager.startUpdatingHeading()
+    }
+
     private func configureLocationManagerIfNeeded() {
         guard !isLocationConfigured else { return }
         isLocationConfigured = true
@@ -145,6 +157,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
     public func start() {
         configureLocationManagerIfNeeded()
         baselineMountPitchDeg = nil
+        locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        locationManager.distanceFilter = kCLDistanceFilterNone
         locationManager.requestWhenInUseAuthorization()
         locationManager.requestAlwaysAuthorization()
         locationManager.startUpdatingLocation()

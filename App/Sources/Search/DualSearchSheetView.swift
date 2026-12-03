@@ -220,6 +220,27 @@ public struct DualSearchSheetView: View {
                             }
                         }
                     }
+                    if !poiResults.isEmpty {
+                        ForEach(poiResults) { poi in
+                            Button {
+                                let fullTitle = poi.branchName.isEmpty ? poi.name : "\(poi.name) (\(poi.branchName))"
+                                Task { await prepareRoutePreview(title: fullTitle, coordinate: poi.coordinate) }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(poi.branchName.isEmpty ? poi.name : "\(poi.name)・\(poi.branchName)")
+                                            .font(.headline)
+                                        Text(poi.address)
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Text(String(format: "%.1f km", poi.distanceMeters / 1000.0))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
 
                 case .poi:
                     ForEach(poiResults) { poi in
@@ -423,6 +444,7 @@ public struct DualSearchSheetView: View {
         case .doorplate:
             guard trigger.queryText.count >= 2 else {
                 addressResults = []
+                poiResults = []
                 return
             }
             do {
@@ -430,9 +452,16 @@ public struct DualSearchSheetView: View {
             } catch {
                 return // Cancelled by newer keystroke!
             }
-            let results = await NKMapEngine.shared.searchAddress(trigger.queryText, limit: 25)
+            let addrs = await NKMapEngine.shared.searchAddress(trigger.queryText, limit: 20)
+            let pois = await NKMapEngine.shared.searchPoi(
+                keyword: trigger.queryText,
+                near: nav.currentCoordinate,
+                radiusMeters: 60_000,
+                limit: 15
+            )
             guard !Task.isCancelled else { return }
-            addressResults = results
+            addressResults = addrs
+            poiResults = pois
 
         case .poi:
             guard !trigger.queryText.isEmpty else {

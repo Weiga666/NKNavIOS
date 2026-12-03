@@ -125,6 +125,13 @@ public final class NavSessionController {
 
     // MARK: - Start / Stop Modes
 
+    /// Starts foreground GPS & heading updates immediately on map appear so the user's real location & road speed limit show right away.
+    public func startBrowseLocationUpdates() {
+        if driveMode == .idle {
+            sensorFusion.startBrowseLocation()
+        }
+    }
+
     public func startCruiseRadarMode() {
         stopSimulation()
         driveMode = .cruiseRadar
@@ -211,6 +218,8 @@ public final class NavSessionController {
         destinationEtaWeather = nil
         showParallelLayerSwitchButton = false
         themeManager.setTunnelEnvironment(false)
+        // Resume lightweight foreground GPS tracking in browse mode so the location puck stays live!
+        sensorFusion.startBrowseLocation()
     }
 
     // MARK: - Smart [高架 ⇅ 平面] Instant 0.1s Switch

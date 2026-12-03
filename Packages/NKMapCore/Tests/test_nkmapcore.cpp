@@ -285,6 +285,10 @@ int main(int argc, char** argv) {
             std::cout << "    - Intersection: " << inters[0].description
                       << " -> (" << inters[0].wgs84.lon << ", " << inters[0].wgs84.lat << ")\n";
         }
+
+        // Verify nationwide cross-county road search ("中正路" across all 22 counties including County #21)
+        const auto nationwide = ctx.searchAddress("中正路", 25);
+        CHECK_MSG(!nationwide.empty(), "Nationwide cross-county road search failed");
     }
 
     // ------------------------------------------------------------------------

@@ -93,13 +93,13 @@ public struct NKMapLibreView: View {
         #endif
     }
 
-    public static func adaptiveCamera(forSpeedKmh speed: Double) -> (zoom: Double, pitch: CGFloat) {
+    public static func adaptiveCamera(forSpeedKmh speed: Double) -> (acrossDistance: CLLocationDistance, zoom: Double, pitch: CGFloat) {
         if speed < 35 {
-            return (17.1, 48)
+            return (680.0, 15.8, 45)
         } else if speed < 80 {
-            return (15.9, 55)
+            return (1150.0, 15.0, 52)
         } else {
-            return (14.6, 62)
+            return (2100.0, 14.1, 58)
         }
     }
 }
@@ -140,13 +140,15 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         mapView.compassView.isHidden = true
         mapView.logoView.isHidden = true
         mapView.attributionButton.isHidden = true
+        mapView.showsUserLocation = true
+        mapView.showsUserHeadingIndicator = true
 
         if CLLocationCoordinate2DIsValid(userCoordinate) {
-            let (targetZoom, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: speedKmh)
+            let (acrossDist, targetZoom, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: speedKmh)
             mapView.setCenter(userCoordinate, zoomLevel: targetZoom, direction: userHeading, animated: false)
             let cam = MLNMapCamera(
                 lookingAtCenter: userCoordinate,
-                acrossDistance: pow(2.0, 20.0 - targetZoom) * 18.0,
+                acrossDistance: acrossDist,
                 pitch: targetPitch,
                 heading: userHeading
             )
@@ -177,10 +179,10 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
         // DEF-10a Fix: Only drive 3D camera automatically when `isFollowingUser == true` and bounds are non-zero!
         if isFollowingUser && mapView.bounds.width > 10 && CLLocationCoordinate2DIsValid(userCoordinate) {
-            let (targetZoom, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: speedKmh)
+            let (acrossDist, _, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: speedKmh)
             let cam = MLNMapCamera(
                 lookingAtCenter: userCoordinate,
-                acrossDistance: pow(2.0, 20.0 - targetZoom) * 18.0,
+                acrossDistance: acrossDist,
                 pitch: targetPitch,
                 heading: userHeading
             )
@@ -271,10 +273,10 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 invalidateOverlayCache()
                 syncOverlaysIfNeeded(on: mapView, force: true)
                 if parent.isFollowingUser && CLLocationCoordinate2DIsValid(parent.userCoordinate) {
-                    let (targetZoom, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: parent.speedKmh)
+                    let (acrossDist, _, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: parent.speedKmh)
                     let cam = MLNMapCamera(
                         lookingAtCenter: parent.userCoordinate,
-                        acrossDistance: pow(2.0, 20.0 - targetZoom) * 18.0,
+                        acrossDistance: acrossDist,
                         pitch: targetPitch,
                         heading: parent.userHeading
                     )
@@ -363,6 +365,31 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                     circle.circleStrokeWidth = NSExpression(forConstantValue: 2.5)
                     circle.circleStrokeColor = NSExpression(forConstantValue: UIColor.white)
                     style.addLayer(circle)
+                }
+            }
+
+            // 3. Snapped Vehicle Location Puck (always visible in Browse, Real GPS Navigation, AND 2x Simulation!)
+            if CLLocationCoordinate2DIsValid(parent.userCoordinate) {
+                let puckFeature = MLNPointFeature()
+                puckFeature.coordinate = parent.userCoordinate
+
+                if let existingPuckSrc = style.source(withIdentifier: "nk-user-puck-src") as? MLNShapeSource {
+                    existingPuckSrc.shape = puckFeature
+                } else {
+                    let puckSrc = MLNShapeSource(identifier: "nk-user-puck-src", shape: puckFeature, options: nil)
+                    style.addSource(puckSrc)
+
+                    let halo = MLNCircleStyleLayer(identifier: "nk-user-puck-halo", source: puckSrc)
+                    halo.circleRadius = NSExpression(forConstantValue: 18)
+                    halo.circleColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)).withAlphaComponent(0.28))
+                    style.addLayer(halo)
+
+                    let dot = MLNCircleStyleLayer(identifier: "nk-user-puck-dot", source: puckSrc)
+                    dot.circleRadius = NSExpression(forConstantValue: 9.5)
+                    dot.circleColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)))
+                    dot.circleStrokeWidth = NSExpression(forConstantValue: 3.0)
+                    dot.circleStrokeColor = NSExpression(forConstantValue: UIColor.white)
+                    style.addLayer(dot)
                 }
             }
         }

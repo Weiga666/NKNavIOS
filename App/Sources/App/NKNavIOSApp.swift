@@ -68,6 +68,7 @@ public struct NKNavIOSApp: App {
     public var body: some Scene {
         WindowGroup {
             RootNavigationShellView(
+                modelContainer: dependencies.modelContainer,
                 mapManager: dependencies.mapManager,
                 theme: dependencies.themeManager,
                 audio: dependencies.audioManager,
@@ -75,19 +76,20 @@ public struct NKNavIOSApp: App {
                 recorder: dependencies.tripRecorder,
                 nav: dependencies.navSession
             )
-            .modelContainer(dependencies.modelContainer)
             .environment(dependencies.themeManager)
             .environment(dependencies.audioManager)
             .environment(dependencies.backupManager)
             .environment(dependencies.tripRecorder)
             .environment(dependencies.navSession)
         }
+        .modelContainer(dependencies.modelContainer)
     }
 }
 
 /// Top-level root view handling first-launch `MAP.zip` onboarding, 120Hz MapLibre + Liquid Glass HUD,
 /// incoming `.nvpack` / `.nkbak` / `nknav://` deep links, and Smart Clipboard Google Maps / LINE detection.
 public struct RootNavigationShellView: View {
+    public let modelContainer: ModelContainer
     public let mapManager: MapDataManager
     public let theme: ThemeManager
     public let audio: AudioPromptManager
@@ -115,6 +117,7 @@ public struct RootNavigationShellView: View {
     @State private var lastCheckedClipboardChangeCount: Int = -1
 
     public init(
+        modelContainer: ModelContainer,
         mapManager: MapDataManager,
         theme: ThemeManager,
         audio: AudioPromptManager,
@@ -122,6 +125,7 @@ public struct RootNavigationShellView: View {
         recorder: TripRecorder,
         nav: NavSessionController
     ) {
+        self.modelContainer = modelContainer
         self.mapManager = mapManager
         self.theme = theme
         self.audio = audio
@@ -158,6 +162,14 @@ public struct RootNavigationShellView: View {
         }
         .task {
             await mapManager.checkAndMountExistingMap()
+            if case .ready = mapManager.state {
+                nav.startBrowseLocationUpdates()
+            }
+        }
+        .onChange(of: mapManager.state) { _, newState in
+            if case .ready = newState {
+                nav.startBrowseLocationUpdates()
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
@@ -168,18 +180,21 @@ public struct RootNavigationShellView: View {
             handleIncomingURL(url)
         }
         .sheet(item: $activeSheet) { sheet in
-            switch sheet {
-            case .search:
-                DualSearchSheetView(nav: nav, theme: theme, backup: backup)
-            case .voiceStudio:
-                VoicePackStudioView(audioManager: audio, theme: theme)
-            case .tripBlackBox:
-                TripHistoryView(recorder: recorder, theme: theme)
-            case .cctvNearMe:
-                CctvPlayerSheet(centerCoordinate: nav.currentCoordinate)
-            case .settings:
-                SettingsAndThemeSheetView(theme: theme, mapManager: mapManager, backup: backup)
+            Group {
+                switch sheet {
+                case .search:
+                    DualSearchSheetView(nav: nav, theme: theme, backup: backup)
+                case .voiceStudio:
+                    VoicePackStudioView(audioManager: audio, theme: theme)
+                case .tripBlackBox:
+                    TripHistoryView(recorder: recorder, theme: theme)
+                case .cctvNearMe:
+                    CctvPlayerSheet(centerCoordinate: nav.currentCoordinate)
+                case .settings:
+                    SettingsAndThemeSheetView(theme: theme, mapManager: mapManager, backup: backup)
+                }
             }
+            .modelContainer(modelContainer)
         }
     }
 
@@ -414,6 +429,7 @@ private struct ClipboardDestinationBanner: View {
 #Preview("Onboarding Shell") {
     let deps = NKAppDependencies(inMemoryPreview: true)
     RootNavigationShellView(
+        modelContainer: deps.modelContainer,
         mapManager: deps.mapManager,
         theme: deps.themeManager,
         audio: deps.audioManager,
