@@ -120,17 +120,32 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
     public var currentRoadIsTunnel: Bool = false
     public var tunnelReferenceHeadingDeg: Double?
 
+    private var isLocationConfigured: Bool = false
+
     public override init() {
         super.init()
+        // Defer touching CLLocationManager hardware & background flags until the user actually starts Cruise / Navigation!
+    }
+
+    private func configureLocationManagerIfNeeded() {
+        guard !isLocationConfigured else { return }
+        isLocationConfigured = true
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.distanceFilter = kCLDistanceFilterNone
-        locationManager.allowsBackgroundLocationUpdates = true
         locationManager.pausesLocationUpdatesAutomatically = false
+
+        // Guard against NSInternalInconsistencyException if Info.plist UIBackgroundModes was stripped by a sideloader (e.g. LiveContainer)
+        let bgModes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String] ?? []
+        if bgModes.contains("location") {
+            locationManager.allowsBackgroundLocationUpdates = true
+        }
     }
 
     public func start() {
+        configureLocationManagerIfNeeded()
         baselineMountPitchDeg = nil
+        locationManager.requestWhenInUseAuthorization()
         locationManager.requestAlwaysAuthorization()
         locationManager.startUpdatingLocation()
         locationManager.startUpdatingHeading()

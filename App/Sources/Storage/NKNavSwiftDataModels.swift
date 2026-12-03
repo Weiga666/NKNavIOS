@@ -5,6 +5,174 @@ import NKMapCoreSwift
 
 // MARK: - SwiftData Schema V1 (100% Local `cloudKitDatabase: .none` — Free Apple ID & SideStore Safe)
 
+@Model
+public final class NKFavoritePlaceModel {
+    @Attribute(.unique) public var placeID: UUID
+    #Index<NKFavoritePlaceModel>([\.createdAt], [\.categoryTag, \.createdAt])
+
+    public var title: String
+    public var subtitle: String
+    public var categoryTag: String
+    public var latitude: Double
+    public var longitude: Double
+    public var createdAt: Date
+
+    public init(
+        placeID: UUID = UUID(),
+        title: String,
+        subtitle: String,
+        categoryTag: String,
+        latitude: Double,
+        longitude: Double,
+        createdAt: Date = .now
+    ) {
+        self.placeID = placeID
+        self.title = title
+        self.subtitle = subtitle
+        self.categoryTag = categoryTag
+        self.latitude = latitude
+        self.longitude = longitude
+        self.createdAt = createdAt
+    }
+
+    public var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    public func toSnapshot() -> NKFavoritePlace {
+        NKFavoritePlace(
+            id: placeID,
+            title: title,
+            subtitle: subtitle,
+            categoryTag: categoryTag,
+            latitude: latitude,
+            longitude: longitude,
+            createdAt: createdAt
+        )
+    }
+}
+
+@Model
+public final class NKTripRecordModel {
+    @Attribute(.unique) public var tripID: String
+    #Index<NKTripRecordModel>([\.startTime])
+
+    public var modeLabel: String
+    /// Stored as raw `Int` instead of enum to avoid SwiftData `#Predicate` enum pitfall.
+    public var vehicleRaw: Int
+    public var destinationTitle: String?
+    public var startTime: Date
+    public var endTime: Date
+    public var totalDistanceMeters: Double
+    public var maxSpeedKmh: Double
+    public var cameraPassCount: Int
+    public var overspeedCount: Int
+
+    @Relationship(deleteRule: .cascade, inverse: \NKCameraPassEventModel.trip)
+    public var cameraPasses: [NKCameraPassEventModel] = []
+
+    public init(
+        tripID: String,
+        modeLabel: String,
+        vehicleRaw: Int,
+        destinationTitle: String?,
+        startTime: Date,
+        endTime: Date,
+        totalDistanceMeters: Double = 0,
+        maxSpeedKmh: Double = 0,
+        cameraPassCount: Int = 0,
+        overspeedCount: Int = 0
+    ) {
+        self.tripID = tripID
+        self.modeLabel = modeLabel
+        self.vehicleRaw = vehicleRaw
+        self.destinationTitle = destinationTitle
+        self.startTime = startTime
+        self.endTime = endTime
+        self.totalDistanceMeters = totalDistanceMeters
+        self.maxSpeedKmh = maxSpeedKmh
+        self.cameraPassCount = cameraPassCount
+        self.overspeedCount = overspeedCount
+    }
+
+    public var vehicle: NKVehicleMode {
+        NKVehicleMode(rawValue: UInt8(clamping: vehicleRaw)) ?? .car
+    }
+
+    public func toSummary() -> NKTripSummary {
+        NKTripSummary(
+            id: tripID,
+            modeLabel: modeLabel,
+            vehicle: vehicle,
+            destinationTitle: destinationTitle,
+            startTime: startTime,
+            endTime: endTime,
+            totalDistanceMeters: totalDistanceMeters,
+            maxSpeedKmh: maxSpeedKmh,
+            cameraPassCount: cameraPassCount,
+            overspeedCount: overspeedCount
+        )
+    }
+}
+
+@Model
+public final class NKCameraPassEventModel {
+    @Attribute(.unique) public var eventID: String
+    #Index<NKCameraPassEventModel>([\.tripID, \.timestamp])
+
+    public var tripID: String
+    public var cameraID: Int32
+    public var latitude: Double
+    public var longitude: Double
+    public var timestamp: Date
+    public var passSpeedKmh: Double
+    public var speedLimitKmh: Int
+    public var speedDeltaKmh: Double
+    public var isSectionAverage: Bool
+
+    public var trip: NKTripRecordModel?
+
+    public init(
+        eventID: String,
+        tripID: String,
+        cameraID: Int32,
+        latitude: Double,
+        longitude: Double,
+        timestamp: Date,
+        passSpeedKmh: Double,
+        speedLimitKmh: Int,
+        speedDeltaKmh: Double,
+        isSectionAverage: Bool,
+        trip: NKTripRecordModel? = nil
+    ) {
+        self.eventID = eventID
+        self.tripID = tripID
+        self.cameraID = cameraID
+        self.latitude = latitude
+        self.longitude = longitude
+        self.timestamp = timestamp
+        self.passSpeedKmh = passSpeedKmh
+        self.speedLimitKmh = speedLimitKmh
+        self.speedDeltaKmh = speedDeltaKmh
+        self.isSectionAverage = isSectionAverage
+        self.trip = trip
+    }
+
+    public func toSnapshot() -> NKRecordedCameraPass {
+        NKRecordedCameraPass(
+            id: eventID,
+            cameraID: cameraID,
+            latitude: latitude,
+            longitude: longitude,
+            timestamp: timestamp,
+            passSpeedKmh: passSpeedKmh,
+            speedLimitKmh: speedLimitKmh,
+            speedDeltaKmh: speedDeltaKmh,
+            isSectionAverage: isSectionAverage
+        )
+    }
+}
+
 public enum NKNavSchemaV1: VersionedSchema {
     nonisolated(unsafe) public static let versionIdentifier = Schema.Version(1, 0, 0)
 
@@ -15,182 +183,7 @@ public enum NKNavSchemaV1: VersionedSchema {
             NKCameraPassEventModel.self
         ]
     }
-
-    @Model
-    public final class NKFavoritePlaceModel {
-        #Unique<NKFavoritePlaceModel>([\.placeID])
-        #Index<NKFavoritePlaceModel>([\.createdAt], [\.categoryTag, \.createdAt])
-
-        public var placeID: UUID
-        public var title: String
-        public var subtitle: String
-        public var categoryTag: String
-        public var latitude: Double
-        public var longitude: Double
-        public var createdAt: Date
-
-        public init(
-            placeID: UUID = UUID(),
-            title: String,
-            subtitle: String,
-            categoryTag: String,
-            latitude: Double,
-            longitude: Double,
-            createdAt: Date = .now
-        ) {
-            self.placeID = placeID
-            self.title = title
-            self.subtitle = subtitle
-            self.categoryTag = categoryTag
-            self.latitude = latitude
-            self.longitude = longitude
-            self.createdAt = createdAt
-        }
-
-        public var coordinate: CLLocationCoordinate2D {
-            CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
-        }
-
-        public func toSnapshot() -> NKFavoritePlace {
-            NKFavoritePlace(
-                id: placeID,
-                title: title,
-                subtitle: subtitle,
-                categoryTag: categoryTag,
-                latitude: latitude,
-                longitude: longitude,
-                createdAt: createdAt
-            )
-        }
-    }
-
-    @Model
-    public final class NKTripRecordModel {
-        #Unique<NKTripRecordModel>([\.tripID])
-        #Index<NKTripRecordModel>([\.startTime])
-
-        public var tripID: String
-        public var modeLabel: String
-        /// Stored as raw `Int` instead of enum to avoid SwiftData `#Predicate` enum pitfall.
-        public var vehicleRaw: Int
-        public var destinationTitle: String?
-        public var startTime: Date
-        public var endTime: Date
-        public var totalDistanceMeters: Double
-        public var maxSpeedKmh: Double
-        public var cameraPassCount: Int
-        public var overspeedCount: Int
-
-        @Relationship(deleteRule: .cascade, inverse: \NKCameraPassEventModel.trip)
-        public var cameraPasses: [NKCameraPassEventModel] = []
-
-        public init(
-            tripID: String,
-            modeLabel: String,
-            vehicleRaw: Int,
-            destinationTitle: String?,
-            startTime: Date,
-            endTime: Date,
-            totalDistanceMeters: Double = 0,
-            maxSpeedKmh: Double = 0,
-            cameraPassCount: Int = 0,
-            overspeedCount: Int = 0
-        ) {
-            self.tripID = tripID
-            self.modeLabel = modeLabel
-            self.vehicleRaw = vehicleRaw
-            self.destinationTitle = destinationTitle
-            self.startTime = startTime
-            self.endTime = endTime
-            self.totalDistanceMeters = totalDistanceMeters
-            self.maxSpeedKmh = maxSpeedKmh
-            self.cameraPassCount = cameraPassCount
-            self.overspeedCount = overspeedCount
-        }
-
-        public var vehicle: NKVehicleMode {
-            NKVehicleMode(rawValue: UInt8(clamping: vehicleRaw)) ?? .car
-        }
-
-        public func toSummary() -> NKTripSummary {
-            NKTripSummary(
-                id: tripID,
-                modeLabel: modeLabel,
-                vehicle: vehicle,
-                destinationTitle: destinationTitle,
-                startTime: startTime,
-                endTime: endTime,
-                totalDistanceMeters: totalDistanceMeters,
-                maxSpeedKmh: maxSpeedKmh,
-                cameraPassCount: cameraPassCount,
-                overspeedCount: overspeedCount
-            )
-        }
-    }
-
-    @Model
-    public final class NKCameraPassEventModel {
-        #Unique<NKCameraPassEventModel>([\.eventID])
-        #Index<NKCameraPassEventModel>([\.tripID, \.timestamp])
-
-        public var eventID: String
-        public var tripID: String
-        public var cameraID: Int32
-        public var latitude: Double
-        public var longitude: Double
-        public var timestamp: Date
-        public var passSpeedKmh: Double
-        public var speedLimitKmh: Int
-        public var speedDeltaKmh: Double
-        public var isSectionAverage: Bool
-
-        public var trip: NKTripRecordModel?
-
-        public init(
-            eventID: String,
-            tripID: String,
-            cameraID: Int32,
-            latitude: Double,
-            longitude: Double,
-            timestamp: Date,
-            passSpeedKmh: Double,
-            speedLimitKmh: Int,
-            speedDeltaKmh: Double,
-            isSectionAverage: Bool,
-            trip: NKTripRecordModel? = nil
-        ) {
-            self.eventID = eventID
-            self.tripID = tripID
-            self.cameraID = cameraID
-            self.latitude = latitude
-            self.longitude = longitude
-            self.timestamp = timestamp
-            self.passSpeedKmh = passSpeedKmh
-            self.speedLimitKmh = speedLimitKmh
-            self.speedDeltaKmh = speedDeltaKmh
-            self.isSectionAverage = isSectionAverage
-            self.trip = trip
-        }
-
-        public func toSnapshot() -> NKRecordedCameraPass {
-            NKRecordedCameraPass(
-                id: eventID,
-                cameraID: cameraID,
-                latitude: latitude,
-                longitude: longitude,
-                timestamp: timestamp,
-                passSpeedKmh: passSpeedKmh,
-                speedLimitKmh: speedLimitKmh,
-                speedDeltaKmh: speedDeltaKmh,
-                isSectionAverage: isSectionAverage
-            )
-        }
-    }
 }
-
-public typealias NKFavoritePlaceModel = NKNavSchemaV1.NKFavoritePlaceModel
-public typealias NKTripRecordModel = NKNavSchemaV1.NKTripRecordModel
-public typealias NKCameraPassEventModel = NKNavSchemaV1.NKCameraPassEventModel
 
 public enum NKNavMigrationPlan: SchemaMigrationPlan {
     public static var schemas: [any VersionedSchema.Type] {
@@ -210,7 +203,11 @@ public enum NKNavDataContainerFactory {
     }
 
     public static func makeContainer(inMemory: Bool = false) throws -> ModelContainer {
-        let schema = Schema(versionedSchema: NKNavSchemaV1.self)
+        let schema = Schema([
+            NKFavoritePlaceModel.self,
+            NKTripRecordModel.self,
+            NKCameraPassEventModel.self
+        ])
         let config: ModelConfiguration
         if inMemory {
             config = ModelConfiguration(
@@ -229,7 +226,6 @@ public enum NKNavDataContainerFactory {
         }
         return try ModelContainer(
             for: schema,
-            migrationPlan: NKNavMigrationPlan.self,
             configurations: [config]
         )
     }

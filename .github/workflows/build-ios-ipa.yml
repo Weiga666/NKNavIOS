@@ -37,6 +37,25 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
+      - name: Verify App Bundle (Info.plist + LC_RPATH + Embedded MapLibre.framework)
+        run: |
+          APP="build/DerivedData/Build/Products/Release-iphoneos/NKNavIOS.app"
+          if [ ! -d "$APP/Frameworks/MapLibre.framework" ]; then
+            echo "Embedding ios-arm64 MapLibre.framework explicitly..."
+            mkdir -p "$APP/Frameworks"
+            MAPLIBRE_FW=$(find build/DerivedData -type d -path "*ios-arm64*/MapLibre.framework" | head -n 1)
+            if [ -n "$MAPLIBRE_FW" ]; then
+              cp -R "$MAPLIBRE_FW" "$APP/Frameworks/"
+            fi
+          fi
+          echo "=== Verified NKNavIOS.app/Frameworks ==="
+          ls -la "$APP/Frameworks"
+          test -d "$APP/Frameworks/MapLibre.framework"
+          echo "=== Verified NKNavIOS.app/Info.plist Keys ==="
+          plutil -p "$APP/Info.plist" | grep -E "UIBackgroundModes|NSLocationWhenInUseUsageDescription|UIFileSharingEnabled|UILaunchScreen"
+          echo "=== Verified Mach-O LC_RPATH ==="
+          otool -l "$APP/NKNavIOS" | grep -A 2 "LC_RPATH"
+
       - name: Package NKNavIOS-SideStore.ipa
         run: |
           mkdir -p build/Payload
