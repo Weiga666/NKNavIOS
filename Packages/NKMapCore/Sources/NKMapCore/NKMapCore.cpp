@@ -67,9 +67,34 @@ RoadSnapResult NKMapContext::snapLocation(
     bool has_heading,
     double heading_deg,
     bool unlock_bigbike_freeway) const {
+    const LinkIdVector empty_route;
+    return snapLocationWithContext(
+        pos, vehicle, layer_filter, has_heading, heading_deg, unlock_bigbike_freeway,
+        false, 0u, empty_route);
+}
+
+RoadSnapResult NKMapContext::snapLocationWithContext(
+    Wgs84Coord pos,
+    VehicleType vehicle,
+    RoadLayerFilter layer_filter,
+    bool has_heading,
+    double heading_deg,
+    bool unlock_bigbike_freeway,
+    bool has_prev_link,
+    uint32_t prev_link_id,
+    const LinkIdVector& active_route_links) const {
     const Twd97Coord pt = GeoProjection::wgs84ToTwd97(pos.lon, pos.lat);
     const std::optional<double> hdg_opt = has_heading ? std::optional<double>(heading_deg) : std::nullopt;
-    auto snap = impl_->network.snapToRoad(pt.x, pt.y, vehicle, layer_filter, 250.0, hdg_opt, unlock_bigbike_freeway);
+    const std::optional<uint32_t> prev_opt = has_prev_link ? std::optional<uint32_t>(prev_link_id) : std::nullopt;
+    std::unordered_set<uint32_t> route_set;
+    const std::unordered_set<uint32_t>* route_ptr = nullptr;
+    if (!active_route_links.empty()) {
+        route_set.reserve(active_route_links.size());
+        for (uint32_t lid : active_route_links) route_set.insert(lid);
+        route_ptr = &route_set;
+    }
+    auto snap = impl_->network.snapToRoad(
+        pt.x, pt.y, vehicle, layer_filter, 250.0, hdg_opt, unlock_bigbike_freeway, prev_opt, route_ptr);
     if (snap.has_value()) {
         RoadSnapResult res = *snap;
         res.snapped_wgs84 = GeoProjection::twd97ToWgs84(res.projected_pt.x, res.projected_pt.y);
@@ -132,6 +157,25 @@ RoadSnapResult NKMapContext::snapLocation(
     RoadSnapResult empty{};
     empty.distance_m = -1.0;
     return empty;
+}
+
+bool NKMapContext::areLinksConnected(uint32_t link_a, uint32_t link_b) const noexcept {
+    return impl_->network.areLinksTopologicallyConnected(link_a, link_b);
+}
+
+std::vector<ParallelRoadOption> NKMapContext::collectParallelRoadOptions(
+    Wgs84Coord pos,
+    VehicleType vehicle,
+    bool has_heading,
+    double heading_deg,
+    bool unlock_bigbike_freeway,
+    bool has_current_link,
+    uint32_t current_link_id) const {
+    const Twd97Coord pt = GeoProjection::wgs84ToTwd97(pos.lon, pos.lat);
+    const std::optional<double> hdg_opt = has_heading ? std::optional<double>(heading_deg) : std::nullopt;
+    const std::optional<uint32_t> cur_opt = has_current_link ? std::optional<uint32_t>(current_link_id) : std::nullopt;
+    return impl_->network.collectParallelRoadOptions(
+        pt.x, pt.y, vehicle, hdg_opt, unlock_bigbike_freeway, cur_opt, 40.0);
 }
 
 std::vector<uint8_t> NKMapContext::getVectorTileMvt(int z, int tile_x, int tile_y) const {

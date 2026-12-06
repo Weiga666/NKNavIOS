@@ -1365,9 +1365,38 @@ bool RoadNetwork::hasProhibitedSubsequence(
     return false;
 }
 
+bool RoadNetwork::areLinksTopologicallyConnected(uint32_t link_a, uint32_t link_b) const noexcept {
+    if (!loaded_ || link_a >= links_.size() || link_b >= links_.size()) return false;
+    if (link_a == link_b) return true;
+    const auto& la = links_[link_a];
+    const auto& lb = links_[link_b];
+    if (la.u_node == lb.u_node || la.u_node == lb.v_node ||
+        la.v_node == lb.u_node || la.v_node == lb.v_node) {
+        return true;
+    }
+    // Check 1-hop short intersection connector (<= 45m) bridging divided cross-streets
+    const uint32_t ends_a[2] = {la.u_node, la.v_node};
+    for (uint32_t na : ends_a) {
+        if (na >= nodes_.size()) continue;
+        const auto& node_a = nodes_[na];
+        for (uint32_t ei = node_a.adj_begin; ei < node_a.adj_end; ++ei) {
+            const auto& e = adj_edges_[ei];
+            if (e.global_link_id == link_b) return true;
+            if (links_[e.global_link_id].length_m <= 45) {
+                if (e.to_node == lb.u_node || e.to_node == lb.v_node) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
     double x_m, double y_m, VehicleType vt, RoadLayerFilter layer_filter,
-    double max_search_radius_m, std::optional<double> heading_deg, bool unlock_bigbike_freeway) const {
+    double max_search_radius_m, std::optional<double> heading_deg, bool unlock_bigbike_freeway,
+    std::optional<uint32_t> previous_link_id,
+    const std::unordered_set<uint32_t>* active_route_links) const {
     if (!loaded_) return std::nullopt;
     const int32_t cx = static_cast<int32_t>(std::floor(x_m / 1000.0));
     const int32_t cy = static_cast<int32_t>(std::floor(y_m / 1000.0));
@@ -1376,142 +1405,277 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
         return std::abs(std::fmod(a - b + 540.0, 360.0) - 180.0);
     };
 
-    double best_score = max_search_radius_m + 200.0;
-    RoadSnapResult best{};
-    bool found = false;
-    bool seen_elevated_near = false;
-    bool seen_surface_near = false;
-    std::unordered_set<uint32_t> visited_links;
-    visited_links.reserve(128);
+    // Bug #17 & Item #5: Support FastLaneOnly / SlowLaneOnly filtering cleanly (falling back if strict class absent nearby)
+    auto runPass = [&](RoadLayerFilter active_filter) -> std::optional<RoadSnapResult> {
+        double best_score = max_search_radius_m + 200.0;
+        RoadSnapResult best{};
+        bool found = false;
+        bool seen_elevated_near = false;
+        bool seen_surface_near = false;
+        std::unordered_set<uint32_t> visited_links;
+        visited_links.reserve(128);
+
+        for (int32_t dx = -1; dx <= 1; ++dx) {
+            for (int32_t dy = -1; dy <= 1; ++dy) {
+                auto it = spatial_grid_.find(makeGridKey(cx + dx, cy + dy));
+                if (it == spatial_grid_.end()) continue;
+                for (uint32_t gl_id : it->second) {
+                    if (!visited_links.insert(gl_id).second) continue;
+                    const auto& cl = links_[gl_id];
+                    if (!cl.allowSE() && !cl.allowES()) continue;
+                    if (!cl.isVehicleAllowed(vt, unlock_bigbike_freeway)) continue;
+
+                    const double pad = max_search_radius_m + static_cast<double>(cl.length_m) * 0.55;
+                    const double min_bx = std::min(nodes_[cl.u_node].x, nodes_[cl.v_node].x) - pad;
+                    const double max_bx = std::max(nodes_[cl.u_node].x, nodes_[cl.v_node].x) + pad;
+                    const double min_by = std::min(nodes_[cl.u_node].y, nodes_[cl.v_node].y) - pad;
+                    const double max_by = std::max(nodes_[cl.u_node].y, nodes_[cl.v_node].y) + pad;
+                    if (x_m < min_bx || x_m > max_bx || y_m < min_by || y_m > max_by) continue;
+
+                    const auto poly = linkPolyline(gl_id);
+                    if (poly.size() < 2) continue;
+
+                    double total_poly_len = 0.0;
+                    for (size_t k = 0; k + 1 < poly.size(); ++k) {
+                        total_poly_len += GeoProjection::planarDistance(poly[k].x, poly[k].y, poly[k + 1].x, poly[k + 1].y);
+                    }
+
+                    double min_d2 = 1e18;
+                    Twd97Coord best_pt{};
+                    double best_arc_before = 0.0;
+                    double best_seg_brg_se = 0.0;
+                    double accum_len = 0.0;
+
+                    for (size_t k = 0; k + 1 < poly.size(); ++k) {
+                        const double ax = poly[k].x, ay = poly[k].y;
+                        const double bx = poly[k + 1].x, by = poly[k + 1].y;
+                        const double vx = bx - ax, vy = by - ay;
+                        const double len2 = vx * vx + vy * vy;
+                        const double seg_len = std::sqrt(len2);
+                        double t = (len2 > 1e-6) ? (((x_m - ax) * vx + (y_m - ay) * vy) / len2) : 0.0;
+                        t = std::clamp(t, 0.0, 1.0);
+                        const double px = ax + t * vx, py = ay + t * vy;
+                        const double d2 = (x_m - px) * (x_m - px) + (y_m - py) * (y_m - py);
+                        if (d2 < min_d2) {
+                            min_d2 = d2;
+                            best_pt = {px, py};
+                            best_arc_before = accum_len + t * seg_len;
+                            best_seg_brg_se = (seg_len > 1e-3) ? GeoProjection::planarBearingDeg(ax, ay, bx, by) : 0.0;
+                        }
+                        accum_len += seg_len;
+                    }
+
+                    const double dist = std::sqrt(min_d2);
+                    if (dist > max_search_radius_m) continue;
+
+                    if (dist <= 30.0) {
+                        bool heading_compatible = true;
+                        if (heading_deg.has_value()) {
+                            const double hdg = *heading_deg;
+                            const double brg_se = best_seg_brg_se;
+                            const double brg_es = std::fmod(best_seg_brg_se + 180.0, 360.0);
+                            const double e_se = cl.allowSE() ? angleDiff(hdg, brg_se) : 999.0;
+                            const double e_es = cl.allowES() ? angleDiff(hdg, brg_es) : 999.0;
+                            heading_compatible = (std::min(e_se, e_es) <= 45.0);
+                        }
+                        if (heading_compatible) {
+                            if (cl.isElevated()) seen_elevated_near = true;
+                            else if (!cl.isRamp()) seen_surface_near = true;
+                        }
+                    }
+
+                    if (active_filter == RoadLayerFilter::ElevatedOnly && !cl.isElevated()) continue;
+                    if (active_filter == RoadLayerFilter::SurfaceOnly && cl.isElevated()) continue;
+                    if (active_filter == RoadLayerFilter::FastLaneOnly && !cl.isFastLane()) continue;
+                    if (active_filter == RoadLayerFilter::SlowLaneOnly && !cl.isSlowLane()) continue;
+
+                    bool chosen_se = cl.allowSE();
+                    double chosen_hdg = chosen_se ? best_seg_brg_se : std::fmod(best_seg_brg_se + 180.0, 360.0);
+                    double heading_penalty_m = 0.0;
+
+                    if (heading_deg.has_value()) {
+                        const double hdg = *heading_deg;
+                        const double brg_se = best_seg_brg_se;
+                        const double brg_es = std::fmod(best_seg_brg_se + 180.0, 360.0);
+                        double err_se = cl.allowSE() ? angleDiff(hdg, brg_se) : 999.0;
+                        double err_es = cl.allowES() ? angleDiff(hdg, brg_es) : 999.0;
+
+                        if (err_es < err_se) {
+                            chosen_se = false;
+                            chosen_hdg = brg_es;
+                        } else {
+                            chosen_se = true;
+                            chosen_hdg = brg_se;
+                        }
+                        const double min_err = std::min(err_se, err_es);
+                        if (min_err > 95.0) {
+                            heading_penalty_m = 85.0;
+                        } else {
+                            heading_penalty_m = (min_err / 90.0) * 14.0;
+                        }
+                    }
+
+                    const double raw_score = dist + heading_penalty_m;
+                    double effective_score = raw_score;
+
+                    // Bug #17 Fix: HMM-style topological continuity & active-route affinity hysteresis
+                    // prevents 1Hz flip-flopping when GPS sits near the midline between two parallel roads!
+                    if (previous_link_id.has_value() && dist <= 28.0) {
+                        if (gl_id == *previous_link_id) {
+                            effective_score -= 7.0;
+                        } else if (areLinksTopologicallyConnected(*previous_link_id, gl_id)) {
+                            effective_score -= 5.5;
+                        }
+                    }
+                    if (active_route_links != nullptr && dist <= 22.0 &&
+                        active_route_links->count(gl_id) > 0) {
+                        effective_score -= 4.5;
+                    }
+
+                    if (effective_score < best_score) {
+                        best_score = effective_score;
+                        best.global_link_id = gl_id;
+                        best.mesh_id = cl.mesh_id;
+                        best.local_link_id = cl.local_link_id;
+                        best.link_length_m = cl.length_m;
+                        best.projected_pt = best_pt;
+                        best.distance_m = dist;
+                        best.match_score = raw_score;
+                        best.fraction_along_link = (total_poly_len > 1e-3)
+                                                       ? std::clamp(best_arc_before / total_poly_len, 0.0, 1.0)
+                                                       : 0.0;
+                        best.snapped_forward_se = chosen_se;
+                        best.road_heading_deg = chosen_hdg;
+                        found = true;
+                    }
+                }
+            }
+        }
+        if (!found) return std::nullopt;
+        best.has_parallel_elevated_or_surface = (seen_elevated_near && seen_surface_near);
+        return best;
+    };
+
+    auto res = runPass(layer_filter);
+    // Graceful fallback if user locked Fast/Slow lane and later drove onto a regular undivided street
+    if ((!res.has_value() || res->distance_m > 45.0) &&
+        (layer_filter == RoadLayerFilter::FastLaneOnly || layer_filter == RoadLayerFilter::SlowLaneOnly)) {
+        auto fallback = runPass(RoadLayerFilter::SurfaceOnly);
+        if (fallback.has_value()) return fallback;
+    }
+    return res;
+}
+
+std::vector<ParallelRoadOption> RoadNetwork::collectParallelRoadOptions(
+    double x_m, double y_m, VehicleType vt, std::optional<double> heading_deg,
+    bool unlock_bigbike_freeway, std::optional<uint32_t> current_link_id,
+    double search_radius_m) const {
+    std::vector<ParallelRoadOption> out;
+    if (!loaded_) return out;
+
+    const int32_t cx = static_cast<int32_t>(std::floor(x_m / 1000.0));
+    const int32_t cy = static_cast<int32_t>(std::floor(y_m / 1000.0));
+    auto angleDiff = [](double a, double b) noexcept -> double {
+        return std::abs(std::fmod(a - b + 540.0, 360.0) - 180.0);
+    };
+
+    std::unordered_map<uint8_t, ParallelRoadOption> buckets;
+    std::unordered_set<uint32_t> visited;
+    visited.reserve(128);
 
     for (int32_t dx = -1; dx <= 1; ++dx) {
         for (int32_t dy = -1; dy <= 1; ++dy) {
             auto it = spatial_grid_.find(makeGridKey(cx + dx, cy + dy));
             if (it == spatial_grid_.end()) continue;
             for (uint32_t gl_id : it->second) {
-                if (!visited_links.insert(gl_id).second) continue;
+                if (!visited.insert(gl_id).second) continue;
                 const auto& cl = links_[gl_id];
                 if (!cl.allowSE() && !cl.allowES()) continue;
                 if (!cl.isVehicleAllowed(vt, unlock_bigbike_freeway)) continue;
 
-                // Generous bounding box pre-check (accounts for curved mountain hairpins up to half link length)
-                const double pad = max_search_radius_m + static_cast<double>(cl.length_m) * 0.55;
-                const double min_bx = std::min(nodes_[cl.u_node].x, nodes_[cl.v_node].x) - pad;
-                const double max_bx = std::max(nodes_[cl.u_node].x, nodes_[cl.v_node].x) + pad;
-                const double min_by = std::min(nodes_[cl.u_node].y, nodes_[cl.v_node].y) - pad;
-                const double max_by = std::max(nodes_[cl.u_node].y, nodes_[cl.v_node].y) + pad;
-                if (x_m < min_bx || x_m > max_bx || y_m < min_by || y_m > max_by) continue;
+                const double pad = search_radius_m + static_cast<double>(cl.length_m) * 0.55;
+                if (x_m < std::min(nodes_[cl.u_node].x, nodes_[cl.v_node].x) - pad ||
+                    x_m > std::max(nodes_[cl.u_node].x, nodes_[cl.v_node].x) + pad ||
+                    y_m < std::min(nodes_[cl.u_node].y, nodes_[cl.v_node].y) - pad ||
+                    y_m > std::max(nodes_[cl.u_node].y, nodes_[cl.v_node].y) + pad) {
+                    continue;
+                }
 
-                // DEF-01 fix: Project onto actual multi-vertex road polyline (net.g) instead of straight chord!
                 const auto poly = linkPolyline(gl_id);
                 if (poly.size() < 2) continue;
 
-                double total_poly_len = 0.0;
-                for (size_t k = 0; k + 1 < poly.size(); ++k) {
-                    total_poly_len += GeoProjection::planarDistance(poly[k].x, poly[k].y, poly[k + 1].x, poly[k + 1].y);
-                }
-
                 double min_d2 = 1e18;
-                Twd97Coord best_pt{};
-                double best_arc_before = 0.0;
-                double best_seg_brg_se = 0.0;
-                double accum_len = 0.0;
-
+                double best_brg_se = 0.0;
                 for (size_t k = 0; k + 1 < poly.size(); ++k) {
                     const double ax = poly[k].x, ay = poly[k].y;
                     const double bx = poly[k + 1].x, by = poly[k + 1].y;
                     const double vx = bx - ax, vy = by - ay;
                     const double len2 = vx * vx + vy * vy;
-                    const double seg_len = std::sqrt(len2);
                     double t = (len2 > 1e-6) ? (((x_m - ax) * vx + (y_m - ay) * vy) / len2) : 0.0;
                     t = std::clamp(t, 0.0, 1.0);
                     const double px = ax + t * vx, py = ay + t * vy;
                     const double d2 = (x_m - px) * (x_m - px) + (y_m - py) * (y_m - py);
                     if (d2 < min_d2) {
                         min_d2 = d2;
-                        best_pt = {px, py};
-                        best_arc_before = accum_len + t * seg_len;
-                        best_seg_brg_se = (seg_len > 1e-3) ? GeoProjection::planarBearingDeg(ax, ay, bx, by) : 0.0;
+                        best_brg_se = (len2 > 1e-6) ? GeoProjection::planarBearingDeg(ax, ay, bx, by) : 0.0;
                     }
-                    accum_len += seg_len;
                 }
-
                 const double dist = std::sqrt(min_d2);
-                if (dist > max_search_radius_m) continue;
-
-                // Bug #5 Fix: Detect genuine parallel elevated + surface roads within 30m:
-                // Must be aligned with travel heading (<= 45 deg when heading is known) so crossing under a
-                // perpendicular bridge or driving on a surface fast/slow boulevard NEVER falsely triggers [高架 ⇅ 平面]!
-                if (dist <= 30.0) {
-                    bool heading_compatible = true;
-                    if (heading_deg.has_value()) {
-                        const double hdg = *heading_deg;
-                        const double brg_se = best_seg_brg_se;
-                        const double brg_es = std::fmod(best_seg_brg_se + 180.0, 360.0);
-                        const double e_se = cl.allowSE() ? angleDiff(hdg, brg_se) : 999.0;
-                        const double e_es = cl.allowES() ? angleDiff(hdg, brg_es) : 999.0;
-                        heading_compatible = (std::min(e_se, e_es) <= 45.0);
-                    }
-                    if (heading_compatible) {
-                        if (cl.isElevated()) seen_elevated_near = true;
-                        else if (!cl.isRamp()) seen_surface_near = true;
-                    }
-                }
-
-                if (layer_filter == RoadLayerFilter::ElevatedOnly && !cl.isElevated()) continue;
-                if (layer_filter == RoadLayerFilter::SurfaceOnly && cl.isElevated()) continue;
-
-                // Heading disambiguation across divided boulevards & one-way carriageways
-                bool chosen_se = cl.allowSE();
-                double chosen_hdg = chosen_se ? best_seg_brg_se : std::fmod(best_seg_brg_se + 180.0, 360.0);
-                double heading_penalty_m = 0.0;
+                if (dist > search_radius_m) continue;
 
                 if (heading_deg.has_value()) {
                     const double hdg = *heading_deg;
-                    const double brg_se = best_seg_brg_se;
-                    const double brg_es = std::fmod(best_seg_brg_se + 180.0, 360.0);
-                    double err_se = cl.allowSE() ? angleDiff(hdg, brg_se) : 999.0;
-                    double err_es = cl.allowES() ? angleDiff(hdg, brg_es) : 999.0;
-
-                    if (err_es < err_se) {
-                        chosen_se = false;
-                        chosen_hdg = brg_es;
-                    } else {
-                        chosen_se = true;
-                        chosen_hdg = brg_se;
-                    }
-                    const double min_err = std::min(err_se, err_es);
-                    if (min_err > 95.0) {
-                        // Opposite-direction one-way carriageway: heavy 85m penalty prevents median jump!
-                        heading_penalty_m = 85.0;
-                    } else {
-                        // Mild tie-breaker favoring aligned road over perpendicular cross-street at intersections
-                        heading_penalty_m = (min_err / 90.0) * 14.0;
-                    }
+                    const double brg_es = std::fmod(best_brg_se + 180.0, 360.0);
+                    const double e_se = cl.allowSE() ? angleDiff(hdg, best_brg_se) : 999.0;
+                    const double e_es = cl.allowES() ? angleDiff(hdg, brg_es) : 999.0;
+                    if (std::min(e_se, e_es) > 55.0) continue;
                 }
 
-                const double score = dist + heading_penalty_m;
-                if (score < best_score) {
-                    best_score = score;
-                    best.global_link_id = gl_id;
-                    best.mesh_id = cl.mesh_id;
-                    best.local_link_id = cl.local_link_id;
-                    best.link_length_m = cl.length_m;
-                    best.projected_pt = best_pt;
-                    best.distance_m = dist;
-                    best.fraction_along_link = (total_poly_len > 1e-3)
-                                                   ? std::clamp(best_arc_before / total_poly_len, 0.0, 1.0)
-                                                   : 0.0;
-                    best.snapped_forward_se = chosen_se;
-                    best.road_heading_deg = chosen_hdg;
-                    found = true;
+                RoadLayerFilter target = RoadLayerFilter::SurfaceOnly;
+                std::string lbl = "平面道路";
+                if (cl.isElevated()) {
+                    target = RoadLayerFilter::ElevatedOnly;
+                    lbl = "高架道路";
+                } else if (cl.isFastLane()) {
+                    target = RoadLayerFilter::FastLaneOnly;
+                    lbl = "快車道";
+                } else if (cl.isSlowLane()) {
+                    target = RoadLayerFilter::SlowLaneOnly;
+                    lbl = "慢車道";
+                } else if (cl.isRamp()) {
+                    continue;
+                }
+
+                const uint8_t key = static_cast<uint8_t>(target);
+                const bool is_cur = (current_link_id.has_value() && *current_link_id == gl_id);
+                auto bit = buckets.find(key);
+                if (bit == buckets.end() || is_cur || (!bit->second.is_current && dist < bit->second.distance_m)) {
+                    ParallelRoadOption opt{};
+                    opt.target_filter = target;
+                    opt.global_link_id = gl_id;
+                    opt.label = std::move(lbl);
+                    opt.road_name = roadName(cl.rname_idx);
+                    opt.distance_m = dist;
+                    opt.is_current = is_cur;
+                    buckets[key] = std::move(opt);
                 }
             }
         }
     }
-    if (!found) return std::nullopt;
-    best.has_parallel_elevated_or_surface = (seen_elevated_near && seen_surface_near);
-    return best;
+
+    const RoadLayerFilter order[4] = {
+        RoadLayerFilter::ElevatedOnly,
+        RoadLayerFilter::FastLaneOnly,
+        RoadLayerFilter::SlowLaneOnly,
+        RoadLayerFilter::SurfaceOnly
+    };
+    for (auto f : order) {
+        auto bit = buckets.find(static_cast<uint8_t>(f));
+        if (bit != buckets.end()) {
+            out.push_back(std::move(bit->second));
+        }
+    }
+    return out;
 }
 
 std::vector<RoadSnapResult> RoadNetwork::collectCandidateSnaps(

@@ -173,12 +173,71 @@ public final class NKCameraPassEventModel {
     }
 }
 
+@Model
+public final class NKFavoriteFolderModel {
+    @Attribute(.unique) public var folderID: UUID
+    #Index<NKFavoriteFolderModel>([\.createdAt])
+
+    public var name: String
+    public var iconName: String
+    public var createdAt: Date
+
+    public init(
+        folderID: UUID = UUID(),
+        name: String,
+        iconName: String = "folder.fill",
+        createdAt: Date = .now
+    ) {
+        self.folderID = folderID
+        self.name = name
+        self.iconName = iconName
+        self.createdAt = createdAt
+    }
+}
+
+@Model
+public final class NKRecentSearchModel {
+    @Attribute(.unique) public var searchID: UUID
+    #Index<NKRecentSearchModel>([\.searchedAt])
+
+    public var queryText: String
+    public var title: String
+    public var address: String
+    public var latitude: Double
+    public var longitude: Double
+    public var searchedAt: Date
+
+    public init(
+        searchID: UUID = UUID(),
+        queryText: String,
+        title: String,
+        address: String,
+        latitude: Double,
+        longitude: Double,
+        searchedAt: Date = .now
+    ) {
+        self.searchID = searchID
+        self.queryText = queryText
+        self.title = title
+        self.address = address
+        self.latitude = latitude
+        self.longitude = longitude
+        self.searchedAt = searchedAt
+    }
+
+    public var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
 public enum NKNavSchemaV1: VersionedSchema {
     nonisolated(unsafe) public static let versionIdentifier = Schema.Version(1, 0, 0)
 
     public static var models: [any PersistentModel.Type] {
         [
             NKFavoritePlaceModel.self,
+            NKFavoriteFolderModel.self,
+            NKRecentSearchModel.self,
             NKTripRecordModel.self,
             NKCameraPassEventModel.self
         ]
@@ -205,6 +264,8 @@ public enum NKNavDataContainerFactory {
     public static func makeContainer(inMemory: Bool = false) throws -> ModelContainer {
         let schema = Schema([
             NKFavoritePlaceModel.self,
+            NKFavoriteFolderModel.self,
+            NKRecentSearchModel.self,
             NKTripRecordModel.self,
             NKCameraPassEventModel.self
         ])

@@ -11,6 +11,7 @@ import NKMapCoreSwift
 public struct VoicePackStudioView: View {
     @Bindable public var audioManager: AudioPromptManager
     public let theme: ThemeManager
+    public let embeddedInNavigationStack: Bool
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedCategory: NKVoiceCategory = .turnAndLane
@@ -25,9 +26,10 @@ public struct VoicePackStudioView: View {
     @State private var exportedNvpackURL: URL?
     @State private var statusBanner: String?
 
-    public init(audioManager: AudioPromptManager, theme: ThemeManager) {
+    public init(audioManager: AudioPromptManager, theme: ThemeManager, embeddedInNavigationStack: Bool = false) {
         self.audioManager = audioManager
         self.theme = theme
+        self.embeddedInNavigationStack = embeddedInNavigationStack
     }
 
     private var activePack: NKCustomVoicePackManifest? {
@@ -39,62 +41,72 @@ public struct VoicePackStudioView: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                packHeaderAndBluetoothBar
-                teleprompterStageCard
-                categoryPicker
-                slotChecklist
+        if embeddedInNavigationStack {
+            studioContent
+        } else {
+            NavigationStack {
+                studioContent
             }
-            .navigationTitle("自訂語音包工作坊")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+        }
+    }
+
+    private var studioContent: some View {
+        VStack(spacing: 12) {
+            packHeaderAndBluetoothBar
+            teleprompterStageCard
+            categoryPicker
+            slotChecklist
+        }
+        .navigationTitle("語音包與播報設定")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !embeddedInNavigationStack {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("完成") { dismiss() }
                 }
-                ToolbarItemGroup(placement: .primaryAction) {
-                    Button {
-                        showingNvpackImporter = true
-                    } label: {
-                        Label("匯入語音包", systemImage: "square.and.arrow.down")
-                    }
-                    Button {
-                        showingNewPackAlert = true
-                    } label: {
-                        Label("新增語音包", systemImage: "plus.circle.fill")
-                    }
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    showingNvpackImporter = true
+                } label: {
+                    Label("匯入語音包", systemImage: "square.and.arrow.down")
+                }
+                Button {
+                    showingNewPackAlert = true
+                } label: {
+                    Label("新增語音包", systemImage: "plus.circle.fill")
                 }
             }
-            .alert("建立新自訂語音包", isPresented: $showingNewPackAlert) {
-                TextField("語音包名稱（如：專屬導航語音）", text: $newPackTitle)
-                    .writingToolsBehavior(.disabled)
-                Button("建立") {
-                    let title = newPackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                    _ = audioManager.createNewPack(name: title.isEmpty ? "我的自訂語音包" : title)
-                    newPackTitle = ""
-                }
-                Button("取消", role: .cancel) {}
+        }
+        .alert("建立新自訂語音包", isPresented: $showingNewPackAlert) {
+            TextField("語音包名稱（如：專屬導航語音）", text: $newPackTitle)
+                .writingToolsBehavior(.disabled)
+            Button("建立") {
+                let title = newPackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                _ = audioManager.createNewPack(name: title.isEmpty ? "我的自訂語音包" : title)
+                newPackTitle = ""
             }
-            .fileImporter(
-                isPresented: $showingAudioImporter,
-                allowedContentTypes: [.audio, .wav, .mp3, .mpeg4Audio],
-                allowsMultipleSelection: false
-            ) { result in
-                if case .success(let urls) = result, let url = urls.first {
-                    let slot = activeTeleprompterSlot
-                    Task { await importExternalAudioClip(from: url, for: slot) }
-                }
+            Button("取消", role: .cancel) {}
+        }
+        .fileImporter(
+            isPresented: $showingAudioImporter,
+            allowedContentTypes: [.audio, .wav, .mp3, .mpeg4Audio],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                let slot = activeTeleprompterSlot
+                Task { await importExternalAudioClip(from: url, for: slot) }
             }
-            .fileImporter(
-                isPresented: $showingNvpackImporter,
-                allowedContentTypes: [.data, .zip],
-                allowsMultipleSelection: false
-            ) { result in
-                if case .success(let urls) = result, let url = urls.first {
-                    Task {
-                        try? await audioManager.importVoicePack(from: url)
-                        statusBanner = "已成功匯入 .nvpack 語音包！"
-                    }
+        }
+        .fileImporter(
+            isPresented: $showingNvpackImporter,
+            allowedContentTypes: [.data, .zip],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                Task {
+                    try? await audioManager.importVoicePack(from: url)
+                    statusBanner = "已成功匯入 .nvpack 語音包！"
                 }
             }
         }

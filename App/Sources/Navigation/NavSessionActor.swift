@@ -38,6 +38,15 @@ public final class NavSessionController {
     public private(set) var isInTunnel: Bool = false
     public private(set) var showParallelLayerSwitchButton: Bool = false
     public private(set) var isDeadReckoningInTunnel: Bool = false
+    /// Item #5 Refinement: Available nearby parallel lanes/layers for the bottom road-strip switcher.
+    public private(set) var availableParallelRoadOptions: [NKParallelRoadOption] = []
+
+    // Bug #17 Fix: Anti-jitter map-matching hysteresis & unconnected parallel-road debounce state
+    private var lastSnappedLinkID: UInt32?
+    private var lastCommittedSnap: NKRoadSnapInfo?
+    private var pendingSwitchLinkID: UInt32?
+    private var pendingSwitchCount: Int = 0
+    private var rawGPSCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
 
     // Active Route & Turn-by-Turn Guidance
     public private(set) var destinationName: String = ""
@@ -148,7 +157,9 @@ public final class NavSessionController {
         sensorFusion.start()
         tripRecorder.beginTripIfNeeded(modeLabel: "純巡航測速", vehicle: preferences.vehicle, destinationTitle: nil)
         // Verified SOUND.GSD 700007 = 「請小心駕駛」
-        audioManager.enqueuePrompt(slotID: 700007)
+        if themeManager.enableVoiceGuidance {
+            audioManager.enqueuePrompt(slotID: 700007)
+        }
         NavLiveActivityController.shared.startOrUpdate(
             destination: "純巡航測速守護",
             modeLabel: "巡航測速",
@@ -192,7 +203,9 @@ public final class NavSessionController {
         sensorFusion.start()
         tripRecorder.beginTripIfNeeded(modeLabel: "導航行程", vehicle: preferences.vehicle, destinationTitle: title)
         // Verified SOUND.GSD 700007 = 「請小心駕駛」 (old 900001 was 「請右轉」!)
-        audioManager.enqueuePrompt(slotID: 700007)
+        if themeManager.enableVoiceGuidance {
+            audioManager.enqueuePrompt(slotID: 700007)
+        }
         let firstStep = route.steps[min(currentStepIndex, max(0, route.steps.count - 1))]
         NavLiveActivityController.shared.startOrUpdate(
             destination: title,
@@ -238,6 +251,8 @@ public final class NavSessionController {
         NavLiveActivityController.shared.end()
         driveMode = .idle
         activeRoute = nil
+        destinationCoordinate = nil
+        destinationName = ""
         cumulativeRemainingMeters = []
         loadedJunctionImageName = nil
         dismissedJunctionImageName = nil
@@ -245,31 +260,84 @@ public final class NavSessionController {
         approachingCameras = []
         destinationEtaWeather = nil
         showParallelLayerSwitchButton = false
+        preferences.startLayer = .automatic
         themeManager.setTunnelEnvironment(false)
         // Resume lightweight foreground GPS tracking in browse mode so the location puck stays live!
         sensorFusion.startBrowseLocation()
     }
 
-    // MARK: - Smart [高架 ⇅ 平面] Instant 0.1s Switch
+    // MARK: - Item #5 Refinement: Bottom Road-Strip Parallel Lane / Layer Switcher
 
-    public func switchParallelRoadLayer() async {
-        let locked = sensorFusion.toggleElevatedSurfaceManualLock(currentlyElevated: isOnElevatedRoad)
-        preferences.startLayer = locked
-        isOnElevatedRoad = (locked == .elevatedOnly)
+    public func refreshParallelRoadOptions() async {
+        availableParallelRoadOptions = await routingClient.parallelRoadOptions(
+            at: rawGPSCoordinate,
+            headingDegrees: currentSpeedKmh > 4.0 ? currentHeading : nil,
+            vehicle: preferences.vehicle,
+            unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
+            currentLinkID: lastSnappedLinkID
+        )
+    }
+
+    public func selectRoadLayerLock(_ lock: NKRoadLayerLock) async {
+        sensorFusion.setManualLayerLock(lock)
+        preferences.startLayer = lock
+        // Reset Bug #17 hysteresis immediately so the user's explicit lane/layer choice takes effect at once
+        lastSnappedLinkID = nil
+        lastCommittedSnap = nil
+        pendingSwitchLinkID = nil
+        pendingSwitchCount = 0
+
+        if let freshSnap = await routingClient.snapLocation(
+            rawGPSCoordinate,
+            headingDegrees: currentSpeedKmh > 4.0 ? currentHeading : nil,
+            vehicle: preferences.vehicle,
+            layerLock: lock,
+            unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
+            previousLinkID: nil,
+            activeRouteLinkIDs: []
+        ) {
+            applyCommittedSnap(freshSnap, isDeadReckoningInTunnel: isDeadReckoningInTunnel, speedKmh: currentSpeedKmh)
+        }
 
         if driveMode == .activeNavigation, let dest = destinationCoordinate {
-            // Verified SOUND.GSD 900013 = 「偏離行程，重新規劃路線」
-            audioManager.enqueuePrompt(slotID: 900013)
+            if themeManager.enableVoiceGuidance {
+                audioManager.enqueuePrompt(slotID: 900013)
+            }
             if let rerouted = await routingClient.calculateRoute(
                 from: currentCoordinate,
                 to: dest,
                 originHeadingDegrees: currentSpeedKmh > 5.0 ? currentHeading : nil,
                 preferences: preferences,
-                strategyLabel: locked.displayBadge
+                strategyLabel: lock.displayBadge
             ) {
                 applyNewActiveRoute(rerouted)
             }
         }
+    }
+
+    public func switchParallelRoadLayer() async {
+        let locked = sensorFusion.toggleElevatedSurfaceManualLock(currentlyElevated: isOnElevatedRoad)
+        await selectRoadLayerLock(locked)
+    }
+
+    private func applyCommittedSnap(_ snap: NKRoadSnapInfo, isDeadReckoningInTunnel: Bool, speedKmh: Double) {
+        lastSnappedLinkID = snap.globalLinkID
+        lastCommittedSnap = snap
+        currentCoordinate = snap.snappedCoordinate
+        if isDeadReckoningInTunnel || speedKmh > 6.0 {
+            currentHeading = snap.roadHeadingDegrees
+        }
+        if !snap.roadName.isEmpty { currentRoadName = snap.roadName }
+        currentLaneLabel = snap.laneLabel
+        currentNearbyDoorplate = snap.nearbyDoorplate
+        if snap.speedLimitKmh > 0 { currentSpeedLimitKmh = snap.speedLimitKmh }
+        isOnElevatedRoad = snap.isElevated
+        isInTunnel = snap.isTunnel
+        showParallelLayerSwitchButton = snap.hasParallelElevatedOrSurface
+        sensorFusion.notifyParallelOverlapState(snap.hasParallelElevatedOrSurface)
+        sensorFusion.currentRoadIsTunnel = snap.isTunnel
+        sensorFusion.tunnelReferenceHeadingDeg = snap.isTunnel ? snap.roadHeadingDegrees : nil
+        themeManager.setTunnelEnvironment(snap.isTunnel)
     }
 
     // MARK: - Structured Concurrency Simulation Mode (1x / 2x / 4x)
@@ -279,7 +347,9 @@ public final class NavSessionController {
         simulationSpeedMultiplier = multiplier
         isSimulating = true
         simCoordIndex = 0
-        audioManager.enqueuePrompt(slotID: 900070) // 「導航模擬開始」
+        if themeManager.enableVoiceGuidance {
+            audioManager.enqueuePrompt(slotID: 900070) // 「導航模擬開始」
+        }
         simTask?.cancel()
         simTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -301,7 +371,9 @@ public final class NavSessionController {
         let stepStride = max(1, Int(simulationSpeedMultiplier))
         guard simCoordIndex < route.coordinates.count else {
             stopSimulation()
-            audioManager.enqueuePrompt(slotID: 900016)
+            if themeManager.enableVoiceGuidance {
+                audioManager.enqueuePrompt(slotID: 900016)
+            }
             return
         }
         let coord = route.coordinates[simCoordIndex]
@@ -328,44 +400,85 @@ public final class NavSessionController {
     // MARK: - Core 1Hz-10Hz Telemetry & Guidance Pipeline
 
     private func processTelemetrySample(_ sample: NKFusedTelemetrySample) async {
-        currentCoordinate = sample.coordinate
-        if sample.hasReliableMovementHeading {
-            currentHeading = sample.headingDegrees
-        }
+        rawGPSCoordinate = sample.coordinate
         currentSpeedKmh = sample.speedKmh
         isDeadReckoningInTunnel = sample.isDeadReckoningInTunnel
 
-        // 1. Curve & Heading-Aware Map-Matching (DEF-01, DEF-03, Item #5 & Bug #16)
-        let matchedSnap = await routingClient.snapLocation(
+        // 1. Curve, Heading, & Bug #17 HMM-Hysteresis Map-Matching (DEF-01, DEF-03, Item #5, Bug #16, Bug #17)
+        let routeLinksForAffinity: [UInt32] = (driveMode == .activeNavigation) ? (activeRoute?.linkIDs ?? []) : []
+        let rawMatchedSnap = await routingClient.snapLocation(
             sample.coordinate,
             headingDegrees: sample.hasReliableMovementHeading ? sample.headingDegrees : nil,
             vehicle: preferences.vehicle,
             layerLock: sample.inferredLayerLock,
-            unlockBigBikeFreeway: preferences.unlockBigBikeFreeway
+            unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
+            previousLinkID: lastSnappedLinkID,
+            activeRouteLinkIDs: routeLinksForAffinity
         )
-        if let snap = matchedSnap {
-            currentCoordinate = snap.snappedCoordinate
-            if sample.isDeadReckoningInTunnel || sample.speedKmh > 6.0 {
-                currentHeading = snap.roadHeadingDegrees
+
+        var effectiveSnap: NKRoadSnapInfo? = rawMatchedSnap
+        if let candidate = rawMatchedSnap, let prevSnap = lastCommittedSnap, let prevID = lastSnappedLinkID {
+            if candidate.globalLinkID == prevID {
+                pendingSwitchLinkID = nil
+                pendingSwitchCount = 0
+                effectiveSnap = candidate
+            } else if sample.speedKmh < 2.5 && !isSimulating {
+                // Bug #17 Stationary Lock: When stopped (< 2.5 km/h), never jump onto an unconnected parallel road!
+                let connected = await routingClient.areLinksConnected(prevID, candidate.globalLinkID)
+                if !connected && candidate.distanceMeters > 3.0 {
+                    effectiveSnap = prevSnap
+                } else {
+                    pendingSwitchLinkID = nil
+                    pendingSwitchCount = 0
+                    effectiveSnap = candidate
+                }
+            } else {
+                // Bug #17 Parallel-Road Debounce Gate: Require 3 consecutive consistent samples before switching
+                // to a topologically unconnected parallel road unless overwhelmingly closer!
+                let connected = await routingClient.areLinksConnected(prevID, candidate.globalLinkID)
+                if connected || (candidate.distanceMeters < 3.0 && prevSnap.distanceMeters > 14.0) {
+                    pendingSwitchLinkID = nil
+                    pendingSwitchCount = 0
+                    effectiveSnap = candidate
+                } else {
+                    let samePendingCorridor: Bool
+                    if let pendingID = pendingSwitchLinkID {
+                        samePendingCorridor = (pendingID == candidate.globalLinkID) ||
+                            (await routingClient.areLinksConnected(pendingID, candidate.globalLinkID))
+                    } else {
+                        samePendingCorridor = false
+                    }
+                    if samePendingCorridor {
+                        pendingSwitchCount += 1
+                    } else {
+                        pendingSwitchLinkID = candidate.globalLinkID
+                        pendingSwitchCount = 1
+                    }
+                    if pendingSwitchCount >= 3 {
+                        pendingSwitchLinkID = nil
+                        pendingSwitchCount = 0
+                        effectiveSnap = candidate
+                    } else {
+                        effectiveSnap = prevSnap
+                    }
+                }
             }
-            if !snap.roadName.isEmpty { currentRoadName = snap.roadName }
-            currentLaneLabel = snap.laneLabel
-            currentNearbyDoorplate = snap.nearbyDoorplate
-            if snap.speedLimitKmh > 0 { currentSpeedLimitKmh = snap.speedLimitKmh }
-            isOnElevatedRoad = snap.isElevated
-            isInTunnel = snap.isTunnel
-            showParallelLayerSwitchButton = snap.hasParallelElevatedOrSurface
-            sensorFusion.notifyParallelOverlapState(snap.hasParallelElevatedOrSurface)
-            sensorFusion.currentRoadIsTunnel = snap.isTunnel
-            sensorFusion.tunnelReferenceHeadingDeg = snap.isTunnel ? snap.roadHeadingDegrees : nil
-            themeManager.setTunnelEnvironment(snap.isTunnel)
         }
 
-        // 2. Bug #16 Fix: Strictly Road-Link, Lane-Class (快/慢車道, 高架/平面), & Direction-Bound Camera Alerts!
-        let cams: [NKSpeedCameraAlert]
-        if let snap = matchedSnap {
+        if let snap = effectiveSnap {
+            applyCommittedSnap(snap, isDeadReckoningInTunnel: sample.isDeadReckoningInTunnel, speedKmh: sample.speedKmh)
+        } else {
+            currentCoordinate = sample.coordinate
+            if sample.hasReliableMovementHeading {
+                currentHeading = sample.headingDegrees
+            }
+        }
+
+        // 2. Bug #16 + New Req #3: Strictly Road-Link & Direction-Bound Camera Alerts filtered by user settings!
+        let maxCamDist = Double(max(200, themeManager.cameraAlertDistanceMeters))
+        let rawCams: [NKSpeedCameraAlert]
+        if let snap = effectiveSnap {
             if driveMode == .activeNavigation, let route = activeRoute, !route.linkIDs.isEmpty {
-                // Locate snapped link along active route near previous index
                 var matchedIdx: Int?
                 let searchEnd = min(route.linkIDs.count, activeRouteLinkIndex + 16)
                 if activeRouteLinkIndex < searchEnd {
@@ -379,38 +492,58 @@ public final class NavSessionController {
                 }
                 if let idx = matchedIdx {
                     activeRouteLinkIndex = idx
-                    cams = await routingClient.approachingCamerasAlongRoute(
+                    rawCams = await routingClient.approachingCamerasAlongRoute(
                         snappedLinkID: snap.globalLinkID,
                         snappedForwardSE: snap.snappedForwardSE,
                         fractionAlongLink: snap.fractionAlongLink,
                         routeLinkIDs: route.linkIDs,
                         startRouteIndex: idx,
                         speedKmh: currentSpeedKmh,
-                        lookaheadMeters: 850
+                        lookaheadMeters: maxCamDist
                     )
                 } else {
-                    cams = await routingClient.approachingCamerasOnRoad(
+                    rawCams = await routingClient.approachingCamerasOnRoad(
                         snappedLinkID: snap.globalLinkID,
                         snappedForwardSE: snap.snappedForwardSE,
                         fractionAlongLink: snap.fractionAlongLink,
                         speedKmh: currentSpeedKmh,
-                        lookaheadMeters: 850
+                        lookaheadMeters: maxCamDist
                     )
                 }
             } else {
-                cams = await routingClient.approachingCamerasOnRoad(
+                rawCams = await routingClient.approachingCamerasOnRoad(
                     snappedLinkID: snap.globalLinkID,
                     snappedForwardSE: snap.snappedForwardSE,
                     fractionAlongLink: snap.fractionAlongLink,
                     speedKmh: currentSpeedKmh,
-                    lookaheadMeters: 850
+                    lookaheadMeters: maxCamDist
                 )
             }
         } else {
-            cams = []
+            rawCams = []
+        }
+
+        let cams = rawCams.filter { cam in
+            guard cam.distanceMeters <= maxCamDist else { return false }
+            switch cam.category {
+            case 2:
+                return themeManager.enableSectionSpeedAlerts
+            case 3, 6:
+                return themeManager.enableTechEnforcementAlerts
+            default:
+                return themeManager.enableFixedCameraAlerts
+            }
         }
         approachingCameras = cams
-        if driveMode != .idle, let nearestCam = cams.first, nearestCam.distanceMeters < 550 {
+
+        if driveMode != .idle,
+           themeManager.enableVoiceGuidance,
+           let nearestCam = cams.first,
+           nearestCam.distanceMeters <= maxCamDist {
+            let tol = Double(themeManager.overspeedToleranceKmh)
+            let exceedsWithTol = nearestCam.speedLimitKmh > 0 &&
+                currentSpeedKmh > (Double(nearestCam.speedLimitKmh) + tol)
+
             if nearestCam.id != lastSpokenCameraID {
                 lastSpokenCameraID = nearestCam.id
                 let camSlot: UInt32
@@ -428,7 +561,7 @@ public final class NavSessionController {
                 } else {
                     audioManager.enqueuePrompt(slotID: camSlot)
                 }
-            } else if nearestCam.isOverspeed && nearestCam.overspeedDeltaKmh > 5.0 {
+            } else if themeManager.enableOverspeedWarning && exceedsWithTol {
                 if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
                     lastOverspeedVoiceTimestamp = sample.timestamp
                     audioManager.enqueuePrompt(slotID: 700006) // 請放慢速度
@@ -490,7 +623,9 @@ public final class NavSessionController {
                 isRerouting = true
                 lastRerouteTimestamp = sample.timestamp
                 consecutiveOffRouteSamples = 0
-                audioManager.enqueuePrompt(slotID: 900013) // Verified: 「偏離行程，重新規劃路線」
+                if themeManager.enableVoiceGuidance {
+                    audioManager.enqueuePrompt(slotID: 900013) // Verified: 「偏離行程，重新規劃路線」
+                }
                 if let rerouted = await routingClient.calculateRoute(
                     from: currentCoordinate,
                     to: dest,
@@ -530,7 +665,9 @@ public final class NavSessionController {
                 dismissedJunctionImageName = nil
                 activeJunctionImage = nil
                 if currentStepIndex == route.steps.count - 1 && radialDist < 35.0 {
-                    audioManager.enqueuePrompt(slotID: 900016) // 已到達目的地
+                    if themeManager.enableVoiceGuidance {
+                        audioManager.enqueuePrompt(slotID: 900016) // 已到達目的地
+                    }
                 }
             } else {
                 break
@@ -549,7 +686,7 @@ public final class NavSessionController {
 
         // Bug #1 Fix: Speak verified distance prefix + verified maneuver code cleanly as an atomic sequence
         // (skipping redundant "請直行" 900003 prompts and Depart index 0!)
-        let shouldSpeakStep = currentStepIndex > 0 && step.voiceSemanticCode != 900003
+        let shouldSpeakStep = themeManager.enableVoiceGuidance && currentStepIndex > 0 && step.voiceSemanticCode != 900003
         if shouldSpeakStep {
             if distToTurn <= 350 && distToTurn > 220 {
                 let key = "\(currentStepIndex)-300"
@@ -572,37 +709,43 @@ public final class NavSessionController {
             }
         }
 
-        // Bug #2 & SWUI-01 Fix: Find the nearest upcoming step (currentStepIndex or immediate next step)
-        // carrying a verified Entryinfo.dat junction image within [15m, 420m] ahead of the exact divergence!
-        var candidateJunctionImg: String?
-        let peekEnd = min(route.steps.count - 1, currentStepIndex + 2)
-        if currentStepIndex <= peekEnd {
-            for sIdx in currentStepIndex...peekEnd {
-                let s = route.steps[sIdx]
-                guard let img = s.junctionImageName else { continue }
-                let svtx = min(s.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
-                let sDist = (svtx < cumulativeRemainingMeters.count)
-                    ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[svtx])
-                    : Self.planarApproxDistanceMeters(currentCoordinate, s.coordinate)
-                if sDist <= 420 && sDist >= 15 {
-                    candidateJunctionImg = img
-                    break
+        // Bug #2, SWUI-01 & New Req #3 Fix: Only display Entryinfo.dat junction real-view popup when user setting is ON!
+        if !themeManager.enableJunctionRealViewPopup {
+            if activeJunctionImage != nil {
+                loadedJunctionImageName = nil
+                activeJunctionImage = nil
+            }
+        } else {
+            var candidateJunctionImg: String?
+            let peekEnd = min(route.steps.count - 1, currentStepIndex + 2)
+            if currentStepIndex <= peekEnd {
+                for sIdx in currentStepIndex...peekEnd {
+                    let s = route.steps[sIdx]
+                    guard let img = s.junctionImageName else { continue }
+                    let svtx = min(s.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                    let sDist = (svtx < cumulativeRemainingMeters.count)
+                        ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[svtx])
+                        : Self.planarApproxDistanceMeters(currentCoordinate, s.coordinate)
+                    if sDist <= 420 && sDist >= 15 {
+                        candidateJunctionImg = img
+                        break
+                    }
                 }
             }
-        }
-        if let imgName = candidateJunctionImg, imgName != dismissedJunctionImageName {
-            if loadedJunctionImageName != imgName {
-                loadedJunctionImageName = imgName
-                if let pngData = await routingClient.junctionImagePngData(named: imgName, underpass: false),
-                   let decoded = UIImage(data: pngData) {
-                    activeJunctionImage = decoded
-                } else {
-                    activeJunctionImage = nil
+            if let imgName = candidateJunctionImg, imgName != dismissedJunctionImageName {
+                if loadedJunctionImageName != imgName {
+                    loadedJunctionImageName = imgName
+                    if let pngData = await routingClient.junctionImagePngData(named: imgName, underpass: false),
+                       let decoded = UIImage(data: pngData) {
+                        activeJunctionImage = decoded
+                    } else {
+                        activeJunctionImage = nil
+                    }
                 }
+            } else if activeJunctionImage != nil {
+                loadedJunctionImageName = nil
+                activeJunctionImage = nil
             }
-        } else if activeJunctionImage != nil {
-            loadedJunctionImageName = nil
-            activeJunctionImage = nil
         }
 
         let camBadge: String? = approachingCameras.first.flatMap { cam in

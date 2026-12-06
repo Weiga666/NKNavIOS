@@ -127,13 +127,283 @@ public:
         emitFeature(2 /* LINESTRING */, geom, kv_tags);
     }
 
-    // Encode triangulated polygon or 3D building mesh into MVT exterior CW rings
-    void addTriangulatedPolygonFeature(const std::vector<std::pair<int32_t, int32_t>>& verts,
-                                       const std::vector<uint16_t>& indices,
-                                       const std::vector<uint32_t>& kv_tags) {
+    // Bug #8 Fix: Exact Cohen-Sutherland polyline clipping to [cmin, cmax] so MapLibre Native's
+    // int16_t LineBucket vertex packing (mvt_coord * 4) NEVER overflows at z=16..17!
+    static std::vector<std::vector<std::pair<int32_t, int32_t>>> clipPolylineToBox(
+        const std::vector<std::pair<int32_t, int32_t>>& pts, int32_t cmin, int32_t cmax) {
+        std::vector<std::vector<std::pair<int32_t, int32_t>>> out;
+        if (pts.size() < 2) return out;
+
+        const double xmin = static_cast<double>(cmin);
+        const double xmax = static_cast<double>(cmax);
+        const double ymin = static_cast<double>(cmin);
+        const double ymax = static_cast<double>(cmax);
+
+        auto outcode = [&](double x, double y) noexcept -> uint8_t {
+            uint8_t code = 0;
+            if (x < xmin) code |= 1u;
+            else if (x > xmax) code |= 2u;
+            if (y < ymin) code |= 4u;
+            else if (y > ymax) code |= 8u;
+            return code;
+        };
+
+        std::vector<std::pair<int32_t, int32_t>> current;
+        for (size_t i = 0; i + 1 < pts.size(); ++i) {
+            double x0 = static_cast<double>(pts[i].first);
+            double y0 = static_cast<double>(pts[i].second);
+            double x1 = static_cast<double>(pts[i + 1].first);
+            double y1 = static_cast<double>(pts[i + 1].second);
+
+            uint8_t c0 = outcode(x0, y0);
+            uint8_t c1 = outcode(x1, y1);
+            bool accept = false;
+
+            while (true) {
+                if ((c0 | c1) == 0u) {
+                    accept = true;
+                    break;
+                }
+                if ((c0 & c1) != 0u) {
+                    break;
+                }
+                const uint8_t co = (c0 != 0u) ? c0 : c1;
+                double x = 0.0, y = 0.0;
+                if (co & 8u) {
+                    x = x0 + (x1 - x0) * (ymax - y0) / (y1 - y0);
+                    y = ymax;
+                } else if (co & 4u) {
+                    x = x0 + (x1 - x0) * (ymin - y0) / (y1 - y0);
+                    y = ymin;
+                } else if (co & 2u) {
+                    y = y0 + (y1 - y0) * (xmax - x0) / (x1 - x0);
+                    x = xmax;
+                } else {
+                    y = y0 + (y1 - y0) * (xmin - x0) / (x1 - x0);
+                    x = xmin;
+                }
+                if (co == c0) {
+                    x0 = x; y0 = y; c0 = outcode(x0, y0);
+                } else {
+                    x1 = x; y1 = y; c1 = outcode(x1, y1);
+                }
+            }
+
+            if (accept) {
+                const std::pair<int32_t, int32_t> p0{
+                    std::clamp<int32_t>(static_cast<int32_t>(std::llround(x0)), cmin, cmax),
+                    std::clamp<int32_t>(static_cast<int32_t>(std::llround(y0)), cmin, cmax)
+                };
+                const std::pair<int32_t, int32_t> p1{
+                    std::clamp<int32_t>(static_cast<int32_t>(std::llround(x1)), cmin, cmax),
+                    std::clamp<int32_t>(static_cast<int32_t>(std::llround(y1)), cmin, cmax)
+                };
+                if (p0 == p1) continue;
+
+                if (!current.empty() && current.back() != p0) {
+                    if (current.size() >= 2) out.push_back(std::move(current));
+                    current.clear();
+                }
+                if (current.empty()) current.push_back(p0);
+                current.push_back(p1);
+            } else if (!current.empty()) {
+                if (current.size() >= 2) out.push_back(std::move(current));
+                current.clear();
+            }
+        }
+        if (current.size() >= 2) {
+            out.push_back(std::move(current));
+        }
+        return out;
+    }
+
+    void addClippedLineStringFeature(const std::vector<std::pair<int32_t, int32_t>>& pts,
+                                     int32_t clip_min, int32_t clip_max,
+                                     const std::vector<uint32_t>& kv_tags) {
+        auto pieces = clipPolylineToBox(pts, clip_min, clip_max);
+        for (const auto& piece : pieces) {
+            addLineStringFeature(piece, kv_tags);
+        }
+    }
+
+    // Bug #8 Fix: Exact 4-edge Sutherland-Hodgman polygon clipping to [cmin, cmax]
+    static std::vector<std::pair<int32_t, int32_t>> clipPolygonToBox(
+        const std::vector<std::pair<int32_t, int32_t>>& poly, int32_t cmin, int32_t cmax) {
+        if (poly.size() < 3) return {};
+
+        struct DPt { double x; double y; };
+        std::vector<DPt> cur;
+        cur.reserve(poly.size() + 4);
+        for (const auto& p : poly) {
+            cur.push_back({static_cast<double>(p.first), static_cast<double>(p.second)});
+        }
+
+        const double dmin = static_cast<double>(cmin);
+        const double dmax = static_cast<double>(cmax);
+
+        auto clipEdge = [](const std::vector<DPt>& in, int edge, double bound) -> std::vector<DPt> {
+            std::vector<DPt> res;
+            if (in.empty()) return res;
+            res.reserve(in.size() + 2);
+
+            auto inside = [&](const DPt& p) noexcept -> bool {
+                switch (edge) {
+                    case 0: return p.x >= bound; // left
+                    case 1: return p.x <= bound; // right
+                    case 2: return p.y >= bound; // top
+                    default: return p.y <= bound; // bottom
+                }
+            };
+            auto intersect = [&](const DPt& s, const DPt& e) noexcept -> DPt {
+                if (edge == 0 || edge == 1) {
+                    const double dx = e.x - s.x;
+                    const double t = (std::abs(dx) > 1e-9) ? ((bound - s.x) / dx) : 0.0;
+                    return {bound, s.y + t * (e.y - s.y)};
+                } else {
+                    const double dy = e.y - s.y;
+                    const double t = (std::abs(dy) > 1e-9) ? ((bound - s.y) / dy) : 0.0;
+                    return {s.x + t * (e.x - s.x), bound};
+                }
+            };
+
+            DPt s = in.back();
+            bool s_in = inside(s);
+            for (const DPt& e : in) {
+                const bool e_in = inside(e);
+                if (e_in) {
+                    if (!s_in) res.push_back(intersect(s, e));
+                    res.push_back(e);
+                } else if (s_in) {
+                    res.push_back(intersect(s, e));
+                }
+                s = e;
+                s_in = e_in;
+            }
+            return res;
+        };
+
+        cur = clipEdge(cur, 0, dmin);
+        if (cur.size() < 3) return {};
+        cur = clipEdge(cur, 1, dmax);
+        if (cur.size() < 3) return {};
+        cur = clipEdge(cur, 2, dmin);
+        if (cur.size() < 3) return {};
+        cur = clipEdge(cur, 3, dmax);
+        if (cur.size() < 3) return {};
+
+        std::vector<std::pair<int32_t, int32_t>> out;
+        out.reserve(cur.size());
+        for (const auto& dp : cur) {
+            const std::pair<int32_t, int32_t> ip{
+                std::clamp<int32_t>(static_cast<int32_t>(std::llround(dp.x)), cmin, cmax),
+                std::clamp<int32_t>(static_cast<int32_t>(std::llround(dp.y)), cmin, cmax)
+            };
+            if (out.empty() || out.back() != ip) {
+                out.push_back(ip);
+            }
+        }
+        if (out.size() >= 2 && out.front() == out.back()) {
+            out.pop_back();
+        }
+        return (out.size() >= 3) ? out : std::vector<std::pair<int32_t, int32_t>>{};
+    }
+
+    static int64_t signedRingArea2(const std::vector<std::pair<int32_t, int32_t>>& ring) noexcept {
+        int64_t area2 = 0;
+        for (size_t i = 0; i < ring.size(); ++i) {
+            const auto& p0 = ring[i];
+            const auto& p1 = ring[(i + 1) % ring.size()];
+            area2 += static_cast<int64_t>(p0.first) * p1.second -
+                     static_cast<int64_t>(p1.first) * p0.second;
+        }
+        return area2;
+    }
+
+    static bool pointInRing(const std::pair<int32_t, int32_t>& pt,
+                            const std::vector<std::pair<int32_t, int32_t>>& ring) noexcept {
+        bool inside = false;
+        const size_t n = ring.size();
+        for (size_t i = 0, j = n - 1; i < n; j = i++) {
+            const double xi = static_cast<double>(ring[i].first);
+            const double yi = static_cast<double>(ring[i].second);
+            const double xj = static_cast<double>(ring[j].first);
+            const double yj = static_cast<double>(ring[j].second);
+            const double px = static_cast<double>(pt.first);
+            const double py = static_cast<double>(pt.second);
+            const bool intersect = ((yi > py) != (yj > py)) &&
+                                   (px < (xj - xi) * (py - yi) / ((yj - yi) + 1e-12) + xi);
+            if (intersect) inside = !inside;
+        }
+        return inside;
+    }
+
+    static void appendRingCommands(std::vector<uint32_t>& geom, int32_t& cx, int32_t& cy,
+                                   const std::vector<std::pair<int32_t, int32_t>>& ring) {
+        geom.push_back(1u | (1u << 3)); // MoveTo(1)
+        geom.push_back(zigZag32(ring[0].first - cx));
+        geom.push_back(zigZag32(ring[0].second - cy));
+        cx = ring[0].first;
+        cy = ring[0].second;
+
+        geom.push_back(2u | (static_cast<uint32_t>(ring.size() - 1) << 3)); // LineTo(N-1)
+        for (size_t i = 1; i < ring.size(); ++i) {
+            geom.push_back(zigZag32(ring[i].first - cx));
+            geom.push_back(zigZag32(ring[i].second - cy));
+            cx = ring[i].first;
+            cy = ring[i].second;
+        }
+        geom.push_back(7u | (1u << 3)); // ClosePath(1)
+    }
+
+    // Bug #8 Fix: For 2D triangulated surface meshes (ROAD_0, parks, water, town), clip each triangle
+    // directly to [clip_min, clip_max] via Sutherland-Hodgman. Preserves true roundabout central island
+    // holes and eliminates both int16_t overflow and seam-stitching artifacts!
+    void addClippedTriangulatedMeshFeature(const std::vector<std::pair<int32_t, int32_t>>& verts,
+                                           const std::vector<uint16_t>& indices,
+                                           int32_t clip_min, int32_t clip_max,
+                                           const std::vector<uint32_t>& kv_tags) {
+        if (verts.size() < 3 || indices.size() < 3) return;
+        std::vector<uint32_t> geom;
+        int32_t cx = 0, cy = 0;
+
+        for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+            const uint16_t a = indices[i];
+            const uint16_t b = indices[i + 1];
+            const uint16_t c = indices[i + 2];
+            if (a >= verts.size() || b >= verts.size() || c >= verts.size()) continue;
+            if (a == b || b == c || c == a) continue;
+            const auto& va = verts[a];
+            const auto& vb = verts[b];
+            const auto& vc = verts[c];
+            const int32_t tmin_x = std::min({va.first, vb.first, vc.first});
+            const int32_t tmax_x = std::max({va.first, vb.first, vc.first});
+            const int32_t tmin_y = std::min({va.second, vb.second, vc.second});
+            const int32_t tmax_y = std::max({va.second, vb.second, vc.second});
+            if (tmax_x < clip_min || tmin_x > clip_max || tmax_y < clip_min || tmin_y > clip_max) {
+                continue;
+            }
+            auto clipped = clipPolygonToBox({va, vb, vc}, clip_min, clip_max);
+            if (clipped.size() < 3) continue;
+            const int64_t area2 = signedRingArea2(clipped);
+            if (area2 == 0) continue;
+            if (area2 < 0) std::reverse(clipped.begin(), clipped.end());
+            appendRingCommands(geom, cx, cy, clipped);
+        }
+
+        if (!geom.empty()) {
+            emitFeature(3 /* POLYGON */, geom, kv_tags);
+        }
+    }
+
+    // Bug #8 Fix: Encode 3D building footprints with boundary ring extraction + Sutherland-Hodgman clipping
+    // and proper CW exterior / CCW interior hole winding (no internal diagonal extrusion walls!).
+    void addClippedBuildingPolygonFeature(const std::vector<std::pair<int32_t, int32_t>>& verts,
+                                          const std::vector<uint16_t>& indices,
+                                          int32_t clip_min, int32_t clip_max,
+                                          const std::vector<uint32_t>& kv_tags) {
         if (verts.size() < 3 || indices.size() < 3) return;
 
-        // Extract outer boundary half-edges (edges whose reverse is not present)
+        // Extract outer & hole boundary half-edges (edges whose reverse is not present)
         std::map<std::pair<uint16_t, uint16_t>, int> edge_counts;
         for (size_t i = 0; i + 2 < indices.size(); i += 3) {
             const uint16_t a = indices[i];
@@ -181,51 +451,42 @@ public:
                     ring.pop_back();
                 }
                 if (ring.size() >= 3) {
-                    rings.push_back(std::move(ring));
+                    auto clipped = clipPolygonToBox(ring, clip_min, clip_max);
+                    if (clipped.size() >= 3 && signedRingArea2(clipped) != 0) {
+                        rings.push_back(std::move(clipped));
+                    }
                 }
             }
         }
 
-        // Fallback to per-triangle exterior rings if boundary has pinched vertices
+        // Fallback to clipped triangles if boundary has pinched vertices
         if (rings.empty()) {
-            for (size_t i = 0; i + 2 < indices.size(); i += 3) {
-                const uint16_t a = indices[i], b = indices[i + 1], c = indices[i + 2];
-                if (a >= verts.size() || b >= verts.size() || c >= verts.size()) continue;
-                if (verts[a] == verts[b] || verts[b] == verts[c] || verts[c] == verts[a]) continue;
-                rings.push_back({verts[a], verts[b], verts[c]});
-            }
+            addClippedTriangulatedMeshFeature(verts, indices, clip_min, clip_max, kv_tags);
+            return;
         }
+
+        // Sort largest exterior ring first so any nested interior courtyard stays CCW (hole), not filled!
+        std::sort(rings.begin(), rings.end(), [](const auto& a, const auto& b) {
+            return std::abs(signedRingArea2(a)) > std::abs(signedRingArea2(b));
+        });
 
         std::vector<uint32_t> geom;
         int32_t cx = 0, cy = 0;
-        for (auto& ring : rings) {
-            // MVT v2.1 exterior ring requires positive signed shoelace area in Y-down tile coords
-            int64_t area2 = 0;
-            for (size_t i = 0; i < ring.size(); ++i) {
-                const auto& p0 = ring[i];
-                const auto& p1 = ring[(i + 1) % ring.size()];
-                area2 += static_cast<int64_t>(p0.first) * p1.second -
-                         static_cast<int64_t>(p1.first) * p0.second;
-            }
+        for (size_t ri = 0; ri < rings.size(); ++ri) {
+            auto& ring = rings[ri];
+            const int64_t area2 = signedRingArea2(ring);
             if (area2 == 0) continue;
-            if (area2 < 0) {
+
+            bool is_hole = false;
+            if (ri > 0 && pointInRing(ring[0], rings[0])) {
+                is_hole = true;
+            }
+            if (!is_hole && area2 < 0) {
+                std::reverse(ring.begin(), ring.end());
+            } else if (is_hole && area2 > 0) {
                 std::reverse(ring.begin(), ring.end());
             }
-
-            geom.push_back(1u | (1u << 3)); // MoveTo(1)
-            geom.push_back(zigZag32(ring[0].first - cx));
-            geom.push_back(zigZag32(ring[0].second - cy));
-            cx = ring[0].first;
-            cy = ring[0].second;
-
-            geom.push_back(2u | (static_cast<uint32_t>(ring.size() - 1) << 3)); // LineTo(N-1)
-            for (size_t i = 1; i < ring.size(); ++i) {
-                geom.push_back(zigZag32(ring[i].first - cx));
-                geom.push_back(zigZag32(ring[i].second - cy));
-                cx = ring[i].first;
-                cy = ring[i].second;
-            }
-            geom.push_back(7u | (1u << 3)); // ClosePath(1)
+            appendRingCommands(geom, cx, cy, ring);
         }
 
         if (!geom.empty()) {
@@ -503,11 +764,6 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
         return {px, py};
     };
 
-    auto inGuardBand = [&](const std::pair<int32_t, int32_t>& p) noexcept {
-        return p.first >= clip_min && p.first <= clip_max &&
-               p.second >= clip_min && p.second <= clip_max;
-    };
-
     // Bug #8 & #15 Fix: Normalize ROAD* and ltype==29 VD* layer names into unified road rank (0..11)
     // and separate administrative borders (TOWNB / CITYB) out of the roads layer!
     auto classifyRoadLayer = [&](const std::string& raw, std::string& norm_cls, int64_t& rank, bool& is_bnd) {
@@ -541,18 +797,16 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
         rank = 8;
     };
 
-    // Keep zoom-out views clean, legible, and lightweight:
+    // Keep zoom-out views clean, legible, and aligned with user zoom tiers (#15):
     //   z <= 7: Freeways + Expressways (rank 0..1)
     //   z 8..9: Freeways + Expressways + Provincial Highways (rank 0..2)
-    //   z 10..11: + Major Arterials / County Roads (rank 0..4)
-    //   z 12..13: + Urban Main Streets (rank 0..6)
+    //   z 10..13: + Major Arterials & Urban Main Streets (rank 0..6, vanish together at z < 10!)
     //   z == 14: + Local Streets (rank 0..7)
-    //   z >= 15: All streets including Narrow Alleys (rank 0..11)
+    //   z >= 15: + Narrow Alleys & SROAD (rank 0..9; ROAD11 pedestrian footpaths & railways excluded)
     const int64_t max_rank_for_zoom =
-        (z >= 15) ? 11 :
+        (z >= 15) ? 9 :
         (z == 14) ? 7 :
-        (z >= 12) ? 6 :
-        (z >= 10) ? 4 :
+        (z >= 10) ? 6 :
         (z >= 8)  ? 2 : 1;
 
     // Bug #15 Fix: Per-tile road label deduplication grid (prevents dense stacked duplicate road names!)
@@ -601,6 +855,10 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                     // Polyline road layers:
                     //   ltype == 1 : standard polylines (16-byte feature hdr: cx, cy, rad, uint32 vcnt)
                     //   ltype == 29: VD0..VD8 traffic-capable major roads & roundabouts (20-byte feature hdr: cx, cy, rad, vd_id, spd1, spd2, uint16 vcnt)
+                    // Bug #8 Secondary Fix: Exclude non-vehicle footpaths (ROAD11, style 50) & railways (style 3)
+                    // per Naviking styleNew.cidx so park trails never cut through blocks as phantom streets.
+                    if (style_id == 50 || style_id == 3) continue;
+
                     std::string norm_cls;
                     int64_t road_rank = 8;
                     bool is_bnd = false;
@@ -647,14 +905,15 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                             pts.push_back(pt);
                         }
                         p += static_cast<size_t>(vcnt) * 8;
-                        // Bounding-box intersection ensures long highway segments crossing a tile are NEVER dropped!
+                        // Bug #8 Fix: Clip every polyline strictly to [clip_min, clip_max] before MVT emission
+                        // so MapLibre's int16_t(mvt_coord * 4) GPU vertex buffer NEVER overflows at z=16..17!
                         const bool intersects = (f_max_x >= clip_min && f_min_x <= clip_max &&
                                                  f_max_y >= clip_min && f_min_y <= clip_max);
                         if (intersects) {
                             if (is_bnd) {
-                                boundaries_layer.addLineStringFeature(pts, tags);
+                                boundaries_layer.addClippedLineStringFeature(pts, clip_min, clip_max, tags);
                             } else {
-                                roads_layer.addLineStringFeature(pts, tags);
+                                roads_layer.addClippedLineStringFeature(pts, clip_min, clip_max, tags);
                             }
                         }
                     }
@@ -675,13 +934,17 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
 
                         std::vector<std::pair<int32_t, int32_t>> verts;
                         verts.reserve(vcnt);
-                        bool any_inside = false;
+                        int32_t f_min_x = INT32_MAX, f_max_x = INT32_MIN;
+                        int32_t f_min_y = INT32_MAX, f_max_y = INT32_MIN;
                         for (uint32_t vi = 0; vi < vcnt; ++vi) {
                             float vx = 0.0f, vy = 0.0f;
                             std::memcpy(&vx, payload + p + vi * 8, 4);
                             std::memcpy(&vy, payload + p + vi * 8 + 4, 4);
                             auto pt = toTilePx(vx, vy, map_archive_.origin_x, map_archive_.origin_y);
-                            if (inGuardBand(pt)) any_inside = true;
+                            if (pt.first < f_min_x) f_min_x = pt.first;
+                            if (pt.first > f_max_x) f_max_x = pt.first;
+                            if (pt.second < f_min_y) f_min_y = pt.second;
+                            if (pt.second > f_max_y) f_max_y = pt.second;
                             verts.push_back(pt);
                         }
                         p += static_cast<size_t>(vcnt) * 8;
@@ -692,8 +955,9 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                         }
                         p += static_cast<size_t>(icnt) * 2;
 
-                        if (any_inside) {
-                            polygons_layer.addTriangulatedPolygonFeature(verts, idx, tags);
+                        if (f_max_x >= clip_min && f_min_x <= clip_max &&
+                            f_max_y >= clip_min && f_min_y <= clip_max) {
+                            polygons_layer.addClippedTriangulatedMeshFeature(verts, idx, clip_min, clip_max, tags);
                         }
                     }
                 } else if (ltype == 10) {
@@ -786,7 +1050,7 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                     road_k_style, roads_layer.internInt(0),
                     road_k_rank, roads_layer.internInt(rb_rank)
                 };
-                roads_layer.addLineStringFeature(pts, tags);
+                roads_layer.addClippedLineStringFeature(pts, clip_min, clip_max, tags);
             }
         }
     }
@@ -818,7 +1082,7 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                 const std::vector<uint32_t> tags = {
                     sec_k_spd, section_zones_layer.internInt(static_cast<int64_t>(corr.speed_limit_kmh))
                 };
-                section_zones_layer.addLineStringFeature(pts, tags);
+                section_zones_layer.addClippedLineStringFeature(pts, clip_min, clip_max, tags);
             }
         }
     }
@@ -873,7 +1137,8 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                         std::vector<std::pair<int32_t, int32_t>> verts;
                         verts.reserve(vcnt);
                         float max_height_m = 4.0f;
-                        bool any_inside = false;
+                        int32_t f_min_x = INT32_MAX, f_max_x = INT32_MIN;
+                        int32_t f_min_y = INT32_MAX, f_max_y = INT32_MIN;
                         for (uint16_t vi = 0; vi < vcnt; ++vi) {
                             float vx = 0.0f, vy = 0.0f, vh = 0.0f;
                             std::memcpy(&vx, payload + p + vi * 12 + 0, 4);
@@ -881,7 +1146,10 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                             std::memcpy(&vh, payload + p + vi * 12 + 8, 4);
                             if (vh > max_height_m) max_height_m = vh;
                             auto pt = toTilePx(vx, vy, city_archive_.origin_x, city_archive_.origin_y);
-                            if (inGuardBand(pt)) any_inside = true;
+                            if (pt.first < f_min_x) f_min_x = pt.first;
+                            if (pt.first > f_max_x) f_max_x = pt.first;
+                            if (pt.second < f_min_y) f_min_y = pt.second;
+                            if (pt.second > f_max_y) f_max_y = pt.second;
                             verts.push_back(pt);
                         }
                         p += static_cast<size_t>(vcnt) * 12;
@@ -892,12 +1160,13 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                         }
                         p += static_cast<size_t>(icnt) * 2;
 
-                        if (any_inside) {
+                        if (f_max_x >= clip_min && f_min_x <= clip_max &&
+                            f_max_y >= clip_min && f_min_y <= clip_max) {
                             const std::vector<uint32_t> tags = {
                                 bld_k_class, v_cls,
                                 bld_k_height, buildings_layer.internFloat(max_height_m)
                             };
-                            buildings_layer.addTriangulatedPolygonFeature(verts, idx, tags);
+                            buildings_layer.addClippedBuildingPolygonFeature(verts, idx, clip_min, clip_max, tags);
                         }
                     }
                 }
@@ -905,9 +1174,9 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
         }
     }
 
-    // 3. Bug #11 & #16 Fix: Emit verified link-bound Speed Cameras / Tech Enforcement / True Section Speed markers
-    // from network.dbz -> net.camera (9,056 records, distinguishing b12==4 Section Start from elevated fixed cameras!)
-    if (z >= 12) {
+    // 3. Bug #11 & #16 Fix (v1.0.6 Refinement): Emit verified link-bound Speed Cameras / Tech Enforcement
+    // at z >= 15 so camera icons hide cleanly at the exact same zoom threshold as narrow alleys!
+    if (z >= 15) {
         if (network != nullptr && network->isOpen() && network->netCameraCount() > 0) {
             const auto net_cams = network->collectNetCamerasInTwd97Box(bbox);
             std::unordered_map<int64_t, uint8_t> dedup_spots;

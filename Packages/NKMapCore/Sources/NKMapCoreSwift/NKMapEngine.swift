@@ -26,7 +26,7 @@ public enum NKVehicleMode: UInt8, Sendable, CaseIterable, Codable, Identifiable 
         switch self {
         case .car: return "car.fill"
         case .bigBike: return "motorcycle.fill"
-        case .scooter: return "scooter"
+        case .scooter: return "moped.fill"
         }
     }
 
@@ -39,16 +39,20 @@ public enum NKVehicleMode: UInt8, Sendable, CaseIterable, Codable, Identifiable 
     }
 }
 
-public enum NKRoadLayerLock: UInt8, Sendable, Codable {
+public enum NKRoadLayerLock: UInt8, Sendable, Codable, Equatable {
     case automatic = 0
     case elevatedOnly = 1
     case surfaceOnly = 2
+    case fastLaneOnly = 3
+    case slowLaneOnly = 4
 
     public var displayBadge: String {
         switch self {
         case .automatic: return "智慧判別"
         case .elevatedOnly: return "鎖定高架"
         case .surfaceOnly: return "鎖定平面"
+        case .fastLaneOnly: return "鎖定快車道"
+        case .slowLaneOnly: return "鎖定慢車道"
         }
     }
 
@@ -57,7 +61,46 @@ public enum NKRoadLayerLock: UInt8, Sendable, Codable {
         case .automatic: return .Auto
         case .elevatedOnly: return .ElevatedOnly
         case .surfaceOnly: return .SurfaceOnly
+        case .fastLaneOnly: return .FastLaneOnly
+        case .slowLaneOnly: return .SlowLaneOnly
         }
+    }
+
+    init(cxxValue: nkmap.RoadLayerFilter) {
+        switch cxxValue {
+        case .ElevatedOnly: self = .elevatedOnly
+        case .SurfaceOnly: self = .surfaceOnly
+        case .FastLaneOnly: self = .fastLaneOnly
+        case .SlowLaneOnly: self = .slowLaneOnly
+        default: self = .automatic
+        }
+    }
+}
+
+public struct NKParallelRoadOption: Identifiable, Sendable, Equatable {
+    public let id: UInt8
+    public let targetLock: NKRoadLayerLock
+    public let globalLinkID: UInt32
+    public let label: String
+    public let roadName: String
+    public let distanceMeters: Double
+    public let isCurrent: Bool
+
+    public init(
+        targetLock: NKRoadLayerLock,
+        globalLinkID: UInt32,
+        label: String,
+        roadName: String,
+        distanceMeters: Double,
+        isCurrent: Bool
+    ) {
+        self.id = targetLock.rawValue
+        self.targetLock = targetLock
+        self.globalLinkID = globalLinkID
+        self.label = label
+        self.roadName = roadName
+        self.distanceMeters = distanceMeters
+        self.isCurrent = isCurrent
     }
 }
 
@@ -176,6 +219,7 @@ public struct NKRoadSnapInfo: Sendable {
     public let globalLinkID: UInt32
     public let snappedCoordinate: CLLocationCoordinate2D
     public let distanceMeters: Double
+    public let matchScore: Double
     public let fractionAlongLink: Double
     public let snappedForwardSE: Bool
     public let roadHeadingDegrees: Double
@@ -186,6 +230,38 @@ public struct NKRoadSnapInfo: Sendable {
     public let isElevated: Bool
     public let isTunnel: Bool
     public let hasParallelElevatedOrSurface: Bool
+
+    public init(
+        globalLinkID: UInt32,
+        snappedCoordinate: CLLocationCoordinate2D,
+        distanceMeters: Double,
+        matchScore: Double = 0.0,
+        fractionAlongLink: Double,
+        snappedForwardSE: Bool,
+        roadHeadingDegrees: Double,
+        roadName: String,
+        laneLabel: String,
+        nearbyDoorplate: String,
+        speedLimitKmh: Int,
+        isElevated: Bool,
+        isTunnel: Bool,
+        hasParallelElevatedOrSurface: Bool
+    ) {
+        self.globalLinkID = globalLinkID
+        self.snappedCoordinate = snappedCoordinate
+        self.distanceMeters = distanceMeters
+        self.matchScore = matchScore
+        self.fractionAlongLink = fractionAlongLink
+        self.snappedForwardSE = snappedForwardSE
+        self.roadHeadingDegrees = roadHeadingDegrees
+        self.roadName = roadName
+        self.laneLabel = laneLabel
+        self.nearbyDoorplate = nearbyDoorplate
+        self.speedLimitKmh = speedLimitKmh
+        self.isElevated = isElevated
+        self.isTunnel = isTunnel
+        self.hasParallelElevatedOrSurface = hasParallelElevatedOrSurface
+    }
 }
 
 public struct NKAddressItem: Identifiable, Sendable {
@@ -334,8 +410,20 @@ public protocol NKMapRoutingClient: Sendable {
         headingDegrees: Double?,
         vehicle: NKVehicleMode,
         layerLock: NKRoadLayerLock,
-        unlockBigBikeFreeway: Bool
+        unlockBigBikeFreeway: Bool,
+        previousLinkID: UInt32?,
+        activeRouteLinkIDs: [UInt32]
     ) async -> NKRoadSnapInfo?
+
+    func areLinksConnected(_ linkA: UInt32, _ linkB: UInt32) async -> Bool
+
+    func parallelRoadOptions(
+        at coordinate: CLLocationCoordinate2D,
+        headingDegrees: Double?,
+        vehicle: NKVehicleMode,
+        unlockBigBikeFreeway: Bool,
+        currentLinkID: UInt32?
+    ) async -> [NKParallelRoadOption]
 
     func approachingCameras(
         at coordinate: CLLocationCoordinate2D,
@@ -461,23 +549,43 @@ public struct NKPreviewMapRoutingClient: NKMapRoutingClient {
         headingDegrees: Double?,
         vehicle: NKVehicleMode,
         layerLock: NKRoadLayerLock,
-        unlockBigBikeFreeway: Bool
+        unlockBigBikeFreeway: Bool,
+        previousLinkID: UInt32? = nil,
+        activeRouteLinkIDs: [UInt32] = []
     ) async -> NKRoadSnapInfo? {
         NKRoadSnapInfo(
             globalLinkID: 1,
             snappedCoordinate: coordinate,
             distanceMeters: 1.5,
+            matchScore: 1.5,
             fractionAlongLink: 0.35,
             snappedForwardSE: true,
             roadHeadingDegrees: headingDegrees ?? 90.0,
             roadName: "仁愛路四段",
-            laneLabel: "快車道",
+            laneLabel: layerLock == .slowLaneOnly ? "慢車道" : (layerLock == .elevatedOnly ? "高架道路" : "快車道"),
             nearbyDoorplate: "110號",
             speedLimitKmh: 50,
             isElevated: layerLock == .elevatedOnly,
             isTunnel: false,
             hasParallelElevatedOrSurface: true
         )
+    }
+
+    public func areLinksConnected(_ linkA: UInt32, _ linkB: UInt32) async -> Bool {
+        linkA == linkB
+    }
+
+    public func parallelRoadOptions(
+        at coordinate: CLLocationCoordinate2D,
+        headingDegrees: Double?,
+        vehicle: NKVehicleMode,
+        unlockBigBikeFreeway: Bool,
+        currentLinkID: UInt32?
+    ) async -> [NKParallelRoadOption] {
+        [
+            NKParallelRoadOption(targetLock: .fastLaneOnly, globalLinkID: 1, label: "快車道", roadName: "仁愛路四段", distanceMeters: 1.5, isCurrent: true),
+            NKParallelRoadOption(targetLock: .slowLaneOnly, globalLinkID: 2, label: "慢車道", roadName: "仁愛路四段", distanceMeters: 8.2, isCurrent: false)
+        ]
     }
 
     public func approachingCameras(
@@ -834,19 +942,29 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         headingDegrees: Double? = nil,
         vehicle: NKVehicleMode,
         layerLock: NKRoadLayerLock,
-        unlockBigBikeFreeway: Bool = false
+        unlockBigBikeFreeway: Bool = false,
+        previousLinkID: UInt32? = nil,
+        activeRouteLinkIDs: [UInt32] = []
     ) async -> NKRoadSnapInfo? {
         await runConcurrentRead { [self] () -> NKRoadSnapInfo? in
             guard ctx.isOpen() else { return nil }
             let pos = Self.makeWgs(coordinate)
             let hasHdg = (headingDegrees != nil && headingDegrees! >= 0)
-            let snap = ctx.snapLocation(
+            var cxxRoute = nkmap.LinkIdVector()
+            cxxRoute.reserve(activeRouteLinkIDs.count)
+            for lid in activeRouteLinkIDs {
+                cxxRoute.push_back(lid)
+            }
+            let snap = ctx.snapLocationWithContext(
                 pos,
                 vehicle.cxxValue,
                 layerLock.cxxValue,
                 hasHdg,
                 headingDegrees ?? 0.0,
-                unlockBigBikeFreeway
+                unlockBigBikeFreeway,
+                previousLinkID != nil,
+                previousLinkID ?? 0,
+                cxxRoute
             )
             guard snap.distance_m >= 0 else { return nil }
 
@@ -857,6 +975,7 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                     longitude: snap.snapped_wgs84.lon
                 ),
                 distanceMeters: snap.distance_m,
+                matchScore: snap.match_score,
                 fractionAlongLink: snap.fraction_along_link,
                 snappedForwardSE: snap.snapped_forward_se,
                 roadHeadingDegrees: snap.road_heading_deg,
@@ -868,6 +987,50 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                 isTunnel: snap.is_tunnel,
                 hasParallelElevatedOrSurface: snap.has_parallel_elevated_or_surface
             )
+        }
+    }
+
+    public func areLinksConnected(_ linkA: UInt32, _ linkB: UInt32) async -> Bool {
+        await runConcurrentRead { [self] () -> Bool in
+            guard ctx.isOpen() else { return false }
+            return ctx.areLinksConnected(linkA, linkB)
+        }
+    }
+
+    public func parallelRoadOptions(
+        at coordinate: CLLocationCoordinate2D,
+        headingDegrees: Double?,
+        vehicle: NKVehicleMode,
+        unlockBigBikeFreeway: Bool,
+        currentLinkID: UInt32?
+    ) async -> [NKParallelRoadOption] {
+        await runConcurrentRead { [self] () -> [NKParallelRoadOption] in
+            guard ctx.isOpen() else { return [] }
+            let pos = Self.makeWgs(coordinate)
+            let hasHdg = (headingDegrees != nil && headingDegrees! >= 0)
+            let vec = ctx.collectParallelRoadOptions(
+                pos,
+                vehicle.cxxValue,
+                hasHdg,
+                headingDegrees ?? 0.0,
+                unlockBigBikeFreeway,
+                currentLinkID != nil,
+                currentLinkID ?? 0
+            )
+            var out: [NKParallelRoadOption] = []
+            out.reserveCapacity(vec.size())
+            for i in 0..<vec.size() {
+                let item = vec[i]
+                out.append(NKParallelRoadOption(
+                    targetLock: NKRoadLayerLock(cxxValue: item.target_filter),
+                    globalLinkID: item.global_link_id,
+                    label: String(item.label),
+                    roadName: String(item.road_name),
+                    distanceMeters: item.distance_m,
+                    isCurrent: item.is_current
+                ))
+            }
+            return out
         }
     }
 

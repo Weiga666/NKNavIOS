@@ -507,10 +507,22 @@ int main(int argc, char** argv) {
         const auto [c13x, c13y] = wgs84ToSlippyTile(121.5491, 25.0377, 13);
         VectorTileStats c13stats{};
         (void)ctx.tileEncoder().encodeTile(13, c13x, c13y, &c13stats, 4096, &ctx.speedCameras(), &ctx.roadNetwork());
-        CHECK_MSG(c13stats.camera_features > 0, "Taipei z=13 tile missing speed camera POIs!");
+        CHECK_MSG(c13stats.camera_features == 0, "Taipei z=13 tile should hide camera icons along with alleys (#11)!");
+
+        const auto [c15x, c15y] = wgs84ToSlippyTile(121.5491, 25.0377, 15);
+        uint32_t c15_cams = 0;
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int dy = -1; dy <= 1; ++dy) {
+                VectorTileStats st15{};
+                (void)ctx.tileEncoder().encodeTile(15, c15x + dx, c15y + dy, &st15, 4096, &ctx.speedCameras(), &ctx.roadNetwork());
+                c15_cams += st15.camera_features;
+            }
+        }
+        CHECK_MSG(c15_cams > 0, "Taipei z=15 tiles missing speed camera POIs!");
         std::cout << "    - [Bug #8/#11/#15] Renai z=16 roads=" << rstats.road_features
                   << ", lights=" << rstats.traffic_light_features
                   << " | z=13 cameras=" << c13stats.camera_features
+                  << ", z=15 cameras=" << c15_cams
                   << " | z=8 major_roads=" << z8stats.road_features << "\n";
 
         // Bug #2, #4, #13: Urban realistic ETA (Taipei Main -> Taipei 101 ~5.5 km should be >= 10 min, not 5 min!)

@@ -1,20 +1,15 @@
 import SwiftUI
 import SwiftData
 import CoreLocation
+import UIKit
 import NKMapCoreSwift
 
-/// Dual-Engine Place Search & Multi-Route Preview Sheet:
-/// - Tab A: Embedded Google Maps Explorer (Reviews, Street View, Fuzzy Place Search)
-/// - Tab B: Offline Zero-Latency Taiwan Doorplate (`addr.dbz` 6.68M), POI (`poi.dbz` 898k), Intersection (`inters.dbz`),
-///   and Local SwiftData `@Query` Favorites (`cloudKitDatabase: .none`).
-///
-/// Stage 5 Hardening (`CONC-03`, `SWUI-02`, `SWUI-04`, `DATA-02` Option B):
-/// - Replaces uncancelled per-keystroke `Task {}` race with `.task(id: OfflineQueryTrigger)` + 140ms cooperative debounce!
-/// - Uses `@Query` + `@Environment(\.modelContext)` for declarative Favorites observation and `$favoriteModels.fetchError` safety.
-/// - Disables iOS 26 Apple Intelligence Writing Tools & autocorrection on Taiwan road/doorplate inputs.
+/// New Req #4: Address-First Dual-Engine Place Search, Recent Search History,
+/// Folder-Organized & Renamable Favorites (preserving original address), Built-In Vehicle Switcher,
+/// and Compact Minimized Link-Paste Action.
 public struct DualSearchSheetView: View {
     public enum SearchTab: String, CaseIterable, Identifiable {
-        case offlineTaiwan = "離線門牌／路口／POI"
+        case offlineTaiwan = "地址與收藏"
         case embeddedGoogle = "內嵌 Google 地圖"
         public var id: String { rawValue }
     }
@@ -47,19 +42,49 @@ public struct DualSearchSheetView: View {
     )
     private var favoriteModels: [NKFavoritePlaceModel]
 
+    @Query(
+        sort: [SortDescriptor(\NKFavoriteFolderModel.createdAt, order: .forward)],
+        animation: .default
+    )
+    private var folderModels: [NKFavoriteFolderModel]
+
+    @Query(
+        sort: [SortDescriptor(\NKRecentSearchModel.searchedAt, order: .reverse)],
+        animation: .default
+    )
+    private var recentSearches: [NKRecentSearchModel]
+
     @State private var activeTab: SearchTab = .offlineTaiwan
     @State private var subMode: OfflineSubMode = .doorplate
     @State private var queryText: String = ""
     @State private var crossRoadA: String = ""
     @State private var crossRoadB: String = ""
+
+    // Minimized Link Paste Alert
+    @State private var showingLinkPasteAlert: Bool = false
     @State private var sharedLinkInput: String = ""
+    @State private var linkErrorBanner: String?
 
     @State private var addressResults: [NKAddressItem] = []
     @State private var poiResults: [NKPoiItem] = []
     @State private var intersectionResults: [NKIntersectionItem] = []
 
+    // Favorites Folder & Rename State
+    @State private var selectedFolderFilter: String = "全部"
+    @State private var showingNewFolderAlert: Bool = false
+    @State private var newFolderName: String = ""
+    @State private var renamingFavorite: NKFavoritePlaceModel?
+    @State private var renameDraftTitle: String = ""
+    @State private var movingFavorite: NKFavoritePlaceModel?
+
+    // Save-to-Favorite Sheet from Route Preview
+    @State private var showingSaveFavoriteSheet: Bool = false
+    @State private var saveFavCustomName: String = ""
+    @State private var saveFavFolder: String = "預設收藏"
+
     // Multi-route comparison & ETA Weather preview
     @State private var selectedTitle: String?
+    @State private var selectedAddress: String = ""
     @State private var selectedCoord: CLLocationCoordinate2D?
     @State private var routeAlternatives: [NKCalculatedRoute] = []
     @State private var previewWeather: NKDestinationWeatherSummary?
@@ -80,9 +105,33 @@ public struct DualSearchSheetView: View {
         )
     }
 
+    private var allFolderNames: [String] {
+        var names = ["預設收藏"]
+        for f in folderModels where !names.contains(f.name) {
+            names.append(f.name)
+        }
+        for fav in favoriteModels where !fav.categoryTag.isEmpty && !names.contains(fav.categoryTag) {
+            names.append(fav.categoryTag)
+        }
+        return names
+    }
+
+    private var filteredFavorites: [NKFavoritePlaceModel] {
+        if selectedFolderFilter == "全部" {
+            return favoriteModels
+        }
+        return favoriteModels.filter { fav in
+            let folder = fav.categoryTag.isEmpty || fav.categoryTag == "收藏" ? "預設收藏" : fav.categoryTag
+            return folder == selectedFolderFilter || fav.categoryTag == selectedFolderFilter
+        }
+    }
+
     public var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
+                // New Req #4: Built-in Vehicle Switcher right inside Search!
+                vehicleSelectorStrip
+
                 Picker("搜尋引擎", selection: $activeTab) {
                     ForEach(SearchTab.allCases) { tab in
                         Text(tab.rawValue).tag(tab)
@@ -92,7 +141,7 @@ public struct DualSearchSheetView: View {
                 .padding(.horizontal)
 
                 if let destTitle = selectedTitle, let destCoord = selectedCoord {
-                    routeComparisonPanel(title: destTitle, destination: destCoord)
+                    routeComparisonPanel(title: destTitle, address: selectedAddress, destination: destCoord)
                 } else {
                     switch activeTab {
                     case .offlineTaiwan:
@@ -102,7 +151,13 @@ public struct DualSearchSheetView: View {
                             initialCenter: nav.currentCoordinate,
                             theme: theme,
                             onSelectDestination: { title, coord in
-                                Task { await prepareRoutePreview(title: title, coordinate: coord) }
+                                Task {
+                                    await prepareRoutePreview(
+                                        title: title,
+                                        address: String(format: "%.5f, %.5f", coord.latitude, coord.longitude),
+                                        coordinate: coord
+                                    )
+                                }
                             }
                         )
                         .padding(.horizontal, 12)
@@ -120,6 +175,7 @@ public struct DualSearchSheetView: View {
                         Button("重選地點") {
                             selectedCoord = nil
                             selectedTitle = nil
+                            selectedAddress = ""
                             routeAlternatives = []
                         }
                     }
@@ -128,41 +184,129 @@ public struct DualSearchSheetView: View {
             .task(id: currentQueryTrigger) {
                 await performDebouncedOfflineQuery(trigger: currentQueryTrigger)
             }
-        }
-    }
-
-    // MARK: - Tab B: Offline Taiwan Doorplate / POI / Intersection / SwiftData Favorites
-
-    private var offlineSearchContent: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "link")
-                    .foregroundStyle(.secondary)
-                TextField("貼上 Google Maps 或 LINE 分享連結一鍵直導...", text: $sharedLinkInput)
-                    .textFieldStyle(.plain)
-                    .font(.subheadline)
+            .alert("貼上 Google Maps／LINE 連結", isPresented: $showingLinkPasteAlert) {
+                TextField("https://maps.app.goo.gl/...", text: $sharedLinkInput)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .writingToolsBehavior(.disabled)
-                if !sharedLinkInput.isEmpty {
-                    Button("解析") {
-                        Task {
-                            if let res = await GoogleMapsLinkParser.resolveSharedInput(sharedLinkInput) {
-                                await prepareRoutePreview(title: res.title, coordinate: res.coordinate)
-                            }
+                Button("解析導航") {
+                    let raw = sharedLinkInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !raw.isEmpty else { return }
+                    Task {
+                        if let res = await GoogleMapsLinkParser.resolveSharedInput(raw) {
+                            linkErrorBanner = nil
+                            sharedLinkInput = ""
+                            await prepareRoutePreview(
+                                title: res.title,
+                                address: String(format: "%.5f, %.5f", res.coordinate.latitude, res.coordinate.longitude),
+                                coordinate: res.coordinate
+                            )
+                        } else {
+                            linkErrorBanner = "無法從此連結解析座標，請確認是否為 Google 地圖連結。"
                         }
                     }
-                    .font(.caption.bold())
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(theme.routeGlowColor, in: Capsule())
-                    .foregroundStyle(.black)
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("支援 Google 地圖分享短網址、座標或 LINE 位置連結。")
+            }
+            .alert("新增收藏資料夾", isPresented: $showingNewFolderAlert) {
+                TextField("資料夾名稱（如：美食、車聚點、客戶）", text: $newFolderName)
+                    .writingToolsBehavior(.disabled)
+                Button("建立") {
+                    let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty && !folderModels.contains(where: { $0.name == trimmed }) {
+                        modelContext.insert(NKFavoriteFolderModel(name: trimmed))
+                        try? modelContext.save()
+                        selectedFolderFilter = trimmed
+                    }
+                    newFolderName = ""
+                }
+                Button("取消", role: .cancel) { newFolderName = "" }
+            }
+            .alert("重新命名收藏地點", isPresented: Binding(
+                get: { renamingFavorite != nil },
+                set: { if !$0 { renamingFavorite = nil } }
+            )) {
+                TextField("輸入自訂名稱", text: $renameDraftTitle)
+                    .writingToolsBehavior(.disabled)
+                Button("儲存") {
+                    let trimmed = renameDraftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let fav = renamingFavorite, !trimmed.isEmpty {
+                        // Original address (`fav.subtitle`) remains strictly unchanged!
+                        fav.title = trimmed
+                        try? modelContext.save()
+                    }
+                    renamingFavorite = nil
+                }
+                Button("取消", role: .cancel) { renamingFavorite = nil }
+            } message: {
+                if let fav = renamingFavorite {
+                    Text("原始地址保留不變：\(fav.subtitle)")
                 }
             }
-            .padding(10)
-            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
-            .padding(.horizontal)
+            .confirmationDialog(
+                "移動至資料夾",
+                isPresented: Binding(
+                    get: { movingFavorite != nil },
+                    set: { if !$0 { movingFavorite = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                ForEach(allFolderNames, id: \.self) { folder in
+                    Button(folder) {
+                        if let fav = movingFavorite {
+                            fav.categoryTag = folder
+                            try? modelContext.save()
+                        }
+                        movingFavorite = nil
+                    }
+                }
+                Button("取消", role: .cancel) { movingFavorite = nil }
+            }
+            .sheet(isPresented: $showingSaveFavoriteSheet) {
+                saveFavoriteSheet
+                    .presentationDetents([.height(320)])
+            }
+        }
+    }
 
+    // MARK: - Built-in Search Vehicle Switcher (with `moped.fill`)
+
+    private var vehicleSelectorStrip: some View {
+        HStack(spacing: 8) {
+            ForEach(NKVehicleMode.allCases) { mode in
+                let active = (nav.preferences.vehicle == mode)
+                Button {
+                    nav.setVehicleMode(mode)
+                    if let t = selectedTitle, let c = selectedCoord {
+                        Task { await prepareRoutePreview(title: t, address: selectedAddress, coordinate: c, recordHistory: false) }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: mode.sfSymbolName)
+                            .font(.subheadline.bold())
+                        Text(mode.displayName)
+                            .font(.caption.bold())
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(
+                        active ? theme.routeGlowColor.opacity(0.90) : Color.secondary.opacity(0.12),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(active ? Color.black : Color.primary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal)
+    }
+
+    // MARK: - Address-First Offline Search + Recent History + Foldered Favorites
+
+    private var offlineSearchContent: some View {
+        VStack(spacing: 10) {
             Picker("檢索類別", selection: $subMode) {
                 ForEach(OfflineSubMode.allCases) { m in
                     Text(m.rawValue).tag(m)
@@ -173,18 +317,52 @@ public struct DualSearchSheetView: View {
 
             switch subMode {
             case .doorplate, .poi:
-                HStack {
-                    Image(systemName: "magnifyingglass")
-                    TextField(
-                        subMode == .doorplate ? "例如：台北市信義區信義路5段7號" : "例如：7-ELEVEN、加油站、停車場",
-                        text: $queryText
-                    )
-                    .autocorrectionDisabled()
-                    .writingToolsBehavior(.disabled)
+                HStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                        TextField(
+                            subMode == .doorplate ? "搜尋台灣地址或門牌（如：仁愛路四段100號）" : "搜尋地標或店名（如：加油站、7-ELEVEN）",
+                            text: $queryText
+                        )
+                        .autocorrectionDisabled()
+                        .writingToolsBehavior(.disabled)
+                        if !queryText.isEmpty {
+                            Button {
+                                queryText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(11)
+                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+
+                    // New Req #4: Minimized compact Link Search button right beside the address search bar
+                    Button {
+                        if let pb = UIPasteboard.general.string, GoogleMapsLinkParser.containsGoogleMapsLink(pb) {
+                            sharedLinkInput = pb
+                        }
+                        showingLinkPasteAlert = true
+                    } label: {
+                        Image(systemName: "link")
+                            .font(.subheadline.bold())
+                            .frame(width: 42, height: 42)
+                            .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("貼上地圖連結搜尋")
                 }
-                .padding(12)
-                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
                 .padding(.horizontal)
+
+                if let err = linkErrorBanner {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal)
+                }
 
             case .intersection:
                 HStack(spacing: 8) {
@@ -203,105 +381,147 @@ public struct DualSearchSheetView: View {
                 .padding(.horizontal)
 
             case .favorites:
-                EmptyView()
+                favoritesFolderBar
             }
 
             List {
                 switch subMode {
                 case .doorplate:
-                    ForEach(addressResults) { item in
-                        Button {
-                            Task { await prepareRoutePreview(title: item.fullAddress, coordinate: item.coordinate) }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.fullAddress).font(.headline)
-                                Text("\(item.county) • \(item.town)")
-                                    .font(.caption).foregroundStyle(.secondary)
+                    if queryText.trimmingCharacters(in: .whitespaces).isEmpty {
+                        recentSearchHistorySection
+                    } else {
+                        ForEach(addressResults) { item in
+                            Button {
+                                Task {
+                                    await prepareRoutePreview(
+                                        title: item.fullAddress,
+                                        address: item.fullAddress,
+                                        coordinate: item.coordinate
+                                    )
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(item.fullAddress).font(.headline)
+                                    Text("\(item.county) • \(item.town)")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
-                    }
-                    if !poiResults.isEmpty {
-                        ForEach(poiResults) { poi in
-                            Button {
-                                let fullTitle = poi.branchName.isEmpty ? poi.name : "\(poi.name) (\(poi.branchName))"
-                                Task { await prepareRoutePreview(title: fullTitle, coordinate: poi.coordinate) }
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(poi.branchName.isEmpty ? poi.name : "\(poi.name)・\(poi.branchName)")
-                                            .font(.headline)
-                                        Text(poi.address)
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Text(String(format: "%.1f km", poi.distanceMeters / 1000.0))
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
+                        if !poiResults.isEmpty {
+                            Section("相符地標") {
+                                ForEach(poiResults) { poi in
+                                    poiRow(poi)
                                 }
                             }
                         }
                     }
 
                 case .poi:
-                    ForEach(poiResults) { poi in
-                        Button {
-                            let fullTitle = poi.branchName.isEmpty ? poi.name : "\(poi.name) (\(poi.branchName))"
-                            Task { await prepareRoutePreview(title: fullTitle, coordinate: poi.coordinate) }
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(poi.branchName.isEmpty ? poi.name : "\(poi.name)・\(poi.branchName)")
-                                        .font(.headline)
-                                    Text(poi.address)
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Text(String(format: "%.1f km", poi.distanceMeters / 1000.0))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
+                    if queryText.trimmingCharacters(in: .whitespaces).isEmpty {
+                        recentSearchHistorySection
+                    } else {
+                        ForEach(poiResults) { poi in
+                            poiRow(poi)
                         }
                     }
 
                 case .intersection:
                     ForEach(intersectionResults) { inter in
                         Button {
-                            Task { await prepareRoutePreview(title: inter.description, coordinate: inter.coordinate) }
+                            Task {
+                                await prepareRoutePreview(
+                                    title: inter.description,
+                                    address: inter.description,
+                                    coordinate: inter.coordinate
+                                )
+                            }
                         } label: {
                             Text(inter.description).font(.headline)
                         }
                     }
 
                 case .favorites:
-                    if favoriteModels.isEmpty {
+                    if filteredFavorites.isEmpty {
                         ContentUnavailableView(
-                            "尚無常用收藏地點",
-                            systemImage: "star.slash",
-                            description: Text("選取任一目的地後點擊右上角「收藏」，即可離線儲存在本地 SwiftData。")
+                            selectedFolderFilter == "全部" ? "尚無常用收藏地點" : "「\(selectedFolderFilter)」資料夾尚無地點",
+                            systemImage: "folder.badge.questionmark",
+                            description: Text("搜尋目的地並點選「收藏」，即可歸類至自訂資料夾並重新命名。")
                         )
                     } else {
-                        ForEach(favoriteModels) { fav in
+                        ForEach(filteredFavorites) { fav in
                             Button {
-                                Task { await prepareRoutePreview(title: fav.title, coordinate: fav.coordinate) }
+                                Task {
+                                    await prepareRoutePreview(
+                                        title: fav.title,
+                                        address: fav.subtitle,
+                                        coordinate: fav.coordinate
+                                    )
+                                }
                             } label: {
-                                HStack {
-                                    Text(fav.categoryTag)
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 3)
-                                        .background(theme.routeGlowColor.opacity(0.25), in: Capsule())
-                                    VStack(alignment: .leading) {
-                                        Text(fav.title).font(.headline)
-                                        Text(fav.subtitle).font(.caption).foregroundStyle(.secondary)
+                                HStack(spacing: 10) {
+                                    Image(systemName: "mappin.circle.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(theme.routeGlowColor)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(fav.title)
+                                                .font(.headline)
+                                            Text(fav.categoryTag.isEmpty || fav.categoryTag == "收藏" ? "預設收藏" : fav.categoryTag)
+                                                .font(.caption2.bold())
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(theme.routeGlowColor.opacity(0.22), in: Capsule())
+                                        }
+                                        Text(fav.subtitle)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
                                     }
                                 }
                             }
-                        }
-                        .onDelete { idxSet in
-                            for idx in idxSet {
-                                modelContext.delete(favoriteModels[idx])
+                            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                Button {
+                                    renameDraftTitle = fav.title
+                                    renamingFavorite = fav
+                                } label: {
+                                    Label("改名", systemImage: "pencil")
+                                }
+                                .tint(.blue)
+
+                                Button {
+                                    movingFavorite = fav
+                                } label: {
+                                    Label("資料夾", systemImage: "folder")
+                                }
+                                .tint(.orange)
                             }
-                            try? modelContext.save()
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button(role: .destructive) {
+                                    modelContext.delete(fav)
+                                    try? modelContext.save()
+                                } label: {
+                                    Label("刪除", systemImage: "trash")
+                                }
+                            }
+                            .contextMenu {
+                                Button {
+                                    renameDraftTitle = fav.title
+                                    renamingFavorite = fav
+                                } label: {
+                                    Label("重新命名（保留原地址）", systemImage: "pencil")
+                                }
+                                Button {
+                                    movingFavorite = fav
+                                } label: {
+                                    Label("移動至其他資料夾", systemImage: "folder")
+                                }
+                                Button(role: .destructive) {
+                                    modelContext.delete(fav)
+                                    try? modelContext.save()
+                                } label: {
+                                    Label("刪除收藏", systemImage: "trash")
+                                }
+                            }
                         }
                     }
                 }
@@ -310,29 +530,209 @@ public struct DualSearchSheetView: View {
         }
     }
 
+    private var favoritesFolderBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                folderChip(name: "全部", isCustom: false)
+                ForEach(allFolderNames, id: \.self) { folder in
+                    let isCustom = folderModels.contains(where: { $0.name == folder })
+                    folderChip(name: folder, isCustom: isCustom)
+                }
+                Button {
+                    newFolderName = ""
+                    showingNewFolderAlert = true
+                } label: {
+                    Label("新增資料夾", systemImage: "folder.badge.plus")
+                        .font(.caption.bold())
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Color.secondary.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal)
+        }
+    }
+
+    private func folderChip(name: String, isCustom: Bool) -> some View {
+        let active = (selectedFolderFilter == name)
+        return Button {
+            selectedFolderFilter = name
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: name == "全部" ? "tray.full.fill" : "folder.fill")
+                    .font(.caption2)
+                Text(name)
+                    .font(.caption.bold())
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(active ? theme.routeGlowColor : Color.secondary.opacity(0.14), in: Capsule())
+            .foregroundStyle(active ? Color.black : Color.primary)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if isCustom {
+                Button(role: .destructive) {
+                    deleteCustomFolder(named: name)
+                } label: {
+                    Label("刪除「\(name)」資料夾", systemImage: "trash")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var recentSearchHistorySection: some View {
+        if recentSearches.isEmpty {
+            ContentUnavailableView(
+                "輸入門牌地址開始搜尋",
+                systemImage: "clock.arrow.circlepath",
+                description: Text("搜尋並選取過的地點會自動儲存在「最近搜尋紀錄」中。")
+            )
+        } else {
+            Section {
+                ForEach(recentSearches.prefix(20)) { rec in
+                    Button {
+                        Task {
+                            await prepareRoutePreview(
+                                title: rec.title,
+                                address: rec.address.isEmpty ? rec.title : rec.address,
+                                coordinate: rec.coordinate
+                            )
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(rec.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                if !rec.address.isEmpty && rec.address != rec.title {
+                                    Text(rec.address)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                    }
+                }
+                .onDelete { idxSet in
+                    let items = Array(recentSearches.prefix(20))
+                    for idx in idxSet {
+                        modelContext.delete(items[idx])
+                    }
+                    try? modelContext.save()
+                }
+            } header: {
+                HStack {
+                    Text("最近搜尋紀錄")
+                    Spacer()
+                    Button("清除全部") {
+                        for rec in recentSearches {
+                            modelContext.delete(rec)
+                        }
+                        try? modelContext.save()
+                    }
+                    .font(.caption.bold())
+                }
+            }
+        }
+    }
+
+    private func poiRow(_ poi: NKPoiItem) -> some View {
+        Button {
+            let fullTitle = poi.branchName.isEmpty ? poi.name : "\(poi.name) (\(poi.branchName))"
+            let addr = poi.address.isEmpty ? fullTitle : poi.address
+            Task { await prepareRoutePreview(title: fullTitle, address: addr, coordinate: poi.coordinate) }
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(poi.branchName.isEmpty ? poi.name : "\(poi.name)・\(poi.branchName)")
+                        .font(.headline)
+                    Text(poi.address)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(String(format: "%.1f km", poi.distanceMeters / 1000.0))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var saveFavoriteSheet: some View {
+        NavigationStack {
+            Form {
+                Section("自訂地點名稱（原始地址保留不變）") {
+                    TextField("自訂顯示名稱", text: $saveFavCustomName)
+                        .writingToolsBehavior(.disabled)
+                    LabeledContent("原始地址", value: selectedAddress.isEmpty ? (selectedTitle ?? "") : selectedAddress)
+                        .font(.caption)
+                }
+                Section("歸類至資料夾") {
+                    Picker("收藏資料夾", selection: $saveFavFolder) {
+                        ForEach(allFolderNames, id: \.self) { f in
+                            Text(f).tag(f)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("加入常用收藏")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showingSaveFavoriteSheet = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("儲存") {
+                        if let coord = selectedCoord {
+                            let displayName = saveFavCustomName.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let finalTitle = displayName.isEmpty ? (selectedTitle ?? "收藏地點") : displayName
+                            let immutableAddr = selectedAddress.isEmpty
+                                ? String(format: "%.5f, %.5f", coord.latitude, coord.longitude)
+                                : selectedAddress
+                            let newFav = NKFavoritePlaceModel(
+                                title: finalTitle,
+                                subtitle: immutableAddr,
+                                categoryTag: saveFavFolder,
+                                latitude: coord.latitude,
+                                longitude: coord.longitude
+                            )
+                            modelContext.insert(newFav)
+                            try? modelContext.save()
+                        }
+                        showingSaveFavoriteSheet = false
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - Multi-Route Strategy Comparison + Destination ETA Weather
 
-    private func routeComparisonPanel(title: String, destination: CLLocationCoordinate2D) -> some View {
+    private func routeComparisonPanel(title: String, address: String, destination: CLLocationCoordinate2D) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(title).font(.title3.bold())
+                        if !address.isEmpty && address != title {
+                            Text(address)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         Text("目前車種：\(nav.preferences.vehicle.displayName)")
                             .font(.caption.bold())
                             .foregroundStyle(theme.routeGlowColor)
                     }
                     Spacer()
                     Button {
-                        let newFav = NKFavoritePlaceModel(
-                            title: title,
-                            subtitle: String(format: "%.5f, %.5f", destination.latitude, destination.longitude),
-                            categoryTag: "收藏",
-                            latitude: destination.latitude,
-                            longitude: destination.longitude
-                        )
-                        modelContext.insert(newFav)
-                        try? modelContext.save()
+                        saveFavCustomName = title
+                        saveFavFolder = (selectedFolderFilter != "全部") ? selectedFolderFilter : "預設收藏"
+                        showingSaveFavoriteSheet = true
                     } label: {
                         Label("收藏", systemImage: "star.fill")
                             .font(.caption.bold())
@@ -357,7 +757,7 @@ public struct DualSearchSheetView: View {
                         }
                     }
                     .onChange(of: nav.preferences) { _, _ in
-                        Task { await prepareRoutePreview(title: title, coordinate: destination) }
+                        Task { await prepareRoutePreview(title: title, address: address, coordinate: destination, recordHistory: false) }
                     }
                 }
 
@@ -437,7 +837,42 @@ public struct DualSearchSheetView: View {
         }
     }
 
-    // MARK: - Cooperative Debounced Offline Search (`CONC-03` Fix)
+    // MARK: - Helpers
+
+    private func deleteCustomFolder(named name: String) {
+        for fav in favoriteModels where fav.categoryTag == name {
+            fav.categoryTag = "預設收藏"
+        }
+        for f in folderModels where f.name == name {
+            modelContext.delete(f)
+        }
+        if selectedFolderFilter == name {
+            selectedFolderFilter = "全部"
+        }
+        try? modelContext.save()
+    }
+
+    private func recordRecentSearch(title: String, address: String, coordinate: CLLocationCoordinate2D) {
+        if let existing = recentSearches.first(where: { $0.title == title && $0.address == address }) {
+            existing.searchedAt = .now
+        } else {
+            let entry = NKRecentSearchModel(
+                queryText: queryText.isEmpty ? title : queryText,
+                title: title,
+                address: address,
+                latitude: coordinate.latitude,
+                longitude: coordinate.longitude,
+                searchedAt: .now
+            )
+            modelContext.insert(entry)
+        }
+        if recentSearches.count > 25 {
+            for old in recentSearches.dropFirst(25) {
+                modelContext.delete(old)
+            }
+        }
+        try? modelContext.save()
+    }
 
     private func performDebouncedOfflineQuery(trigger: OfflineQueryTrigger) async {
         switch trigger.subMode {
@@ -450,7 +885,7 @@ public struct DualSearchSheetView: View {
             do {
                 try await Task.sleep(for: .milliseconds(140))
             } catch {
-                return // Cancelled by newer keystroke!
+                return
             }
             let addrs = await NKMapEngine.shared.searchAddress(trigger.queryText, limit: 20)
             let pois = await NKMapEngine.shared.searchPoi(
@@ -504,9 +939,18 @@ public struct DualSearchSheetView: View {
         }
     }
 
-    private func prepareRoutePreview(title: String, coordinate: CLLocationCoordinate2D) async {
+    private func prepareRoutePreview(
+        title: String,
+        address: String,
+        coordinate: CLLocationCoordinate2D,
+        recordHistory: Bool = true
+    ) async {
         selectedTitle = title
+        selectedAddress = address
         selectedCoord = coordinate
+        if recordHistory {
+            recordRecentSearch(title: title, address: address, coordinate: coordinate)
+        }
         isCalculatingRoutes = true
         previewWeather = nil
 

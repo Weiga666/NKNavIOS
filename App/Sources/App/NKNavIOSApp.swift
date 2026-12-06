@@ -105,8 +105,8 @@ public struct NKNavIOSApp: App {
     }
 }
 
-/// Top-level root view handling first-launch `MAP.zip` onboarding, 120Hz MapLibre + Liquid Glass HUD,
-/// incoming `.nvpack` / `.nkbak` / `nknav://` deep links, and Smart Clipboard Google Maps / LINE detection.
+/// Top-level root view handling New Req #1 clean Welcome Intro screen (no import wall!),
+/// 120Hz MapLibre + Minimalist Liquid Glass HUD, categorized Settings Hub, and deep links.
 public struct RootNavigationShellView: View {
     public let modelContainer: ModelContainer
     public let mapManager: MapDataManager
@@ -117,12 +117,11 @@ public struct RootNavigationShellView: View {
     public let nav: NavSessionController
 
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("nknav.hasCompletedWelcomeIntro") private var hasCompletedWelcomeIntro: Bool = false
 
-    /// `SWUI-04` Fix: Stable `String`-backed identity instead of per-process randomized `hashValue`.
     private enum ActiveSheet: String, Identifiable {
         case search
         case voiceStudio
-        case tripBlackBox
         case cctvNearMe
         case settings
 
@@ -131,7 +130,7 @@ public struct RootNavigationShellView: View {
 
     @State private var activeSheet: ActiveSheet?
     @State private var isFollowingMapCamera: Bool = true
-    @State private var showingOnboardingZipPicker: Bool = false
+    @State private var dismissedMapNoticeBanner: Bool = false
     @State private var clipboardResolvedLink: NKResolvedSharedDestination?
     @State private var lastCheckedClipboardChangeCount: Int = -1
 
@@ -155,14 +154,16 @@ public struct RootNavigationShellView: View {
 
     public var body: some View {
         ZStack {
-            switch mapManager.state {
-            case .ready:
+            // New Req #1: Show a clean normal-app Welcome Intro screen on first launch (never a file-import screen!),
+            // then proceed straight into the main map & HUD on all subsequent launches!
+            if !hasCompletedWelcomeIntro {
+                appWelcomeIntroView
+                    .transition(.opacity)
+            } else {
                 mainMapAndHUD
-            default:
-                mapOnboardingView
             }
 
-            if let sharedDest = clipboardResolvedLink {
+            if let sharedDest = clipboardResolvedLink, hasCompletedWelcomeIntro {
                 ClipboardDestinationBanner(
                     destination: sharedDest,
                     vehicleDisplayName: nav.preferences.vehicle.displayName,
@@ -187,6 +188,7 @@ public struct RootNavigationShellView: View {
         }
         .onChange(of: mapManager.state) { _, newState in
             if case .ready = newState {
+                dismissedMapNoticeBanner = false
                 nav.startBrowseLocationUpdates()
             }
         }
@@ -205,12 +207,17 @@ public struct RootNavigationShellView: View {
                     DualSearchSheetView(nav: nav, theme: theme, backup: backup)
                 case .voiceStudio:
                     VoicePackStudioView(audioManager: audio, theme: theme)
-                case .tripBlackBox:
-                    TripHistoryView(recorder: recorder, theme: theme)
                 case .cctvNearMe:
                     CctvPlayerSheet(centerCoordinate: nav.currentCoordinate)
                 case .settings:
-                    SettingsAndThemeSheetView(theme: theme, mapManager: mapManager, backup: backup)
+                    SettingsAndThemeSheetView(
+                        theme: theme,
+                        mapManager: mapManager,
+                        backup: backup,
+                        audio: audio,
+                        recorder: recorder,
+                        nav: nav
+                    )
                 }
             }
             .modelContainer(modelContainer)
@@ -228,6 +235,8 @@ public struct RootNavigationShellView: View {
                 autoRecenterAfterPan: theme.autoRecenterMapAfterPan,
                 activeRouteID: nav.activeRoute?.id,
                 activeRouteCoordinates: nav.activeRoute?.coordinates ?? [],
+                destinationCoordinate: nav.destinationCoordinate,
+                destinationTitle: nav.destinationName,
                 approachingCameras: nav.approachingCameras,
                 theme: theme,
                 onLongPressCoordinate: { coord in
@@ -246,96 +255,187 @@ public struct RootNavigationShellView: View {
                 theme: theme,
                 isFollowingMapCamera: $isFollowingMapCamera,
                 onOpenSearch: { activeSheet = .search },
-                onOpenVoiceStudio: { activeSheet = .voiceStudio },
-                onOpenTripBlackBox: { activeSheet = .tripBlackBox },
                 onOpenCctvNearMe: { activeSheet = .cctvNearMe },
                 onOpenSettings: { activeSheet = .settings }
             )
+
+            // Subtle non-blocking top pill when map is still mounting / extracting / not yet configured
+            mapStatusFloatingPill
         }
     }
 
-    private var mapOnboardingView: some View {
+    @ViewBuilder
+    private var mapStatusFloatingPill: some View {
+        switch mapManager.state {
+        case .ready:
+            EmptyView()
+        case .mounting:
+            VStack {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .tint(theme.routeGlowColor)
+                    Text("正在載入離線地圖...")
+                        .font(.caption.bold())
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .nkLiquidGlass(theme, cornerRadius: 18)
+                .padding(.top, 10)
+                Spacer()
+            }
+        case .extracting(let progress, _):
+            VStack {
+                HStack(spacing: 8) {
+                    ProgressView(value: progress)
+                        .frame(width: 72)
+                        .tint(theme.routeGlowColor)
+                    Text("圖資匯入 \(Int(progress * 100))%")
+                        .font(.caption.bold().monospacedDigit())
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .nkLiquidGlass(theme, cornerRadius: 18)
+                .padding(.top, 10)
+                Spacer()
+            }
+        case .notInstalled, .failed:
+            if !dismissedMapNoticeBanner {
+                VStack {
+                    HStack(spacing: 10) {
+                        Image(systemName: "map.fill")
+                            .foregroundStyle(theme.routeGlowColor)
+                        Text("尚未載入離線圖資")
+                            .font(.caption.bold())
+                        Button("前往設定") {
+                            activeSheet = .settings
+                        }
+                        .font(.caption.bold())
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(theme.routeGlowColor, in: Capsule())
+                        .foregroundStyle(.black)
+
+                        Button {
+                            dismissedMapNoticeBanner = true
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2.bold())
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .nkLiquidGlass(theme, cornerRadius: 18)
+                    .padding(.top, 10)
+                    Spacer()
+                }
+            }
+        }
+    }
+
+    /// New Req #1: Clean mainstream iOS App Welcome / Feature Introduction Screen (NO import wall!).
+    private var appWelcomeIntroView: some View {
         ZStack {
             LinearGradient(
-                colors: [Color(hex: "#080E1A"), Color(hex: "#111F36")],
+                colors: [Color(hex: "#070D19"), Color(hex: "#101E34"), Color(hex: "#0B1424")],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             .ignoresSafeArea()
 
-            VStack(spacing: 22) {
-                Image(systemName: "location.north.circle.fill")
-                    .font(.system(size: 72))
-                    .foregroundStyle(theme.routeGlowColor)
+            VStack(spacing: 26) {
+                Spacer(minLength: 24)
 
-                Text("NKNav 台灣三車種導航")
-                    .font(.largeTitle.bold())
-                    .foregroundStyle(.white)
+                VStack(spacing: 14) {
+                    Image(systemName: "location.north.circle.fill")
+                        .font(.system(size: 74))
+                        .foregroundStyle(theme.routeGlowColor.gradient)
+                        .shadow(color: theme.routeGlowColor.opacity(0.45), radius: 18, y: 6)
 
-                Text("原生 C++20 零轉檔直讀 MAP 圖資引擎\n支援汽車・大型重機・白牌機車路權與 Liquid Glass 介面")
-                    .font(.subheadline)
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.white.opacity(0.75))
-
-                switch mapManager.state {
-                case .extracting(let progress, let entry):
-                    VStack(spacing: 8) {
-                        ProgressView(value: progress)
-                            .tint(theme.routeGlowColor)
-                        Text("正在解壓並精簡圖資 (\(Int(progress * 100))%)：\(entry)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.85))
-                    }
-                    .padding(.horizontal, 32)
-
-                case .mounting:
-                    ProgressView("正在以 mmap 零拷貝掛載全台 151 萬路段與 668 萬門牌...")
-                        .tint(theme.routeGlowColor)
+                    Text("歡迎使用 NKNav")
+                        .font(.largeTitle.bold())
                         .foregroundStyle(.white)
 
-                case .failed(let msg):
-                    Text(msg)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .padding(.horizontal, 24)
-
-                case .notInstalled, .ready:
-                    EmptyView()
+                    Text("專為台灣道路打造的三車種離線導航與測速守護")
+                        .font(.subheadline)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .padding(.horizontal, 28)
                 }
 
-                VStack(spacing: 12) {
-                    Button {
-                        showingOnboardingZipPicker = true
-                    } label: {
-                        Label("從 iPhone「檔案」選擇 MAP.zip 匯入", systemImage: "doc.zipper")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 15)
-                            .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 18))
-                            .foregroundStyle(.black)
-                    }
-
-                    Button {
-                        Task { await mapManager.checkAndMountExistingMap() }
-                    } label: {
-                        Label("已透過 USB Finder 拖入 MAP 資料夾？點此掛載", systemImage: "cable.connector")
-                            .font(.subheadline.bold())
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 13)
-                            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 18))
-                            .foregroundStyle(.white)
-                    }
+                VStack(alignment: .leading, spacing: 18) {
+                    introFeatureRow(
+                        icon: "moped.fill",
+                        tint: .cyan,
+                        title: "汽車・大型重機・白牌機車專屬路權",
+                        description: "自動區分快慢車道、高架平面與兩段式待轉，並支援禁轉時段規則。"
+                    )
+                    introFeatureRow(
+                        icon: "camera.metering.spot",
+                        tint: .orange,
+                        title: "精準車道測速與科技執法預警",
+                        description: "辨識行駛方向與車道，整合固定測速、區間測速與科技執法提醒。"
+                    )
+                    introFeatureRow(
+                        icon: "map.fill",
+                        tint: .mint,
+                        title: "全台離線 3D 地圖與 668 萬門牌",
+                        description: "零網路也能秒速搜尋台灣門牌地址、交叉路口與常用收藏資料夾。"
+                    )
+                    introFeatureRow(
+                        icon: "sparkles",
+                        tint: .purple,
+                        title: "Liquid Glass 極簡駕馭介面",
+                        description: "動態島即時指引、行車黑盒子紀錄與可自訂語音包一次到位。"
+                    )
                 }
-                .padding(.horizontal, 28)
+                .padding(20)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .strokeBorder(.white.opacity(0.12), lineWidth: 1)
+                )
+                .padding(.horizontal, 22)
+
+                Spacer()
+
+                Button {
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                        hasCompletedWelcomeIntro = true
+                    }
+                    nav.startBrowseLocationUpdates()
+                } label: {
+                    Text("開始使用")
+                        .font(.headline.bold())
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .foregroundStyle(.black)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 28)
             }
         }
-        .fileImporter(
-            isPresented: $showingOnboardingZipPicker,
-            allowedContentTypes: [.zip, .archive, .data, .content, .item],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                Task { await mapManager.importMapZip(from: url) }
+    }
+
+    private func introFeatureRow(icon: String, tint: Color, title: String, description: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 40, height: 40)
+                .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(.white)
+                Text(description)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.72))
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -347,6 +447,7 @@ public struct RootNavigationShellView: View {
         if ext == "nvpack" {
             Task {
                 try? await audio.importVoicePack(from: url)
+                hasCompletedWelcomeIntro = true
                 activeSheet = .voiceStudio
             }
             return
@@ -356,12 +457,14 @@ public struct RootNavigationShellView: View {
                 try? await backup.restoreBackupArchive(from: url)
                 audio.reloadInstalledPacks()
                 await recorder.refreshTrips()
+                hasCompletedWelcomeIntro = true
                 activeSheet = .settings
             }
             return
         }
         if url.scheme?.lowercased() == "nknav" {
             Task {
+                hasCompletedWelcomeIntro = true
                 if let resolved = await GoogleMapsLinkParser.resolveSharedInput(url.absoluteString) {
                     await nav.startNavigation(to: resolved.coordinate, title: resolved.title)
                 }
@@ -381,6 +484,7 @@ public struct RootNavigationShellView: View {
 
     private func checkClipboardForSharedMapLink() {
         guard theme.autoDetectClipboardLinks,
+              hasCompletedWelcomeIntro,
               case .ready = mapManager.state else {
             return
         }
@@ -445,7 +549,7 @@ private struct ClipboardDestinationBanner: View {
     }
 }
 
-#Preview("Onboarding Shell") {
+#Preview("Welcome Intro Shell") {
     let deps = NKAppDependencies(inMemoryPreview: true)
     RootNavigationShellView(
         modelContainer: deps.modelContainer,

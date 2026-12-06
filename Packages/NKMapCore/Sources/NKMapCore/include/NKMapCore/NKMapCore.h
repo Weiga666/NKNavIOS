@@ -54,13 +54,33 @@ public:
     // 3-Vehicle Taiwan Routing (Car / BigBike / Scooter)
     RouteResult calculateRoute(Wgs84Coord origin, Wgs84Coord destination, const RouteOptions& options) const;
 
-    // Map-Matching & Smart [高架 ⇅ 平面] Parallel Overlap Detection (DEF-01 & DEF-03 aware)
+    // Map-Matching & Smart Parallel Road Detection (DEF-01, DEF-03, Bug #17 & Item #5)
     RoadSnapResult snapLocation(Wgs84Coord pos,
                                 VehicleType vehicle,
                                 RoadLayerFilter layer_filter,
                                 bool has_heading = false,
                                 double heading_deg = 0.0,
                                 bool unlock_bigbike_freeway = false) const;
+
+    RoadSnapResult snapLocationWithContext(Wgs84Coord pos,
+                                           VehicleType vehicle,
+                                           RoadLayerFilter layer_filter,
+                                           bool has_heading,
+                                           double heading_deg,
+                                           bool unlock_bigbike_freeway,
+                                           bool has_prev_link,
+                                           uint32_t prev_link_id,
+                                           const LinkIdVector& active_route_links) const;
+
+    bool areLinksConnected(uint32_t link_a, uint32_t link_b) const noexcept;
+
+    std::vector<ParallelRoadOption> collectParallelRoadOptions(Wgs84Coord pos,
+                                                               VehicleType vehicle,
+                                                               bool has_heading,
+                                                               double heading_deg,
+                                                               bool unlock_bigbike_freeway,
+                                                               bool has_current_link,
+                                                               uint32_t current_link_id) const;
 
     // On-the-fly Mapbox Vector Tile v2.1 (.mvt) generation for MapLibre Native (Metal)
     std::vector<uint8_t> getVectorTileMvt(int z, int tile_x, int tile_y) const;

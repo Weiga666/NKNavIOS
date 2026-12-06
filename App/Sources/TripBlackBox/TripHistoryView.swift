@@ -9,6 +9,7 @@ import NKMapCoreSwift
 public struct TripHistoryView: View {
     public let recorder: TripRecorder
     public let theme: ThemeManager
+    public let embeddedInNavigationStack: Bool
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -25,40 +26,51 @@ public struct TripHistoryView: View {
     @State private var exportedGpxURL: URL?
     @State private var isLoadingTripDetails: Bool = false
 
-    public init(recorder: TripRecorder, theme: ThemeManager) {
+    public init(recorder: TripRecorder, theme: ThemeManager, embeddedInNavigationStack: Bool = false) {
         self.recorder = recorder
         self.theme = theme
+        self.embeddedInNavigationStack = embeddedInNavigationStack
     }
 
     public var body: some View {
-        NavigationStack {
-            Group {
-                if let trip = selectedTrip {
-                    tripDetailReport(trip)
-                } else {
-                    tripList
-                }
+        if embeddedInNavigationStack {
+            historyContent
+        } else {
+            NavigationStack {
+                historyContent
             }
-            .navigationTitle(selectedTrip == nil ? "行車與測速黑盒子" : "行程測速戰報")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    if selectedTrip != nil {
-                        Button("返回列表") {
-                            selectedTrip = nil
-                            selectedPoints = []
-                            selectedCameraPasses = []
-                            exportedGpxURL = nil
-                        }
-                    } else {
-                        Button("關閉") { dismiss() }
+        }
+    }
+
+    private var historyContent: some View {
+        Group {
+            if let trip = selectedTrip {
+                tripDetailReport(trip)
+            } else {
+                tripList
+            }
+        }
+        .navigationTitle(selectedTrip == nil ? "路線紀錄與黑盒子" : "行程測速戰報")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if selectedTrip != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("返回列表") {
+                        selectedTrip = nil
+                        selectedPoints = []
+                        selectedCameraPasses = []
+                        exportedGpxURL = nil
                     }
                 }
+            } else if !embeddedInNavigationStack {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("關閉") { dismiss() }
+                }
             }
-            .task(id: selectedTrip?.id) {
-                guard let trip = selectedTrip else { return }
-                await loadTripDetailsOffMain(trip: trip)
-            }
+        }
+        .task(id: selectedTrip?.id) {
+            guard let trip = selectedTrip else { return }
+            await loadTripDetailsOffMain(trip: trip)
         }
     }
 

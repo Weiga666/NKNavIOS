@@ -31,6 +31,8 @@ public struct NKMapLibreView: View {
     public let autoRecenterAfterPan: Bool
     public let activeRouteID: UUID?
     public let activeRouteCoordinates: [CLLocationCoordinate2D]
+    public let destinationCoordinate: CLLocationCoordinate2D?
+    public let destinationTitle: String?
     public let approachingCameras: [NKSpeedCameraAlert]
     public let theme: ThemeManager
     public var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
@@ -44,6 +46,8 @@ public struct NKMapLibreView: View {
         autoRecenterAfterPan: Bool = true,
         activeRouteID: UUID? = nil,
         activeRouteCoordinates: [CLLocationCoordinate2D] = [],
+        destinationCoordinate: CLLocationCoordinate2D? = nil,
+        destinationTitle: String? = nil,
         approachingCameras: [NKSpeedCameraAlert] = [],
         theme: ThemeManager,
         onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)? = nil
@@ -56,6 +60,8 @@ public struct NKMapLibreView: View {
         self.autoRecenterAfterPan = autoRecenterAfterPan
         self.activeRouteID = activeRouteID
         self.activeRouteCoordinates = activeRouteCoordinates
+        self.destinationCoordinate = destinationCoordinate
+        self.destinationTitle = destinationTitle
         self.approachingCameras = approachingCameras
         self.theme = theme
         self.onLongPressCoordinate = onLongPressCoordinate
@@ -72,6 +78,8 @@ public struct NKMapLibreView: View {
             autoRecenterAfterPan: autoRecenterAfterPan,
             activeRouteID: activeRouteID,
             activeRouteCoordinates: activeRouteCoordinates,
+            destinationCoordinate: destinationCoordinate,
+            destinationTitle: destinationTitle,
             approachingCameras: approachingCameras,
             isDarkMap: theme.effectiveDarkMapMode,
             routeGlowHex: theme.effectiveRouteHex,
@@ -118,6 +126,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
     let autoRecenterAfterPan: Bool
     let activeRouteID: UUID?
     let activeRouteCoordinates: [CLLocationCoordinate2D]
+    let destinationCoordinate: CLLocationCoordinate2D?
+    let destinationTitle: String?
     let approachingCameras: [NKSpeedCameraAlert]
     let isDarkMap: Bool
     let routeGlowHex: String
@@ -216,6 +226,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         var isPausedForBackground: Bool = false
 
         private var renderedRouteID: UUID?
+        private var renderedDestinationLat: Double?
+        private var renderedDestinationLon: Double?
         private var renderedCameraIDs: [Int32] = []
         private var recenterTask: Task<Void, Never>?
         private var observers: [NSObjectProtocol] = []
@@ -235,6 +247,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
         func invalidateOverlayCache() {
             renderedRouteID = nil
+            renderedDestinationLat = nil
+            renderedDestinationLon = nil
             renderedCameraIDs = []
         }
 
@@ -350,6 +364,46 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemRed, glyph: "camera.metering.spot"), forName: "nk-icon-camera-fixed")
             style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemPurple, glyph: "gauge.with.dots.needle.67percent"), forName: "nk-icon-camera-section")
             style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemOrange, glyph: "exclamationmark.triangle.fill"), forName: "nk-icon-camera-redlight")
+            style.setImage(Self.makeDestinationPinIcon(), forName: "nk-icon-destination")
+        }
+
+        /// New Req #2: Crisp Retina destination teardrop pin + checkered flag icon for active navigation!
+        private static func makeDestinationPinIcon() -> UIImage {
+            let size = CGSize(width: 44, height: 54)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            return renderer.image { _ in
+                // Drop shadow ellipse at pin tip
+                let shadowRect = CGRect(x: 14, y: 46, width: 16, height: 6)
+                UIColor.black.withAlphaComponent(0.32).setFill()
+                UIBezierPath(ovalIn: shadowRect).fill()
+
+                // Teardrop pin path
+                let pin = UIBezierPath()
+                let cx: CGFloat = 22
+                let cy: CGFloat = 20
+                let r: CGFloat = 17
+                pin.addArc(withCenter: CGPoint(x: cx, y: cy), radius: r, startAngle: .pi * 0.80, endAngle: .pi * 0.20, clockwise: true)
+                pin.addLine(to: CGPoint(x: cx, y: 49))
+                pin.close()
+
+                UIColor(red: 0.94, green: 0.22, blue: 0.26, alpha: 1.0).setFill()
+                pin.fill()
+                UIColor.white.setStroke()
+                pin.lineWidth = 3.0
+                pin.stroke()
+
+                // Inner white circle + checkered flag glyph
+                let inner = UIBezierPath(ovalIn: CGRect(x: cx - 10.5, y: cy - 10.5, width: 21, height: 21))
+                UIColor.white.setFill()
+                inner.fill()
+
+                let cfg = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
+                if let flag = UIImage(systemName: "flag.checkered", withConfiguration: cfg)?
+                    .withTintColor(UIColor(red: 0.86, green: 0.14, blue: 0.18, alpha: 1.0), renderingMode: .alwaysOriginal) {
+                    let fs = flag.size
+                    flag.draw(in: CGRect(x: cx - fs.width / 2, y: cy - fs.height / 2, width: fs.width, height: fs.height))
+                }
+            }
         }
 
         private static func makeTrafficLightIcon() -> UIImage {
@@ -456,6 +510,46 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                     core.lineCap = NSExpression(forConstantValue: "round")
                     core.lineJoin = NSExpression(forConstantValue: "round")
                     style.addLayer(core)
+                }
+            }
+
+            // 1b. New Req #2: Navigation Destination Pin Icon on MapLibre
+            let effectiveDest: CLLocationCoordinate2D? = {
+                if let d = parent.destinationCoordinate, CLLocationCoordinate2DIsValid(d) {
+                    return d
+                }
+                if parent.activeRouteID != nil, let last = parent.activeRouteCoordinates.last, CLLocationCoordinate2DIsValid(last) {
+                    return last
+                }
+                return nil
+            }()
+            let destChanged = (renderedDestinationLat != effectiveDest?.latitude) ||
+                              (renderedDestinationLon != effectiveDest?.longitude)
+            if force || destChanged {
+                renderedDestinationLat = effectiveDest?.latitude
+                renderedDestinationLon = effectiveDest?.longitude
+
+                let destShape: MLNShape? = effectiveDest.map { coord in
+                    let f = MLNPointFeature()
+                    f.coordinate = coord
+                    if let t = parent.destinationTitle, !t.isEmpty {
+                        f.attributes = ["title": t]
+                    }
+                    return f
+                }
+
+                if let existingDestSrc = style.source(withIdentifier: "nk-dest-src") as? MLNShapeSource {
+                    existingDestSrc.shape = destShape
+                } else if let shape = destShape {
+                    let destSrc = MLNShapeSource(identifier: "nk-dest-src", shape: shape, options: nil)
+                    style.addSource(destSrc)
+
+                    let destLayer = MLNSymbolStyleLayer(identifier: "nk-dest-layer", source: destSrc)
+                    destLayer.iconImageName = NSExpression(forConstantValue: "nk-icon-destination")
+                    destLayer.iconAnchor = NSExpression(forConstantValue: "bottom")
+                    destLayer.iconAllowsOverlap = NSExpression(forConstantValue: true)
+                    destLayer.iconIgnoresPlacement = NSExpression(forConstantValue: true)
+                    style.addLayer(destLayer)
                 }
             }
 

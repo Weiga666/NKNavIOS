@@ -53,6 +53,7 @@ public protocol NKTelemetryProviding: AnyObject {
     func start()
     func stop()
     func toggleElevatedSurfaceManualLock(currentlyElevated: Bool) -> NKRoadLayerLock
+    func setManualLayerLock(_ lock: NKRoadLayerLock)
     func notifyParallelOverlapState(_ hasParallelOverlap: Bool)
     func clearManualLayerLock()
 }
@@ -73,6 +74,10 @@ public final class NKPreviewTelemetryService: NKTelemetryProviding {
     public func toggleElevatedSurfaceManualLock(currentlyElevated: Bool) -> NKRoadLayerLock {
         layerOverride = currentlyElevated ? .surfaceOnly : .elevatedOnly
         return layerOverride
+    }
+
+    public func setManualLayerLock(_ lock: NKRoadLayerLock) {
+        layerOverride = lock
     }
 
     public func notifyParallelOverlapState(_ hasParallelOverlap: Bool) {}
@@ -303,18 +308,28 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
 
     public func toggleElevatedSurfaceManualLock(currentlyElevated: Bool) -> NKRoadLayerLock {
         let next: NKRoadLayerLock = currentlyElevated ? .surfaceOnly : .elevatedOnly
-        manualLayerOverride = next
-        lastParallelOverlapTimestamp = Date().timeIntervalSince1970
-        hmmLockedOnElevated = (next == .elevatedOnly)
+        setManualLayerLock(next)
         return next
     }
 
-    /// Auto-releases manual `[高架 ⇅ 平面]` override 10 seconds after leaving the parallel viaduct zone (DEF-07)!
+    public func setManualLayerLock(_ lock: NKRoadLayerLock) {
+        manualLayerOverride = lock
+        lastParallelOverlapTimestamp = Date().timeIntervalSince1970
+        if lock == .elevatedOnly {
+            hmmLockedOnElevated = true
+        } else if lock == .surfaceOnly || lock == .fastLaneOnly || lock == .slowLaneOnly {
+            hmmLockedOnElevated = false
+        }
+    }
+
+    /// Auto-releases elevated/surface override 10 seconds after leaving the parallel viaduct zone (DEF-07),
+    /// while preserving explicit Fast/Slow lane locks along divided surface boulevards!
     public func notifyParallelOverlapState(_ hasParallelOverlap: Bool) {
         let now = Date().timeIntervalSince1970
         if hasParallelOverlap {
             lastParallelOverlapTimestamp = now
-        } else if manualLayerOverride != .automatic && lastParallelOverlapTimestamp > 0 && (now - lastParallelOverlapTimestamp) > 10.0 {
+        } else if (manualLayerOverride == .elevatedOnly || manualLayerOverride == .surfaceOnly) &&
+                  lastParallelOverlapTimestamp > 0 && (now - lastParallelOverlapTimestamp) > 10.0 {
             manualLayerOverride = .automatic
         }
     }

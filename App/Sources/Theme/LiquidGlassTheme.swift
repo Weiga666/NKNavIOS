@@ -62,6 +62,16 @@ public final class ThemeManager {
     public var autoRecenterMapAfterPan: Bool { didSet { persist() } }     // DEF-10a: 8s auto-recenter vs manual button only
     public var autoDetectClipboardLinks: Bool { didSet { persist() } }    // DEF-11b: Silent detectPatterns toggle
 
+    // New Req #3: Naviking-style customizable alert & guidance toggles (persisted under "nknav.alert.*" -> auto-included in .nkbak!)
+    public var enableFixedCameraAlerts: Bool { didSet { persist() } }
+    public var enableTechEnforcementAlerts: Bool { didSet { persist() } }
+    public var enableSectionSpeedAlerts: Bool { didSet { persist() } }
+    public var enableJunctionRealViewPopup: Bool { didSet { persist() } }
+    public var enableVoiceGuidance: Bool { didSet { persist() } }
+    public var enableOverspeedWarning: Bool { didSet { persist() } }
+    public var overspeedToleranceKmh: Int { didSet { persist() } }         // 0, 5, 10 km/h
+    public var cameraAlertDistanceMeters: Int { didSet { persist() } }     // 400, 600, 850 m
+
     /// Automatically driven by `SensorFusionActor` / `NavSessionActor` when entering `isTunnel == true`
     public private(set) var isTunnelDarkActive: Bool = false
 
@@ -85,6 +95,17 @@ public final class ThemeManager {
         self.isGloveLargeButtonMode = UserDefaults.standard.bool(forKey: "nknav.theme.gloveMode")
         self.autoRecenterMapAfterPan = UserDefaults.standard.object(forKey: "nknav.theme.autoRecenter") as? Bool ?? true
         self.autoDetectClipboardLinks = UserDefaults.standard.object(forKey: "nknav.theme.clipboardDetect") as? Bool ?? true
+
+        self.enableFixedCameraAlerts = UserDefaults.standard.object(forKey: "nknav.alert.fixedCamera") as? Bool ?? true
+        self.enableTechEnforcementAlerts = UserDefaults.standard.object(forKey: "nknav.alert.techEnforcement") as? Bool ?? true
+        self.enableSectionSpeedAlerts = UserDefaults.standard.object(forKey: "nknav.alert.sectionSpeed") as? Bool ?? true
+        self.enableJunctionRealViewPopup = UserDefaults.standard.object(forKey: "nknav.alert.junctionPopup") as? Bool ?? true
+        self.enableVoiceGuidance = UserDefaults.standard.object(forKey: "nknav.alert.voiceGuidance") as? Bool ?? true
+        self.enableOverspeedWarning = UserDefaults.standard.object(forKey: "nknav.alert.overspeedWarning") as? Bool ?? true
+        let tol = UserDefaults.standard.object(forKey: "nknav.alert.overspeedTolerance") as? Int ?? 5
+        self.overspeedToleranceKmh = tol
+        let dist = UserDefaults.standard.object(forKey: "nknav.alert.cameraDistance") as? Int ?? 600
+        self.cameraAlertDistanceMeters = dist > 0 ? dist : 600
     }
 
     public func onVehicleModeChanged(_ vehicle: NKVehicleMode) {
@@ -138,6 +159,14 @@ public final class ThemeManager {
         UserDefaults.standard.set(isGloveLargeButtonMode, forKey: "nknav.theme.gloveMode")
         UserDefaults.standard.set(autoRecenterMapAfterPan, forKey: "nknav.theme.autoRecenter")
         UserDefaults.standard.set(autoDetectClipboardLinks, forKey: "nknav.theme.clipboardDetect")
+        UserDefaults.standard.set(enableFixedCameraAlerts, forKey: "nknav.alert.fixedCamera")
+        UserDefaults.standard.set(enableTechEnforcementAlerts, forKey: "nknav.alert.techEnforcement")
+        UserDefaults.standard.set(enableSectionSpeedAlerts, forKey: "nknav.alert.sectionSpeed")
+        UserDefaults.standard.set(enableJunctionRealViewPopup, forKey: "nknav.alert.junctionPopup")
+        UserDefaults.standard.set(enableVoiceGuidance, forKey: "nknav.alert.voiceGuidance")
+        UserDefaults.standard.set(enableOverspeedWarning, forKey: "nknav.alert.overspeedWarning")
+        UserDefaults.standard.set(overspeedToleranceKmh, forKey: "nknav.alert.overspeedTolerance")
+        UserDefaults.standard.set(cameraAlertDistanceMeters, forKey: "nknav.alert.cameraDistance")
     }
 }
 

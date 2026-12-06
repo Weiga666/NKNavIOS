@@ -134,18 +134,18 @@ public enum MapStyleGenerator {
                 ]
             ],
 
-            // --- Tier 4: Urban Main Streets (rank == 6) ---
+            // --- Tier 4: Urban Main Streets (rank == 6) — aligned with rank 3..5 arterials (minzoom 10, #15) ---
             [
                 "id": "roads-urban-casing",
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "roads",
-                "minzoom": 12,
+                "minzoom": 10,
                 "filter": ["==", ["get", "rank"], 6],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 12, 2.0, 14, 4.8, 15, 6.8, 17, 10.5]
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 10, 1.6, 12, 2.4, 14, 4.8, 15, 6.8, 17, 10.5]
                 ]
             ],
             [
@@ -153,12 +153,12 @@ public enum MapStyleGenerator {
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "roads",
-                "minzoom": 12,
+                "minzoom": 10,
                 "filter": ["==", ["get", "rank"], 6],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadUrban,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 12, 1.3, 14, 3.4, 15, 5.0, 17, 8.2]
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 10, 1.0, 12, 1.5, 14, 3.4, 15, 5.0, 17, 8.2]
                 ]
             ],
 
@@ -329,13 +329,13 @@ public enum MapStyleGenerator {
                 ]
             ],
 
-            // --- Bug #11: Speed Cameras & Enforcement POIs from pNavi_sl.cpf (z >= 12) ---
+            // --- Bug #11 (v1.0.6): Speed Cameras & Enforcement POIs aligned with alleys (z >= 15) ---
             [
                 "id": "speed-cameras-symbol",
                 "type": "symbol",
                 "source": "nkmap",
                 "source-layer": "cameras",
-                "minzoom": 12,
+                "minzoom": 15,
                 "layout": [
                     "icon-image": [
                         "match", ["get", "category"],
@@ -343,11 +343,11 @@ public enum MapStyleGenerator {
                         1, "nk-icon-camera-redlight",
                         "nk-icon-camera-fixed"
                     ],
-                    "icon-size": ["interpolate", ["linear"], ["zoom"], 12, 0.55, 15, 0.85, 17, 1.0],
+                    "icon-size": ["interpolate", ["linear"], ["zoom"], 15, 0.78, 17, 1.0],
                     "icon-allow-overlap": true,
                     "text-field": ["get", "label"],
                     "text-font": ["Noto Sans Regular"],
-                    "text-size": ["interpolate", ["linear"], ["zoom"], 12, 9.5, 15, 11.5],
+                    "text-size": ["interpolate", ["linear"], ["zoom"], 15, 11.0, 17, 12.0],
                     "text-offset": [0, 1.45],
                     "text-anchor": "top",
                     "text-optional": true

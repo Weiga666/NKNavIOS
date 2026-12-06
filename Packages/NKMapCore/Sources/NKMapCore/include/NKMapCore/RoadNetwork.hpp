@@ -19,9 +19,21 @@ enum class VehicleType : uint8_t {
 };
 
 enum class RoadLayerFilter : uint8_t {
-    Auto = 0,       // 自動依感測器/演算法匹配
-    ElevatedOnly = 1,// 強制鎖定高架道路 (一鍵切換高架)
-    SurfaceOnly = 2 // 強制鎖定平面道路 (一鍵切換平面)
+    Auto = 0,        // 自動依感測器/演算法匹配
+    ElevatedOnly = 1,// 強制鎖定高架道路
+    SurfaceOnly = 2, // 強制鎖定平面道路
+    FastLaneOnly = 3,// 強制鎖定快車道
+    SlowLaneOnly = 4 // 強制鎖定慢車道
+};
+
+// Item #5 Refinement: Available nearby parallel lane/layer target for bottom road-strip switcher
+struct ParallelRoadOption {
+    RoadLayerFilter target_filter = RoadLayerFilter::Auto;
+    uint32_t global_link_id = 0;
+    std::string label;      // e.g. "高架道路", "平面道路", "快車道", "慢車道"
+    std::string road_name;  // e.g. "仁愛路四段"
+    double distance_m = 0.0;
+    bool is_current = false;
 };
 
 struct MeshMeta {
@@ -159,6 +171,7 @@ struct RoadSnapResult {
     Twd97Coord projected_pt{};
     Wgs84Coord snapped_wgs84{};
     double distance_m = 0.0;
+    double match_score = 0.0;         // Bug #17: Raw geometric + heading score before hysteresis bonus
     double fraction_along_link = 0.0; // [0.0, 1.0] arc-length ratio from u_node to v_node
     bool snapped_forward_se = true;   // Best matching travel direction along link
     double road_heading_deg = 0.0;    // Local road tangent heading in travel direction [0, 360)
@@ -251,13 +264,26 @@ public:
     bool hasProhibitedSubsequence(const uint32_t* states, size_t count,
                                   VehicleType vt, uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const noexcept;
 
-    // Spatial road snapping with polyline curve projection, heading disambiguation, and layer lock (DEF-01)
+    // Bug #17 Fix: Check whether two links are identical, share a node, or connect through a short <=45m intersection link
+    bool areLinksTopologicallyConnected(uint32_t link_a, uint32_t link_b) const noexcept;
+
+    // Spatial road snapping with polyline curve projection, heading disambiguation, HMM hysteresis & layer lock (DEF-01 & Bug #17)
     std::optional<RoadSnapResult> snapToRoad(double x_m, double y_m,
                                              VehicleType vt,
                                              RoadLayerFilter layer_filter = RoadLayerFilter::Auto,
                                              double max_search_radius_m = 250.0,
                                              std::optional<double> heading_deg = std::nullopt,
-                                             bool unlock_bigbike_freeway = false) const;
+                                             bool unlock_bigbike_freeway = false,
+                                             std::optional<uint32_t> previous_link_id = std::nullopt,
+                                             const std::unordered_set<uint32_t>* active_route_links = nullptr) const;
+
+    // Item #5 Refinement: Collect nearby parallel lane/layer switch options (快車道/慢車道/高架道路/平面道路)
+    std::vector<ParallelRoadOption> collectParallelRoadOptions(double x_m, double y_m,
+                                                               VehicleType vt,
+                                                               std::optional<double> heading_deg = std::nullopt,
+                                                               bool unlock_bigbike_freeway = false,
+                                                               std::optional<uint32_t> current_link_id = std::nullopt,
+                                                               double search_radius_m = 40.0) const;
 
     // Collect top-K nearest valid links within radius (fallback when primary snap hits a one-way / time-restricted dead-end)
     std::vector<RoadSnapResult> collectCandidateSnaps(double x_m, double y_m,
