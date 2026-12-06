@@ -362,8 +362,9 @@ public struct RootNavigationShellView: View {
         lastCheckedClipboardChangeCount = pb.changeCount
 
         Task { @MainActor in
-            guard let patterns = try? await UIPasteboard.general.detectedPatterns(for: [.probableWebURL]),
-                  patterns.contains(.probableWebURL),
+            let targetPatterns: Set<PartialKeyPath<UIPasteboard.DetectedValues>> = [\.probableWebURL]
+            guard let patterns = try? await UIPasteboard.general.detectedPatterns(for: targetPatterns),
+                  patterns.contains(\.probableWebURL),
                   let str = UIPasteboard.general.string,
                   GoogleMapsLinkParser.containsGoogleMapsLink(str),
                   let resolved = await GoogleMapsLinkParser.resolveSharedInput(str) else {
