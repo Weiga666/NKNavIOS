@@ -2,14 +2,35 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <limits>
 #include <queue>
+#include <unordered_map>
 
 namespace nkmap {
 
 namespace {
 
 constexpr float kInf = std::numeric_limits<float>::infinity();
+
+void resolveEvalTime(const RouteOptions& opts, uint16_t& out_mmdd, uint16_t& out_hhmm, uint8_t& out_wday_bit) noexcept {
+    if (opts.has_eval_time) {
+        out_mmdd = opts.eval_mmdd;
+        out_hhmm = opts.eval_hhmm;
+        out_wday_bit = opts.eval_weekday_bit;
+        return;
+    }
+    const std::time_t now = std::time(nullptr);
+    std::tm local_tm{};
+#if defined(_WIN32)
+    localtime_s(&local_tm, &now);
+#else
+    localtime_r(&now, &local_tm);
+#endif
+    out_mmdd = static_cast<uint16_t>((local_tm.tm_mon + 1) * 100 + local_tm.tm_mday);
+    out_hhmm = static_cast<uint16_t>(local_tm.tm_hour * 100 + local_tm.tm_min);
+    out_wday_bit = static_cast<uint8_t>(1u << (local_tm.tm_wday % 7));
+}
 
 inline double angleDiffDeg(double a, double b) noexcept {
     return std::abs(std::fmod(a - b + 540.0, 360.0) - 180.0);
@@ -430,6 +451,10 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
     float best_total = kInf;
     uint32_t meet_state = UINT32_MAX;
 
+    uint16_t eval_mmdd = 101, eval_hhmm = 1200;
+    uint8_t eval_wday_bit = 0x7Fu;
+    resolveEvalTime(opts, eval_mmdd, eval_hhmm, eval_wday_bit);
+
     auto tryUpdateMeet = [&](uint32_t st) noexcept {
         const float gf = ws.getGf(st);
         const float gb = ws.getGb(st);
@@ -437,6 +462,24 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             // Both gf and gb include traversing directed state `st` once -> subtract fullStateCost(st)
             const float total = std::max(0.0f, gf + gb - fullStateCost(st));
             if (total < best_total) {
+                // Bug #4 Fix: Verify no 2..8-link TNetNoTurn sequence straddles the forward/backward meet state!
+                uint32_t window[15]{};
+                uint32_t fwd_rev[7]{};
+                size_t nf = 0;
+                for (uint32_t cur = ws.parent_f[st]; cur != UINT32_MAX && nf < 7; cur = ws.parent_f[cur]) {
+                    fwd_rev[nf++] = cur;
+                }
+                size_t wlen = 0;
+                for (size_t k = 0; k < nf; ++k) {
+                    window[wlen++] = fwd_rev[nf - 1 - k];
+                }
+                window[wlen++] = st;
+                for (uint32_t cur = ws.parent_b[st]; cur != UINT32_MAX && wlen < 15; cur = ws.parent_b[cur]) {
+                    window[wlen++] = cur;
+                }
+                if (net_.hasProhibitedSubsequence(window, wlen, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
+                    return;
+                }
                 best_total = total;
                 meet_state = st;
             }
@@ -463,6 +506,13 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 const float base_g = ws.getGf(st_u);
                 const auto& nd = net_.node(head_node);
 
+                // Collect up to 7 ancestor states [st_u, parent_f[st_u], ...] for 2..8-link TNetNoTurn validation
+                uint32_t rev_prev[7]{};
+                size_t prev_cnt = 0;
+                for (uint32_t cur = st_u; cur != UINT32_MAX && prev_cnt < 7; cur = ws.parent_f[cur]) {
+                    rev_prev[prev_cnt++] = cur;
+                }
+
                 for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
                     const auto& ed = adj[ei];
                     const uint32_t out_gl = ed.global_link_id;
@@ -473,6 +523,10 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     if (net_.isTurnProhibited(in_gl, out_gl, head_node)) continue;
 
                     const uint32_t st_next = (out_gl << 1) | (ed.forward_se ? 0u : 1u);
+                    if (net_.isForwardSequenceProhibited(
+                            st_next, rev_prev, prev_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
+                        continue;
+                    }
                     const float turn_pen = turnTransitionPenaltySec(net_, in_cl, in_se, out_cl, ed.forward_se, opts);
                     const float cand = base_g + turn_pen + fullStateCost(st_next);
                     if (cand < ws.getGf(st_next)) {
@@ -499,6 +553,13 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 const float base_gb = ws.getGb(st_v);
                 const auto& nd = net_.node(tail_node);
 
+                // Collect up to 7 successor states [st_v, parent_b[st_v], ...] for 2..8-link TNetNoTurn validation
+                uint32_t fwd_next[7]{};
+                size_t next_cnt = 0;
+                for (uint32_t cur = st_v; cur != UINT32_MAX && next_cnt < 7; cur = ws.parent_b[cur]) {
+                    fwd_next[next_cnt++] = cur;
+                }
+
                 for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
                     const auto& ed = adj[ei];
                     const uint32_t in_gl = ed.global_link_id;
@@ -510,12 +571,157 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     if (net_.isTurnProhibited(in_gl, out_gl, tail_node)) continue;
 
                     const uint32_t st_prev = (in_gl << 1) | (real_in_se ? 0u : 1u);
+                    if (net_.isBackwardSequenceProhibited(
+                            st_prev, fwd_next, next_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
+                        continue;
+                    }
                     const float turn_pen = turnTransitionPenaltySec(net_, in_cl, real_in_se, out_cl, out_se, opts);
                     const float cand = base_gb + turn_pen + fullStateCost(st_prev);
                     if (cand < ws.getGb(st_prev)) {
                         ws.setB(st_prev, cand, st_v);
                         pq_b.push({cand + h_bwd(ed.to_node), st_prev});
                         tryUpdateMeet(st_prev);
+                    }
+                }
+            }
+        }
+    }
+
+    if (meet_state == UINT32_MAX) {
+        // Fallback for pins dropped on a one-way / time-restricted trap (e.g. Taipei Main Station
+        // daytime scooter-banned 忠孝西路一段): re-run Bidirectional A* seeded with top nearby candidate links!
+        ws.prepare(num_states);
+        pq_f = {};
+        pq_b = {};
+        const auto start_cands = net_.collectCandidateSnaps(
+            orig_twd.x, orig_twd.y, opts.vehicle, opts.start_layer, 180.0, opts.unlock_bigbike_freeway, 12);
+        const auto end_cands = net_.collectCandidateSnaps(
+            dest_twd.x, dest_twd.y, opts.vehicle, RoadLayerFilter::Auto, 180.0, opts.unlock_bigbike_freeway, 12);
+
+        for (const auto& sc : start_cands) {
+            const auto& cl = net_.link(sc.global_link_id);
+            const float walk_pen = static_cast<float>(sc.distance_m * 0.4);
+            if (cl.allowSE()) {
+                const uint32_t st = (sc.global_link_id << 1) | 0u;
+                const float c = walk_pen + static_cast<float>((1.0 - sc.fraction_along_link) * edgeCostSeconds(cl, true, opts));
+                if (c < ws.getGf(st)) {
+                    ws.setF(st, c, UINT32_MAX);
+                    pq_f.push({c + h_fwd(cl.v_node), st});
+                }
+            }
+            if (cl.allowES()) {
+                const uint32_t st = (sc.global_link_id << 1) | 1u;
+                const float c = walk_pen + static_cast<float>(sc.fraction_along_link * edgeCostSeconds(cl, false, opts));
+                if (c < ws.getGf(st)) {
+                    ws.setF(st, c, UINT32_MAX);
+                    pq_f.push({c + h_fwd(cl.u_node), st});
+                }
+            }
+        }
+        for (const auto& ec : end_cands) {
+            const auto& cl = net_.link(ec.global_link_id);
+            const float walk_pen = static_cast<float>(ec.distance_m * 0.4);
+            if (cl.allowSE()) {
+                const uint32_t st = (ec.global_link_id << 1) | 0u;
+                const float c = walk_pen + static_cast<float>(ec.fraction_along_link * edgeCostSeconds(cl, true, opts));
+                if (c < ws.getGb(st)) {
+                    ws.setB(st, c, UINT32_MAX);
+                    pq_b.push({c + h_bwd(cl.u_node), st});
+                }
+            }
+            if (cl.allowES()) {
+                const uint32_t st = (ec.global_link_id << 1) | 1u;
+                const float c = walk_pen + static_cast<float>((1.0 - ec.fraction_along_link) * edgeCostSeconds(cl, false, opts));
+                if (c < ws.getGb(st)) {
+                    ws.setB(st, c, UINT32_MAX);
+                    pq_b.push({c + h_bwd(cl.v_node), st});
+                }
+            }
+        }
+
+        best_total = kInf;
+        while (!pq_f.empty() && !pq_b.empty()) {
+            if (meet_state != UINT32_MAX && pq_f.top().first + pq_b.top().first >= best_total + 20.0f) {
+                break;
+            }
+            {
+                const auto [f_est, st_u] = pq_f.top();
+                pq_f.pop();
+                if (!ws.isClosedF(st_u)) {
+                    ws.closed_f[st_u] = 1;
+                    tryUpdateMeet(st_u);
+                    const uint32_t in_gl = st_u >> 1;
+                    const bool in_se = ((st_u & 1u) == 0);
+                    const auto& in_cl = net_.link(in_gl);
+                    const uint32_t head_node = in_se ? in_cl.v_node : in_cl.u_node;
+                    const float base_g = ws.getGf(st_u);
+                    const auto& nd = net_.node(head_node);
+                    uint32_t rev_prev[7]{};
+                    size_t prev_cnt = 0;
+                    for (uint32_t cur = st_u; cur != UINT32_MAX && prev_cnt < 7; cur = ws.parent_f[cur]) {
+                        rev_prev[prev_cnt++] = cur;
+                    }
+                    for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                        const auto& ed = adj[ei];
+                        const uint32_t out_gl = ed.global_link_id;
+                        if (out_gl == in_gl) continue;
+                        const auto& out_cl = net_.link(out_gl);
+                        if (!(ed.forward_se ? out_cl.allowSE() : out_cl.allowES())) continue;
+                        if (!out_cl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) continue;
+                        if (net_.isTurnProhibited(in_gl, out_gl, head_node)) continue;
+                        const uint32_t st_next = (out_gl << 1) | (ed.forward_se ? 0u : 1u);
+                        if (net_.isForwardSequenceProhibited(
+                                st_next, rev_prev, prev_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
+                            continue;
+                        }
+                        const float turn_pen = turnTransitionPenaltySec(net_, in_cl, in_se, out_cl, ed.forward_se, opts);
+                        const float cand = base_g + turn_pen + fullStateCost(st_next);
+                        if (cand < ws.getGf(st_next)) {
+                            ws.setF(st_next, cand, st_u);
+                            pq_f.push({cand + h_fwd(ed.to_node), st_next});
+                            tryUpdateMeet(st_next);
+                        }
+                    }
+                }
+            }
+            if (!pq_b.empty()) {
+                const auto [b_est, st_v] = pq_b.top();
+                pq_b.pop();
+                if (!ws.isClosedB(st_v)) {
+                    ws.closed_b[st_v] = 1;
+                    tryUpdateMeet(st_v);
+                    const uint32_t out_gl = st_v >> 1;
+                    const bool out_se = ((st_v & 1u) == 0);
+                    const auto& out_cl = net_.link(out_gl);
+                    const uint32_t tail_node = out_se ? out_cl.u_node : out_cl.v_node;
+                    const float base_gb = ws.getGb(st_v);
+                    const auto& nd = net_.node(tail_node);
+                    uint32_t fwd_next[7]{};
+                    size_t next_cnt = 0;
+                    for (uint32_t cur = st_v; cur != UINT32_MAX && next_cnt < 7; cur = ws.parent_b[cur]) {
+                        fwd_next[next_cnt++] = cur;
+                    }
+                    for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                        const auto& ed = adj[ei];
+                        const uint32_t in_gl = ed.global_link_id;
+                        if (in_gl == out_gl) continue;
+                        const auto& in_cl = net_.link(in_gl);
+                        const bool real_in_se = !ed.forward_se;
+                        if (!(real_in_se ? in_cl.allowSE() : in_cl.allowES())) continue;
+                        if (!in_cl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) continue;
+                        if (net_.isTurnProhibited(in_gl, out_gl, tail_node)) continue;
+                        const uint32_t st_prev = (in_gl << 1) | (real_in_se ? 0u : 1u);
+                        if (net_.isBackwardSequenceProhibited(
+                                st_prev, fwd_next, next_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
+                            continue;
+                        }
+                        const float turn_pen = turnTransitionPenaltySec(net_, in_cl, real_in_se, out_cl, out_se, opts);
+                        const float cand = base_gb + turn_pen + fullStateCost(st_prev);
+                        if (cand < ws.getGb(st_prev)) {
+                            ws.setB(st_prev, cand, st_v);
+                            pq_b.push({cand + h_bwd(ed.to_node), st_prev});
+                            tryUpdateMeet(st_prev);
+                        }
                     }
                 }
             }
@@ -541,10 +747,22 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         state_seq.push_back((e_gl << 1) | (e_link.allowSE() ? 0u : 1u));
     }
 
-    // Pre-extract full ordered link_id sequence for exact Entryinfo.dat multi-link junction matching (Bug #2)
+    // Pre-extract full ordered link_id sequence and match all Entryinfo.dat junction views (Bug #2 Fix)
     res.link_ids.reserve(state_seq.size());
     for (uint32_t st : state_seq) {
         res.link_ids.push_back(st >> 1);
+    }
+
+    // Bug #2 Fix: Match full Entryinfo.dat approach->exit sequences once and attach each image
+    // to its exact divergence link index (preferring longest/most-specific match).
+    std::unordered_map<size_t, std::string> junction_img_at_idx;
+    const auto junc_matches = net_.findAllJunctionMatchesForRoute(res.link_ids);
+    for (const auto& jm : junc_matches) {
+        // Attach at jm.end_link_idx (entry into the chosen exit branch pids[N-1]), so the popup appears
+        // 400m ahead of the divergence (covering approach link pids[0]) and clears cleanly after the fork!
+        if (jm.end_link_idx > 0 && jm.end_link_idx < res.link_ids.size()) {
+            junction_img_at_idx[jm.end_link_idx] = jm.image_name;
+        }
     }
 
     // Assemble geometry, realistic ETA, traffic lights, hook turns, exact junction images & verified voice codes
@@ -562,12 +780,12 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
 
         // Trim origin fractional start and destination fractional end for exact pin-to-pin polyline!
         double seg_frac = 1.0;
-        if (i == 0) {
+        if (i == 0 && gl_id == s_gl) {
             const double start_f = forward_se ? s_snap->fraction_along_link : (1.0 - s_snap->fraction_along_link);
             poly = slicePolylineSubrange(poly, start_f, 1.0);
             seg_frac = 1.0 - start_f;
         }
-        if (i + 1 == state_seq.size()) {
+        if (i + 1 == state_seq.size() && gl_id == e_gl) {
             const double end_f = forward_se ? e_snap->fraction_along_link : (1.0 - e_snap->fraction_along_link);
             if (i > 0) {
                 poly = slicePolylineSubrange(poly, 0.0, end_f);
@@ -602,8 +820,8 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
 
         // Bug #2 Fix: Exact full-sequence Entryinfo.dat matching ONLY at the actual divergence link `i`!
         std::string junc_img;
-        if (i > 0) {
-            junc_img = net_.findJunctionImageForRoute(res.link_ids, i);
+        if (auto jit = junction_img_at_idx.find(i); jit != junction_img_at_idx.end()) {
+            junc_img = jit->second;
         }
 
         const std::string rname = net_.roadName(cl.rname_idx);

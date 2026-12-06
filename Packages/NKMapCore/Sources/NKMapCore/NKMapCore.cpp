@@ -1,4 +1,5 @@
 #include "NKMapCore/NKMapCore.h"
+#include <algorithm>
 #include <filesystem>
 
 namespace nkmap {
@@ -80,6 +81,51 @@ RoadSnapResult NKMapContext::snapLocation(
             res.speed_limit_kmh = dir_spd > 0 ? dir_spd : max_spd;
             res.is_elevated = lnk.isElevated();
             res.is_tunnel = lnk.isTunnel();
+
+            // Item #5 Enhancement: Explicit lane / facility badge (快車道 / 慢車道 / 高架道路 / 地下道 / 隧道 / 橋下平面)
+            if (lnk.isFastLane()) {
+                res.lane_label = "快車道";
+            } else if (lnk.isSlowLane()) {
+                res.lane_label = "慢車道";
+            } else if (lnk.isTrueTunnel()) {
+                res.lane_label = "隧道";
+            } else if (lnk.isUnderpass()) {
+                res.lane_label = "地下道";
+            } else if (lnk.isElevated()) {
+                res.lane_label = "高架道路";
+            } else if (lnk.rawFacilityCode() == 10) {
+                res.lane_label = "橋下平面";
+            }
+
+            // Item #5 Enhancement: Sub-millisecond nearest doorplate lookup via addr.dbz -> net2hn + hn
+            const double dist_from_u = res.fraction_along_link * static_cast<double>(lnk.length_m);
+            res.nearby_doorplate = impl_->search.findNearestDoorplateForLink(
+                lnk.mesh_id, lnk.local_link_id, dist_from_u);
+
+            // Fast-lane fallback: On Taiwan divided boulevards (仁愛路/敦化南路/羅斯福路), doorplates are
+            // frequently attached to the parallel slow lane -> probe closest parallel same-name link within 55m!
+            if (res.nearby_doorplate.empty() && lnk.rname_idx != 0 && !lnk.isElevated()) {
+                const auto parallels = impl_->network.findParallelSameNameLinks(
+                    res.global_link_id, res.projected_pt.x, res.projected_pt.y, 55.0);
+                for (uint32_t pgl : parallels) {
+                    const auto& plnk = impl_->network.link(pgl);
+                    const auto& nu = impl_->network.node(plnk.u_node);
+                    const auto& nv = impl_->network.node(plnk.v_node);
+                    const double vx = static_cast<double>(nv.x - nu.x);
+                    const double vy = static_cast<double>(nv.y - nu.y);
+                    const double l2 = vx * vx + vy * vy;
+                    const double frac = (l2 > 1e-3)
+                                            ? std::clamp(((res.projected_pt.x - nu.x) * vx +
+                                                          (res.projected_pt.y - nu.y) * vy) / l2, 0.0, 1.0)
+                                            : 0.5;
+                    std::string cand_dp = impl_->search.findNearestDoorplateForLink(
+                        plnk.mesh_id, plnk.local_link_id, frac * static_cast<double>(plnk.length_m));
+                    if (!cand_dp.empty()) {
+                        res.nearby_doorplate = std::move(cand_dp);
+                        break;
+                    }
+                }
+            }
         }
         return res;
     }
@@ -106,9 +152,66 @@ std::vector<IntersectionResult> NKMapContext::searchIntersection(
     return impl_->search.searchIntersection(road_a, road_b, area_hint);
 }
 
+namespace {
+std::vector<ApproachingCameraAlert> convertNetCamerasToAlerts(
+    const std::vector<NetCameraMatch>& matches, double speed_kmh) {
+    std::vector<ApproachingCameraAlert> alerts;
+    alerts.reserve(matches.size());
+    for (const auto& m : matches) {
+        SpeedCameraRecord rec{};
+        rec.camera_id = m.camera.camera_id;
+        rec.x = static_cast<double>(m.camera.x);
+        rec.y = static_cast<double>(m.camera.y);
+        rec.wgs84 = GeoProjection::twd97ToWgs84(rec.x, rec.y);
+        rec.speed_limit_kmh = m.camera.speed_limit_kmh;
+        rec.extra_length_m = m.camera.zone_length_m;
+        // Map net.camera cam_type (b12) cleanly to unified NKNav camera categories:
+        //   b12==4 -> category 2 (True Section Speed Start 區間測速起點)
+        //   b12==3 -> category 3 (Red-Light + Speed 闖紅燈測速)
+        //   b12==6 -> category 6 (Tech / Red-Light Enforcement 科技執法)
+        //   b12==1 -> category 1 (Frequent / Mobile Speed Trap 常有取締)
+        //   b12==0,2 -> category 5 (Fixed Speed Camera 固定測速)
+        switch (m.camera.cam_type) {
+            case 4: rec.category = 2; break;
+            case 3: rec.category = 3; break;
+            case 6: rec.category = 6; break;
+            case 1: rec.category = 1; break;
+            default: rec.category = 5; break;
+        }
+
+        ApproachingCameraAlert alert{};
+        alert.camera = rec;
+        alert.distance_m = m.distance_m;
+        if (rec.speed_limit_kmh > 0 && speed_kmh > static_cast<double>(rec.speed_limit_kmh)) {
+            alert.is_overspeed = true;
+            alert.overspeed_kmh = speed_kmh - static_cast<double>(rec.speed_limit_kmh);
+        }
+        alerts.push_back(alert);
+    }
+    return alerts;
+}
+} // namespace
+
 std::vector<ApproachingCameraAlert> NKMapContext::getApproachingCameras(
     Wgs84Coord pos, double heading_deg, double speed_kmh, double lookahead_m) const {
     return impl_->cameras.findApproaching(pos, heading_deg, speed_kmh, lookahead_m);
+}
+
+std::vector<ApproachingCameraAlert> NKMapContext::getApproachingCamerasOnRoad(
+    uint32_t snapped_link_id, bool snapped_forward_se, double fraction_along_link,
+    double speed_kmh, double lookahead_m) const {
+    const auto matches = impl_->network.findCamerasAlongRoadCorridor(
+        snapped_link_id, snapped_forward_se, fraction_along_link, lookahead_m);
+    return convertNetCamerasToAlerts(matches, speed_kmh);
+}
+
+std::vector<ApproachingCameraAlert> NKMapContext::getApproachingCamerasAlongRoute(
+    uint32_t snapped_link_id, bool snapped_forward_se, double fraction_along_link,
+    const LinkIdVector& route_links, size_t start_route_idx,
+    double speed_kmh, double lookahead_m) const {
+    const auto matches = impl_->network.findCamerasAlongRoute(
+        snapped_link_id, snapped_forward_se, fraction_along_link, route_links, start_route_idx, lookahead_m);
+    return convertNetCamerasToAlerts(matches, speed_kmh);
 }
 
 std::vector<VirtualGatePassEvent> NKMapContext::evaluateVirtualGate(

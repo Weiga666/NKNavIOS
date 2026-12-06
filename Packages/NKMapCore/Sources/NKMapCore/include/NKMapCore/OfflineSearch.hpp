@@ -73,6 +73,11 @@ public:
                                                        std::string_view county_or_town_hint = "",
                                                        size_t max_results = 20) const;
 
+    // Item #5 Enhancement: Sub-millisecond nearest doorplate lookup via addr.dbz -> net2hn + hn (e.g. "112號")
+    std::string findNearestDoorplateForLink(uint16_t mesh_id,
+                                            uint16_t local_link_id,
+                                            double dist_along_link_m) const;
+
 private:
     struct AdminEntry {
         uint16_t parent_idx = 0;
@@ -107,6 +112,11 @@ private:
     std::vector<AddrRoadEntry> addr_roads_;
     uint32_t addr_hn_vfs_offset_ = 0;
     uint32_t total_doorplates_ = 0;
+
+    // Item #5: addr.dbz -> net2hn index (667 meshes -> 5.52M 8-byte (local_link_id, dist_side, hn_idx) records)
+    uint32_t net2hn_rec_base_vfs_offset_ = 0;
+    uint32_t net2hn_total_entries_ = 0;
+    std::vector<uint32_t> net2hn_mesh_offsets_;
 
     uint32_t poi_body_vfs_offset_ = 0;
     uint32_t total_pois_ = 0;

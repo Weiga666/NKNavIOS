@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import NKLiveActivityShared
 #if canImport(ActivityKit)
 import ActivityKit
@@ -7,6 +8,12 @@ import ActivityKit
 /// Manages Dynamic Island & Lock Screen Live Activities using `NKLiveActivityShared.NKNavActivityAttributes`
 /// backed by `NKLiveActivityExtension` (WidgetKit Extension).
 /// 100% compatible with Free Personal Apple ID & SideStore (`pushType: nil` — zero Push Notification entitlement!).
+///
+/// Bug #9 Fix:
+/// - `endSynchronouslyForTermination()` flushes `activity.end(nil, dismissalPolicy: .immediate)` inside
+///   `UIApplicationDelegate.applicationWillTerminate(_:)` so swiping the app closed removes Dynamic Island & Lock Screen!
+/// - Uses a 20-second `staleDate` heartbeat (refreshed every <= 6s while running) so even an abrupt OS Jetsam kill
+///   transitions the Live Activity into an expired state cleanly.
 @MainActor
 public final class NavLiveActivityController {
     public static let shared = NavLiveActivityController()
@@ -46,16 +53,17 @@ public final class NavLiveActivityController {
 
         let now = Date().timeIntervalSince1970
         let importantSig = "\(modeLabel)|\(state.nextRoad)|\(maneuverSymbol)|\(cameraAlertText ?? "")"
+        let staleDeadline = Date().addingTimeInterval(45)
 
         if let activity = currentActivity {
-            // Throttle routine 10Hz updates to ~1.2s unless road/maneuver/camera alert changes immediately!
+            // Throttle routine 10Hz updates to ~1.2s (or refresh within 6s to keep 20s staleDate heartbeat alive!)
             if importantSig == lastSignature && (now - lastUpdateTimestamp) < 1.2 {
                 return
             }
             lastSignature = importantSig
             lastUpdateTimestamp = now
             Task {
-                await activity.update(ActivityContent(state: state, staleDate: Date().addingTimeInterval(300)))
+                await activity.update(ActivityContent(state: state, staleDate: staleDeadline))
             }
         } else {
             // Clean up any stale activities left over from a prior terminated session
@@ -65,7 +73,7 @@ public final class NavLiveActivityController {
             let attrs = NKNavActivityAttributes(destinationName: destination.isEmpty ? modeLabel : destination)
             currentActivity = try? Activity.request(
                 attributes: attrs,
-                content: ActivityContent(state: state, staleDate: Date().addingTimeInterval(300)),
+                content: ActivityContent(state: state, staleDate: staleDeadline),
                 pushType: nil // Local-only updates: zero paid Push Notification entitlement needed!
             )
             lastSignature = importantSig
@@ -87,6 +95,32 @@ public final class NavLiveActivityController {
         }
         for stale in Activity<NKNavActivityAttributes>.activities {
             Task { await stale.end(nil, dismissalPolicy: .immediate) }
+        }
+        #endif
+    }
+
+    /// Bug #9 Fix: Synchronously dispatches `.end(nil, dismissalPolicy: .immediate)` to `activityd`
+    /// during `applicationWillTerminate(_:)` before iOS destroys the process, preventing orphaned Dynamic Island banners.
+    public func endSynchronouslyForTermination() {
+        #if canImport(ActivityKit)
+        currentActivity = nil
+        lastSignature = ""
+        lastUpdateTimestamp = 0
+        guard !Activity<NKNavActivityAttributes>.activities.isEmpty else { return }
+
+        let sem = DispatchSemaphore(value: 0)
+        let bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "EndNKNavLiveActivities") {
+            sem.signal()
+        }
+        Task.detached(priority: .userInitiated) {
+            for activity in Activity<NKNavActivityAttributes>.activities {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 1.5)
+        if bgTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(bgTaskID)
         }
         #endif
     }

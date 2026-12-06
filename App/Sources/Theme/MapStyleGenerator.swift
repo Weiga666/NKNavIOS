@@ -16,8 +16,9 @@ public enum MapStyleGenerator {
         let landTown = isDark ? "#0F172A" : "#F1F5F9"
         let water = isDark ? "#0E345A" : "#93C5FD"
         let park = isDark ? "#12352A" : "#BBF7D0"
-        let roadSurface = isDark ? "#1B2942" : "#DCE3EC"
+        let roadSurface = isDark ? "#233552" : "#DCE3EC"
         let boundaryColor = isDark ? "#334155" : "#94A3B8"
+        let sectionZoneTint = isDark ? "#A855F7" : "#7E22CE"
 
         let roadAlley = isDark ? "#26354D" : (highContrast ? "#CBD5E1" : "#FFFFFF")
         let roadLocal = isDark ? "#314563" : (highContrast ? "#E2E8F0" : "#FFFFFF")
@@ -245,6 +246,35 @@ public enum MapStyleGenerator {
                 ]
             ],
 
+            // --- Item #11 Enhancement: Subtle Translucent Underlay for Real Section Speed Corridors (z >= 11) ---
+            [
+                "id": "section-zones-underlay-halo",
+                "type": "line",
+                "source": "nkmap",
+                "source-layer": "section_zones",
+                "minzoom": 11,
+                "layout": ["line-cap": "round", "line-join": "round"],
+                "paint": [
+                    "line-color": sectionZoneTint,
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 11, 7.0, 14, 13.0, 17, 22.0],
+                    "line-opacity": isDark ? 0.22 : 0.18
+                ]
+            ],
+            [
+                "id": "section-zones-underlay-dash",
+                "type": "line",
+                "source": "nkmap",
+                "source-layer": "section_zones",
+                "minzoom": 13,
+                "layout": ["line-cap": "butt", "line-join": "round"],
+                "paint": [
+                    "line-color": sectionZoneTint,
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 13, 2.0, 16, 3.2],
+                    "line-dasharray": [2.5, 2.0],
+                    "line-opacity": isDark ? 0.45 : 0.36
+                ]
+            ],
+
             // --- 3D Extruded Buildings (z >= 15) ---
             [
                 "id": "buildings-3d",
@@ -260,7 +290,7 @@ public enum MapStyleGenerator {
                 ]
             ],
 
-            // --- Road Names ---
+            // --- Road Names (Bug #15 Fix: generous text-padding & strict non-overlap!) ---
             [
                 "id": "road-labels",
                 "type": "symbol",
@@ -270,9 +300,12 @@ public enum MapStyleGenerator {
                 "layout": [
                     "text-field": ["get", "name"],
                     "text-font": ["Noto Sans Regular"],
-                    "text-size": highContrast ? 14.5 : 12.5,
+                    "text-size": highContrast ? 14.0 : 12.0,
                     "text-rotation-alignment": "map",
-                    "text-rotate": ["coalesce", ["get", "angle_deg"], 0]
+                    "text-rotate": ["coalesce", ["get", "angle_deg"], 0],
+                    "text-padding": 18,
+                    "text-allow-overlap": false,
+                    "text-ignore-placement": false
                 ],
                 "paint": [
                     "text-color": textColor,

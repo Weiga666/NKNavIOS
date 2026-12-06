@@ -31,6 +31,8 @@ public final class NavSessionController {
     public private(set) var currentHeading: Double = 0.0
     public private(set) var currentSpeedKmh: Double = 0.0
     public private(set) var currentRoadName: String = "信義路五段"
+    public private(set) var currentLaneLabel: String = ""
+    public private(set) var currentNearbyDoorplate: String = ""
     public private(set) var currentSpeedLimitKmh: Int = 50
     public private(set) var isOnElevatedRoad: Bool = false
     public private(set) var isInTunnel: Bool = false
@@ -43,6 +45,7 @@ public final class NavSessionController {
     public private(set) var activeRoute: NKCalculatedRoute?
     public private(set) var currentStepIndex: Int = 0
     public private(set) var activePolylineSegmentIndex: Int = 0
+    private var activeRouteLinkIndex: Int = 0
     public private(set) var distanceToNextManeuverMeters: Double = 0.0
     public private(set) var remainingDistanceMeters: Double = 0.0
     public private(set) var remainingDurationSeconds: Double = 0.0
@@ -209,6 +212,7 @@ public final class NavSessionController {
         activeRoute = route
         currentStepIndex = (route.steps.count > 1 && route.steps[0].maneuver == .depart) ? 1 : 0
         activePolylineSegmentIndex = 0
+        activeRouteLinkIndex = 0
         consecutiveOffRouteSamples = 0
         lastSpokenStepKey = ""
         loadedJunctionImageName = nil
@@ -331,19 +335,22 @@ public final class NavSessionController {
         currentSpeedKmh = sample.speedKmh
         isDeadReckoningInTunnel = sample.isDeadReckoningInTunnel
 
-        // 1. Curve & Heading-Aware Map-Matching (DEF-01 & DEF-03)
-        if let snap = await routingClient.snapLocation(
+        // 1. Curve & Heading-Aware Map-Matching (DEF-01, DEF-03, Item #5 & Bug #16)
+        let matchedSnap = await routingClient.snapLocation(
             sample.coordinate,
             headingDegrees: sample.hasReliableMovementHeading ? sample.headingDegrees : nil,
             vehicle: preferences.vehicle,
             layerLock: sample.inferredLayerLock,
             unlockBigBikeFreeway: preferences.unlockBigBikeFreeway
-        ) {
+        )
+        if let snap = matchedSnap {
             currentCoordinate = snap.snappedCoordinate
             if sample.isDeadReckoningInTunnel || sample.speedKmh > 6.0 {
                 currentHeading = snap.roadHeadingDegrees
             }
             if !snap.roadName.isEmpty { currentRoadName = snap.roadName }
+            currentLaneLabel = snap.laneLabel
+            currentNearbyDoorplate = snap.nearbyDoorplate
             if snap.speedLimitKmh > 0 { currentSpeedLimitKmh = snap.speedLimitKmh }
             isOnElevatedRoad = snap.isElevated
             isInTunnel = snap.isTunnel
@@ -354,13 +361,54 @@ public final class NavSessionController {
             themeManager.setTunnelEnvironment(snap.isTunnel)
         }
 
-        // 2. Direction-Filtered Speed Camera Alerts & Verified SOUND.GSD Prompts (Bug #1, DEF-08 & DEF-09)
-        let cams = await routingClient.approachingCameras(
-            at: currentCoordinate,
-            headingDegrees: currentHeading,
-            speedKmh: currentSpeedKmh,
-            lookaheadMeters: 850
-        )
+        // 2. Bug #16 Fix: Strictly Road-Link, Lane-Class (快/慢車道, 高架/平面), & Direction-Bound Camera Alerts!
+        let cams: [NKSpeedCameraAlert]
+        if let snap = matchedSnap {
+            if driveMode == .activeNavigation, let route = activeRoute, !route.linkIDs.isEmpty {
+                // Locate snapped link along active route near previous index
+                var matchedIdx: Int?
+                let searchEnd = min(route.linkIDs.count, activeRouteLinkIndex + 16)
+                if activeRouteLinkIndex < searchEnd {
+                    for idx in activeRouteLinkIndex..<searchEnd where route.linkIDs[idx] == snap.globalLinkID {
+                        matchedIdx = idx
+                        break
+                    }
+                }
+                if matchedIdx == nil {
+                    matchedIdx = route.linkIDs.firstIndex(of: snap.globalLinkID)
+                }
+                if let idx = matchedIdx {
+                    activeRouteLinkIndex = idx
+                    cams = await routingClient.approachingCamerasAlongRoute(
+                        snappedLinkID: snap.globalLinkID,
+                        snappedForwardSE: snap.snappedForwardSE,
+                        fractionAlongLink: snap.fractionAlongLink,
+                        routeLinkIDs: route.linkIDs,
+                        startRouteIndex: idx,
+                        speedKmh: currentSpeedKmh,
+                        lookaheadMeters: 850
+                    )
+                } else {
+                    cams = await routingClient.approachingCamerasOnRoad(
+                        snappedLinkID: snap.globalLinkID,
+                        snappedForwardSE: snap.snappedForwardSE,
+                        fractionAlongLink: snap.fractionAlongLink,
+                        speedKmh: currentSpeedKmh,
+                        lookaheadMeters: 850
+                    )
+                }
+            } else {
+                cams = await routingClient.approachingCamerasOnRoad(
+                    snappedLinkID: snap.globalLinkID,
+                    snappedForwardSE: snap.snappedForwardSE,
+                    fractionAlongLink: snap.fractionAlongLink,
+                    speedKmh: currentSpeedKmh,
+                    lookaheadMeters: 850
+                )
+            }
+        } else {
+            cams = []
+        }
         approachingCameras = cams
         if driveMode != .idle, let nearestCam = cams.first, nearestCam.distanceMeters < 550 {
             if nearestCam.id != lastSpokenCameraID {
@@ -370,8 +418,8 @@ public final class NavSessionController {
                     camSlot = 700804 // 有區間測速
                 } else if nearestCam.category == 1 {
                     camSlot = 700801 // 常有員警取締超速
-                } else if nearestCam.speedLimitKmh == 0 {
-                    camSlot = 700803 // 有闖紅燈照相
+                } else if nearestCam.category == 3 || nearestCam.category == 6 || nearestCam.speedLimitKmh == 0 {
+                    camSlot = 700803 // 有闖紅燈照相 / 科技執法
                 } else {
                     camSlot = 700800 // 有固定測速照相
                 }
@@ -524,10 +572,25 @@ public final class NavSessionController {
             }
         }
 
-        // Bug #2 & SWUI-01 Fix: Decode 800x480 Junction View PNG ONLY within [15m, 400m] ahead of the exact split!
-        if distToTurn <= 400 && distToTurn >= 15,
-           let imgName = step.junctionImageName,
-           imgName != dismissedJunctionImageName {
+        // Bug #2 & SWUI-01 Fix: Find the nearest upcoming step (currentStepIndex or immediate next step)
+        // carrying a verified Entryinfo.dat junction image within [15m, 420m] ahead of the exact divergence!
+        var candidateJunctionImg: String?
+        let peekEnd = min(route.steps.count - 1, currentStepIndex + 2)
+        if currentStepIndex <= peekEnd {
+            for sIdx in currentStepIndex...peekEnd {
+                let s = route.steps[sIdx]
+                guard let img = s.junctionImageName else { continue }
+                let svtx = min(s.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                let sDist = (svtx < cumulativeRemainingMeters.count)
+                    ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[svtx])
+                    : Self.planarApproxDistanceMeters(currentCoordinate, s.coordinate)
+                if sDist <= 420 && sDist >= 15 {
+                    candidateJunctionImg = img
+                    break
+                }
+            }
+        }
+        if let imgName = candidateJunctionImg, imgName != dismissedJunctionImageName {
             if loadedJunctionImageName != imgName {
                 loadedJunctionImageName = imgName
                 if let pngData = await routingClient.junctionImagePngData(named: imgName, underpass: false),

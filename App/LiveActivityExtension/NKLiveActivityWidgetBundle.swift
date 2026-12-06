@@ -16,14 +16,16 @@ struct NKNavLiveActivityWidget: Widget {
             // Lock Screen & Notification Center Persistent Navigation Banner
             NKLockScreenLiveBanner(
                 destination: context.attributes.destinationName,
-                state: context.state
+                state: context.state,
+                isStale: context.isStale
             )
             .activityBackgroundTint(Color(red: 0.05, green: 0.09, blue: 0.16, opacity: 0.92))
             .activitySystemActionForegroundColor(.cyan)
         } dynamicIsland: { context in
             let state = context.state
-            let isOverspeed = state.speedLimitKmh > 0 && state.speedKmh > state.speedLimitKmh
-            let hasCamera = (state.cameraAlertText != nil)
+            let isStale = context.isStale
+            let isOverspeed = !isStale && state.speedLimitKmh > 0 && state.speedKmh > state.speedLimitKmh
+            let hasCamera = !isStale && (state.cameraAlertText != nil)
 
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -95,11 +97,15 @@ struct NKNavLiveActivityWidget: Widget {
                     .padding(.horizontal, 6)
                 }
             } compactLeading: {
-                Image(systemName: hasCamera ? "camera.metering.spot" : state.maneuverSymbol)
+                Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : state.maneuverSymbol))
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(hasCamera ? .red : .cyan)
+                    .foregroundStyle(isStale ? .secondary : (hasCamera ? .red : .cyan))
             } compactTrailing: {
-                if state.etaMinutes > 0 && state.distanceMeters > 0 {
+                if isStale {
+                    Text("已結束")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.secondary)
+                } else if state.etaMinutes > 0 && state.distanceMeters > 0 {
                     Text(Self.formatDistance(state.distanceMeters))
                         .font(.caption2.bold().monospacedDigit())
                         .foregroundStyle(isOverspeed ? .red : .white)
@@ -109,9 +115,9 @@ struct NKNavLiveActivityWidget: Widget {
                         .foregroundStyle(isOverspeed ? .red : .cyan)
                 }
             } minimal: {
-                Image(systemName: hasCamera ? "camera.metering.spot" : state.maneuverSymbol)
+                Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : state.maneuverSymbol))
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(hasCamera ? .red : .cyan)
+                    .foregroundStyle(isStale ? .secondary : (hasCamera ? .red : .cyan))
             }
         }
     }
@@ -127,42 +133,52 @@ struct NKNavLiveActivityWidget: Widget {
 private struct NKLockScreenLiveBanner: View {
     let destination: String
     let state: NKNavActivityAttributes.ContentState
+    let isStale: Bool
 
     var body: some View {
-        let isOverspeed = state.speedLimitKmh > 0 && state.speedKmh > state.speedLimitKmh
-        let hasCamera = (state.cameraAlertText != nil)
+        let isOverspeed = !isStale && state.speedLimitKmh > 0 && state.speedKmh > state.speedLimitKmh
+        let hasCamera = !isStale && (state.cameraAlertText != nil)
 
         HStack(spacing: 14) {
             ZStack {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill((hasCamera ? Color.red : Color.cyan).opacity(0.22))
+                    .fill((isStale ? Color.gray : (hasCamera ? Color.red : Color.cyan)).opacity(0.22))
                     .frame(width: 48, height: 48)
-                Image(systemName: hasCamera ? "camera.metering.spot" : state.maneuverSymbol)
+                Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : state.maneuverSymbol))
                     .font(.system(size: 24, weight: .bold))
-                    .foregroundStyle(hasCamera ? .red : .cyan)
+                    .foregroundStyle(isStale ? .secondary : (hasCamera ? .red : .cyan))
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    if state.distanceMeters > 0 {
-                        Text(NKNavLiveActivityWidget.formatDistance(state.distanceMeters))
-                            .font(.headline.bold().monospacedDigit())
-                            .foregroundStyle(.white)
-                    }
-                    Text(state.cameraAlertText ?? state.nextRoad)
+                if isStale {
+                    Text("NKNav 導航已結束")
                         .font(.subheadline.bold())
-                        .foregroundStyle(hasCamera ? .red : .white)
-                        .lineLimit(1)
-                }
-                HStack(spacing: 8) {
-                    Text(destination)
+                        .foregroundStyle(.white.opacity(0.75))
+                    Text("可左滑清除此即時動態")
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.72))
-                        .lineLimit(1)
-                    if state.etaMinutes > 0 {
-                        Text("• 約 \(state.etaMinutes) 分鐘")
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(.cyan)
+                        .foregroundStyle(.white.opacity(0.55))
+                } else {
+                    HStack(spacing: 6) {
+                        if state.distanceMeters > 0 {
+                            Text(NKNavLiveActivityWidget.formatDistance(state.distanceMeters))
+                                .font(.headline.bold().monospacedDigit())
+                                .foregroundStyle(.white)
+                        }
+                        Text(state.cameraAlertText ?? state.nextRoad)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(hasCamera ? .red : .white)
+                            .lineLimit(1)
+                    }
+                    HStack(spacing: 8) {
+                        Text(destination)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.72))
+                            .lineLimit(1)
+                        if state.etaMinutes > 0 {
+                            Text("• 約 \(state.etaMinutes) 分鐘")
+                                .font(.caption.bold().monospacedDigit())
+                                .foregroundStyle(.cyan)
+                        }
                     }
                 }
             }

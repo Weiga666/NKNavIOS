@@ -223,6 +223,31 @@ bool OfflineSearch::open(const std::filesystem::path& map_root_dir) {
         addr_roads_[i].hn_end = (i + 1 < road_cnt) ? addr_roads_[i + 1].hn_start : total_doorplates_;
     }
 
+    // 1b. Item #5 Enhancement: Load tiny (668 * 4B = 2.6 KB) net2hn mesh offset table for O(log N) doorplate lookup
+    net2hn_rec_base_vfs_offset_ = 0;
+    net2hn_total_entries_ = 0;
+    net2hn_mesh_offsets_.clear();
+    if (addr_vfs_.hasSubfile("net2hn")) {
+        const auto n2h = addr_vfs_.subfileInfo("net2hn");
+        if (n2h.size >= 36) {
+            uint32_t n2h_hdr[2]{};
+            if (addr_vfs_.readBytes(n2h.offset, n2h_hdr, 8)) {
+                const uint32_t total_ent = n2h_hdr[0];
+                const uint32_t m_cnt = n2h_hdr[1];
+                const uint64_t idx_bytes = static_cast<uint64_t>(m_cnt + 1u) * 4ull;
+                if (m_cnt > 0 && m_cnt <= 4096u && 28ull + idx_bytes + static_cast<uint64_t>(total_ent) * 8ull <= n2h.size) {
+                    net2hn_mesh_offsets_.resize(m_cnt + 1u);
+                    if (addr_vfs_.readBytes(n2h.offset + 28u, net2hn_mesh_offsets_.data(), static_cast<size_t>(idx_bytes))) {
+                        net2hn_total_entries_ = total_ent;
+                        net2hn_rec_base_vfs_offset_ = n2h.offset + 28u + static_cast<uint32_t>(idx_bytes);
+                    } else {
+                        net2hn_mesh_offsets_.clear();
+                    }
+                }
+            }
+        }
+    }
+
     // 2. Index poi.dbz (898,580 * 48B) into 2km spatial grid using chunked streaming reads
     const auto poi_body = poi_vfs_.subfileInfo("body");
     poi_body_vfs_offset_ = poi_body.offset;
@@ -259,12 +284,79 @@ void OfflineSearch::close() {
     loaded_ = false;
     admins_.clear();
     addr_roads_.clear();
+    net2hn_mesh_offsets_.clear();
+    net2hn_rec_base_vfs_offset_ = 0;
+    net2hn_total_entries_ = 0;
     poi_grid_.clear();
     total_doorplates_ = 0;
     total_pois_ = 0;
     addr_vfs_.close();
     poi_vfs_.close();
     inters_vfs_.close();
+}
+
+std::string OfflineSearch::findNearestDoorplateForLink(
+    uint16_t mesh_id, uint16_t local_link_id, double dist_along_link_m) const {
+    if (!loaded_ || net2hn_mesh_offsets_.size() < 2 ||
+        static_cast<size_t>(mesh_id) + 1 >= net2hn_mesh_offsets_.size()) {
+        return {};
+    }
+
+    const uint32_t m_start = net2hn_mesh_offsets_[mesh_id];
+    const uint32_t m_end = net2hn_mesh_offsets_[mesh_id + 1];
+    if (m_start >= m_end || m_end > net2hn_total_entries_) return {};
+
+    auto readLidAt = [&](uint32_t idx, uint16_t& out_lid) -> bool {
+        const uint64_t off = static_cast<uint64_t>(net2hn_rec_base_vfs_offset_) + static_cast<uint64_t>(idx) * 8ull;
+        return addr_vfs_.readBytes(off, &out_lid, 2);
+    };
+
+    // Binary search for lower bound of local_link_id within [m_start, m_end)
+    uint32_t lo = m_start;
+    uint32_t hi = m_end;
+    while (lo < hi) {
+        const uint32_t mid = lo + ((hi - lo) >> 1);
+        uint16_t mid_lid = 0;
+        if (!readLidAt(mid, mid_lid)) return {};
+        if (mid_lid < local_link_id) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo >= m_end) return {};
+
+    // Read up to 64 contiguous 8-byte entries starting at lower bound in a single VFS read
+    const uint32_t batch_cnt = std::min<uint32_t>(64u, m_end - lo);
+    std::vector<uint8_t> buf(static_cast<size_t>(batch_cnt) * 8u);
+    const uint64_t batch_off = static_cast<uint64_t>(net2hn_rec_base_vfs_offset_) + static_cast<uint64_t>(lo) * 8ull;
+    if (!addr_vfs_.readBytes(batch_off, buf.data(), buf.size())) return {};
+
+    double best_diff = 1e18;
+    uint32_t best_hn_idx = UINT32_MAX;
+    for (uint32_t k = 0; k < batch_cnt; ++k) {
+        uint16_t lid = 0, dist_side = 0;
+        uint32_t hn_idx = 0;
+        std::memcpy(&lid, buf.data() + static_cast<size_t>(k) * 8u, 2);
+        if (lid != local_link_id) break;
+        std::memcpy(&dist_side, buf.data() + static_cast<size_t>(k) * 8u + 2, 2);
+        std::memcpy(&hn_idx, buf.data() + static_cast<size_t>(k) * 8u + 4, 4);
+        const double d_m = static_cast<double>(dist_side & 0x3FFFu);
+        const double diff = std::abs(d_m - dist_along_link_m);
+        if (diff < best_diff && hn_idx < total_doorplates_) {
+            best_diff = diff;
+            best_hn_idx = hn_idx;
+        }
+    }
+    if (best_hn_idx == UINT32_MAX) return {};
+
+    // Read the single 20-byte hn record and decode its UTF-16LE doorplate string
+    uint8_t hn_rec[20]{};
+    const uint64_t hn_off = static_cast<uint64_t>(addr_hn_vfs_offset_) + static_cast<uint64_t>(best_hn_idx) * 20ull;
+    if (!addr_vfs_.readBytes(hn_off, hn_rec, 20)) return {};
+    uint32_t hn_name_idx = 0;
+    std::memcpy(&hn_name_idx, hn_rec + 4, 4);
+    return normalizeTaiwanQuery(addr_vfs_.readNameTableEntry("hn.name", hn_name_idx, false));
 }
 
 std::vector<AddressResult> OfflineSearch::searchAddress(std::string_view query, size_t max_results) const {

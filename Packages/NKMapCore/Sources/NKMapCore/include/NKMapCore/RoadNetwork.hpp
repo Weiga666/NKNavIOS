@@ -31,9 +31,61 @@ struct MeshMeta {
     uint32_t node_count = 0;
     uint32_t node_offset = 0;     // Offset within net.r
     uint32_t clink_offset = 0;    // Offset within net.r (attr + adj + degree + turn bits)
+    uint32_t noturn_se_count = 0; // Total 44-byte TNetNoTurn records (lengths 2..8) in SE table
+    uint32_t noturn_se_offset = 0;// Offset within net.r (+0x54)
     uint32_t geom_offset = 0;     // Offset within net.r
     uint32_t global_link_base = 0;
     uint32_t global_node_base = 0;
+};
+
+struct TimeDomainRule {
+    uint16_t start_mmdd = 101;
+    uint16_t end_mmdd = 1231;
+    uint16_t start_hhmm = 0;
+    uint16_t end_hhmm = 2400;
+};
+
+// Bug #4 Fix: Exact 2..8-link TNetNoTurn rule decoded from net.r (+0x54 SE table),
+// stored in REAL FORWARD TRAVEL ORDER: states[0] -> states[1] -> ... -> states[length-1],
+// where each directed state is `(global_link_id << 1) | (forward_se ? 0u : 1u)`.
+struct MultiLinkNoTurnRule {
+    uint32_t states[8]{};
+    uint16_t td_ids[4]{};
+    uint8_t length = 0;                 // 2..8
+    uint8_t days_mask = 0x7Fu;          // Bitmask of active weekdays (0x7F = every day)
+    uint16_t vehicle_prohibit_mask = 0; // bit0=Car, bit1=BigBike, bit2=Scooter (1 = prohibited)
+};
+
+// Bug #16 Fix: Exact road-link-bound and direction-bound enforcement camera from network.dbz -> net.camera
+struct NetCameraRecord {
+    int32_t camera_id = 0;
+    int32_t x = 0;                  // TWD97 Easting (meters)
+    int32_t y = 0;                  // TWD97 Northing (meters)
+    uint32_t global_link_id = 0;
+    uint16_t dist_along_link_m = 0; // Distance from link travel start along link
+    uint16_t zone_length_m = 0;     // Traced corridor length for b12==4 Section Speed Start
+    uint8_t cam_type = 0;           // 0=Fixed, 1=Mobile, 2=Highway, 3=RedLight+Speed, 4=SectionStart, 5=SectionEnd, 6=Tech/RedLight
+    uint8_t speed_limit_kmh = 0;
+    bool forward_se = true;         // true: SE (u->v, dir_bit==1), false: ES (v->u, dir_bit==0)
+};
+
+// Item #11 Enhancement: Traced road-network corridor for a real Section Speed Enforcement zone (b12==4 -> b12==5)
+struct SectionSpeedCorridor {
+    uint8_t speed_limit_kmh = 0;
+    uint16_t length_m = 0;
+    int32_t min_x = 0, min_y = 0, max_x = 0, max_y = 0;
+    std::vector<Twd97Coord> polyline;
+};
+
+struct NetCameraMatch {
+    NetCameraRecord camera;
+    double distance_m = 0.0;
+};
+
+struct RouteJunctionMatch {
+    std::string image_name;
+    size_t start_link_idx = 0;
+    size_t end_link_idx = 0;
 };
 
 // Compact 28-byte in-memory road edge for sub-40ms full-Taiwan Bidirectional A*
@@ -101,6 +153,9 @@ struct DirectedEdge {
 
 struct RoadSnapResult {
     uint32_t global_link_id = 0;
+    uint16_t mesh_id = 0;
+    uint16_t local_link_id = 0;
+    uint16_t link_length_m = 0;
     Twd97Coord projected_pt{};
     Wgs84Coord snapped_wgs84{};
     double distance_m = 0.0;
@@ -108,6 +163,8 @@ struct RoadSnapResult {
     bool snapped_forward_se = true;   // Best matching travel direction along link
     double road_heading_deg = 0.0;    // Local road tangent heading in travel direction [0, 360)
     std::string road_name;
+    std::string lane_label;           // Item #5: "快車道", "慢車道", "高架道路", "地下道", "隧道", "橋下平面", or ""
+    std::string nearby_doorplate;     // Item #5: Nearest real doorplate from addr.dbz net2hn (e.g. "112號")
     uint8_t speed_limit_kmh = 0;
     bool is_elevated = false;
     bool is_tunnel = false;
@@ -124,11 +181,16 @@ public:
     size_t linkCount() const noexcept { return links_.size(); }
     size_t nodeCount() const noexcept { return nodes_.size(); }
     size_t hookTurnCount() const noexcept { return hook_turn_keys_.size(); }
-    size_t junctionImageCount() const noexcept { return junction_images_.size(); }
+    size_t junctionImageCount() const noexcept { return junction_record_count_; }
+    size_t multiLinkNoTurnCount() const noexcept { return noturn_rules_.size(); }
+    size_t netCameraCount() const noexcept { return net_cameras_.size(); }
+    size_t sectionSpeedCorridorCount() const noexcept { return section_corridors_.size(); }
 
     const CompactLink& link(uint32_t global_link_id) const noexcept { return links_[global_link_id]; }
     const GlobalNode& node(uint32_t node_id) const noexcept { return nodes_[node_id]; }
     const std::vector<DirectedEdge>& adjEdges() const noexcept { return adj_edges_; }
+    const std::vector<NetCameraRecord>& netCameras() const noexcept { return net_cameras_; }
+    const std::vector<SectionSpeedCorridor>& sectionCorridors() const noexcept { return section_corridors_; }
 
     std::string roadName(uint32_t rname_idx) const;
     std::vector<Twd97Coord> linkPolyline(uint32_t global_link_id) const;
@@ -140,15 +202,54 @@ public:
     std::string findJunctionImage(uint32_t in_global_link, bool in_forward_se,
                                   uint32_t out_global_link, bool out_forward_se) const;
 
-    // Bug #2 Fix: Exact multi-link sequence matching against Entryinfo.dat at the exact split transition
-    // ending at route_links[exit_idx], preventing premature/wrong-branch junction popups!
+    // Bug #2 Fix: Exact Entryinfo.dat full-sequence matching (10,680 fixed + 40 extended records,
+    // verified pids[0..N-1] approach-to-exit order at offset 8).
     std::string findJunctionImageForRoute(const std::vector<uint32_t>& route_links, size_t exit_idx) const;
+    std::vector<RouteJunctionMatch> findAllJunctionMatchesForRoute(const std::vector<uint32_t>& route_links) const;
 
     // Bug #11 Fix: Collect deduplicated traffic-light intersection TWD97 coordinates inside a bounding box
     std::vector<Twd97Coord> collectTrafficLightsInTwd97Box(const Twd97Box& box) const;
 
-    // Check if a turn from in_global_link -> out_global_link at shared_node is prohibited by net.r turn matrix
+    // Bug #8 Fix: Collect roundabout links (facil_type == 7) inside a TWD97 box for seamless MVT rendering
+    std::vector<uint32_t> collectRoundaboutLinksInTwd97Box(const Twd97Box& box) const;
+
+    // Bug #16 Fix: Collect net.camera records inside a TWD97 box for MVT camera layer
+    std::vector<NetCameraRecord> collectNetCamerasInTwd97Box(const Twd97Box& box) const;
+
+    // Bug #16 Fix: Strictly road-link & direction-bound approaching cameras along an active route
+    std::vector<NetCameraMatch> findCamerasAlongRoute(
+        uint32_t current_link_id,
+        bool current_forward_se,
+        double fraction_along_link,
+        const std::vector<uint32_t>& route_links,
+        size_t start_route_idx,
+        double lookahead_m = 850.0) const;
+
+    // Bug #16 Fix: Strictly road-link, lane-class (快/慢車道, 高架/平面), & direction-bound approaching cameras in Cruise mode
+    std::vector<NetCameraMatch> findCamerasAlongRoadCorridor(
+        uint32_t start_link_id,
+        bool start_forward_se,
+        double fraction_along_link,
+        double lookahead_m = 850.0) const;
+
+    // Item #5 Helper: Find nearby parallel links sharing the same road name (so fast-lane snapping finds adjacent slow-lane doorplates)
+    std::vector<uint32_t> findParallelSameNameLinks(uint32_t global_link_id, double x_m, double y_m, double radius_m = 55.0) const;
+
+    // Check if a turn from in_global_link -> out_global_link at shared_node is prohibited by net.r clink static matrix
     bool isTurnProhibited(uint32_t in_global_link, uint32_t out_global_link, uint32_t via_node) const noexcept;
+
+    // Bug #4 Fix: Exact multi-link (2..8 links), vehicle-type, and net.td time-domain turn prohibition checks
+    bool isTimeDomainActive(uint16_t td_id, uint16_t mmdd, uint16_t hhmm) const noexcept;
+    bool isRuleActiveForVehicleAndTime(const MultiLinkNoTurnRule& rule, VehicleType vt,
+                                       uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const noexcept;
+    bool isForwardSequenceProhibited(uint32_t next_state,
+                                     const uint32_t* rev_prev_states, size_t prev_count,
+                                     VehicleType vt, uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const noexcept;
+    bool isBackwardSequenceProhibited(uint32_t prev_state,
+                                      const uint32_t* fwd_next_states, size_t next_count,
+                                      VehicleType vt, uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const noexcept;
+    bool hasProhibitedSubsequence(const uint32_t* states, size_t count,
+                                  VehicleType vt, uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const noexcept;
 
     // Spatial road snapping with polyline curve projection, heading disambiguation, and layer lock (DEF-01)
     std::optional<RoadSnapResult> snapToRoad(double x_m, double y_m,
@@ -158,11 +259,23 @@ public:
                                              std::optional<double> heading_deg = std::nullopt,
                                              bool unlock_bigbike_freeway = false) const;
 
+    // Collect top-K nearest valid links within radius (fallback when primary snap hits a one-way / time-restricted dead-end)
+    std::vector<RoadSnapResult> collectCandidateSnaps(double x_m, double y_m,
+                                                      VehicleType vt,
+                                                      RoadLayerFilter layer_filter = RoadLayerFilter::Auto,
+                                                      double max_search_radius_m = 160.0,
+                                                      bool unlock_bigbike_freeway = false,
+                                                      size_t max_candidates = 8) const;
+
 private:
     bool loadHookTurns(const std::filesystem::path& path);
     bool loadEntryJunctionImages(const std::filesystem::path& path);
     bool loadTrafficLights(const std::filesystem::path& path, uint32_t total_links,
                            std::vector<uint8_t>& tl_bits);
+    void loadTimeDomains();
+    void loadMultiLinkNoTurns();
+    void loadNetCameras();
+    void buildSectionSpeedCorridors();
 
     FourKzVfs net_vfs_;
     uint32_t net_r_vfs_offset_ = 0;
@@ -171,19 +284,34 @@ private:
     std::vector<GlobalNode> nodes_;
     std::vector<DirectedEdge> adj_edges_;
 
-    // Packed prohibited turn pairs: ((uint64_t)in_global_link << 32) | out_global_link
+    // Packed static clink prohibited turn pairs: ((uint64_t)in_global_link << 32) | out_global_link
     std::unordered_set<uint64_t> prohibited_turns_;
+
+    // Bug #4 Fix: net.td time-domain rules & full 2..8-link TNetNoTurn rules indexed by exit & entry directed states
+    std::vector<TimeDomainRule> time_domains_;
+    std::vector<MultiLinkNoTurnRule> noturn_rules_;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> noturn_by_exit_;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> noturn_by_entry_;
+
+    // Bug #16 & #11 Fix: Link-bound net.camera records, directed-state index, 1km spatial grid & traced section corridors
+    std::vector<NetCameraRecord> net_cameras_;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> cameras_by_state_;
+    std::unordered_map<int64_t, std::vector<uint32_t>> camera_grid_;
+    std::vector<SectionSpeedCorridor> section_corridors_;
 
     // HookTurnInfo.dat packed PathId keys: (dir_es << 31) | (mesh_id << 16) | local_link_id
     std::unordered_set<uint32_t> hook_turn_keys_;
 
     struct EntryJunctionRecord {
         std::string image_name;
-        std::vector<uint32_t> pids; // Ordered sequence of (mesh_id << 16 | local_link_id), ending at the split exit link
+        std::vector<uint32_t> pids; // Ordered sequence of (mesh_id << 16 | local_link_id): approach pids[0] -> ... -> exit pids[N-1]
     };
 
     // Entryinfo.dat indexed by final transition pair ((uint64_t)pids[n-2] << 32 | pids[n-1]) -> candidate full sequences
     std::unordered_map<uint64_t, std::vector<EntryJunctionRecord>> junction_images_;
+    // Also indexed by approach pids[0] for O(1) route scanning in exact CEntryInfoMng order
+    std::unordered_map<uint32_t, std::vector<EntryJunctionRecord>> junction_images_by_start_;
+    size_t junction_record_count_ = 0;
 
     // Spatial 1km hash grid: key = ((int64_t)gx << 32) | (uint32_t)gy -> list of global_link_ids
     std::unordered_map<int64_t, std::vector<uint32_t>> spatial_grid_;

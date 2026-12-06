@@ -56,8 +56,27 @@ public final class NKAppDependencies {
     }
 }
 
+/// Bug #9 Fix: UIApplicationDelegate hook ensuring Dynamic Island & Lock Screen Live Activities
+/// are immediately dismissed when the user swipes the app closed (`applicationWillTerminate`)
+/// or purged on cold launch after an abrupt OS Jetsam termination.
+@MainActor
+public final class NKNavAppDelegate: NSObject, UIApplicationDelegate {
+    public func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        NavLiveActivityController.shared.end()
+        return true
+    }
+
+    public func applicationWillTerminate(_ application: UIApplication) {
+        NavLiveActivityController.shared.endSynchronouslyForTermination()
+    }
+}
+
 @main
 public struct NKNavIOSApp: App {
+    @UIApplicationDelegateAdaptor(NKNavAppDelegate.self) private var appDelegate
     @State private var dependencies: NKAppDependencies
 
     public init() {

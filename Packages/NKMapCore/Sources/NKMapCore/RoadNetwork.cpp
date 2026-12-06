@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#include <queue>
 
 namespace nkmap {
 
@@ -32,14 +33,28 @@ struct DisjointSet {
 int64_t makeGridKey(int32_t gx, int32_t gy) noexcept {
     return (static_cast<int64_t>(gx) << 32) | static_cast<uint32_t>(gy);
 }
+
+inline double angleDiffDeg(double a, double b) noexcept {
+    return std::abs(std::fmod(a - b + 540.0, 360.0) - 180.0);
+}
 } // namespace
 
 void RoadNetwork::close() {
     loaded_ = false;
     spatial_grid_.clear();
     junction_images_.clear();
+    junction_images_by_start_.clear();
+    junction_record_count_ = 0;
     hook_turn_keys_.clear();
     prohibited_turns_.clear();
+    time_domains_.clear();
+    noturn_rules_.clear();
+    noturn_by_exit_.clear();
+    noturn_by_entry_.clear();
+    net_cameras_.clear();
+    cameras_by_state_.clear();
+    camera_grid_.clear();
+    section_corridors_.clear();
     adj_edges_.clear();
     nodes_.clear();
     links_.clear();
@@ -69,48 +84,83 @@ bool RoadNetwork::loadHookTurns(const std::filesystem::path& path) {
 
 bool RoadNetwork::loadEntryJunctionImages(const std::filesystem::path& path) {
     MappedFile mf;
-    if (!mf.open(path) || mf.size() < 2928) return false;
+    if (!mf.open(path) || mf.size() < 80) return false;
     const uint8_t* p = mf.data();
     uint32_t ver = 0, cnt = 0;
     std::memcpy(&ver, p + 0, 4);
     std::memcpy(&cnt, p + 4, 4);
     if (ver != 250 || cnt == 0) return false;
 
-    // Bug #2 Fix: Verified Entryinfo.dat record table starts at offset 2856 (10,680 x 72-byte records).
-    // Each record holds a full ordered sequence pids[0..N-1] (NO 0x80000000 direction bit!) ending at the split exit link.
-    size_t rec_base = 2856;
-    if (rec_base + static_cast<size_t>(cnt) * 72 > mf.size()) {
-        size_t probe = (mf.size() > static_cast<size_t>(cnt) * 72) ? (mf.size() - static_cast<size_t>(cnt) * 72) : 2856;
-        while (probe < mf.size() && (p[probe] == 0xFF || p[probe] == 0x00)) ++probe;
-        rec_base = probe;
-    }
+    // Bug #2 Fix (empirically verified via CEntryInfoMng::loadEntryInfo disassembly & Entryinfo.dat EOF check):
+    // - Offset 0..8: uint32 ver=250, uint32 cnt=10,680
+    // - Offset 8 .. 8 + cnt*72: 72-byte records with pids[10] (40B) FIRST at +0x00 and image_name[32] SECOND at +0x28!
+    // - Offset 8 + cnt*72 .. EOF: magic 0x180930EF + ext_cnt (40) variable-length records (>10 links):
+    //   uint32 pid_cnt + pid_cnt*4B pids + 16B image_name.
+    // All pids[0..N-1] are in REAL FORWARD TRAVEL ORDER: approach link pids[0] -> ... -> exit link pids[N-1].
+    junction_images_.clear();
+    junction_images_by_start_.clear();
+    junction_record_count_ = 0;
+    junction_images_.reserve(cnt + 64);
+    junction_images_by_start_.reserve(cnt / 2 + 64);
 
-    junction_images_.reserve(cnt);
+    auto registerRecord = [&](std::string img_name, std::vector<uint32_t> seq) {
+        if (img_name.empty() || seq.size() < 2) return;
+        const uint64_t final_pair_key =
+            (static_cast<uint64_t>(seq[seq.size() - 2]) << 32) | seq[seq.size() - 1];
+        const uint32_t start_pid = seq.front();
+        EntryJunctionRecord rec{std::move(img_name), std::move(seq)};
+        junction_images_[final_pair_key].push_back(rec);
+        junction_images_by_start_[start_pid].push_back(std::move(rec));
+        junction_record_count_++;
+    };
+
+    const size_t fixed_base = 8;
     for (uint32_t ri = 0; ri < cnt; ++ri) {
-        const size_t off = rec_base + static_cast<size_t>(ri) * 72;
+        const size_t off = fixed_base + static_cast<size_t>(ri) * 72;
         if (off + 72 > mf.size()) break;
 
+        uint32_t raw_pids[10]{};
+        std::memcpy(raw_pids, p + off + 0, 40);
         char name_buf[33]{};
-        std::memcpy(name_buf, p + off, 32);
+        std::memcpy(name_buf, p + off + 40, 32);
         std::string img_name(name_buf);
         if (img_name.empty()) continue;
 
-        uint32_t raw_pids[10]{};
-        std::memcpy(raw_pids, p + off + 32, 40);
         std::vector<uint32_t> seq;
         seq.reserve(10);
         for (int k = 0; k < 10; ++k) {
             if (raw_pids[k] == 0xFFFFFFFFu || raw_pids[k] == 0u) break;
             seq.push_back(raw_pids[k] & 0x7FFFFFFFu);
         }
-        if (seq.size() < 2) continue;
-
-        // Index ONLY by the final split transition (pids[N-2] -> pids[N-1]), NEVER by shared approach prefixes!
-        const uint64_t final_pair_key =
-            (static_cast<uint64_t>(seq[seq.size() - 2]) << 32) | seq[seq.size() - 1];
-        junction_images_[final_pair_key].push_back({std::move(img_name), std::move(seq)});
+        registerRecord(std::move(img_name), std::move(seq));
     }
-    return !junction_images_.empty();
+
+    // Parse extended >10-link complex interchange records at exact tail offset (magic = 0x180930EF)
+    const size_t tail_off = fixed_base + static_cast<size_t>(cnt) * 72;
+    if (tail_off + 8 <= mf.size()) {
+        uint32_t magic = 0, ext_cnt = 0;
+        std::memcpy(&magic, p + tail_off, 4);
+        std::memcpy(&ext_cnt, p + tail_off + 4, 4);
+        if (magic == 0x180930EFu && ext_cnt > 0 && ext_cnt < 100000u) {
+            size_t ep = tail_off + 8;
+            for (uint32_t ei = 0; ei < ext_cnt && ep + 4 <= mf.size(); ++ei) {
+                uint32_t pc = 0;
+                std::memcpy(&pc, p + ep, 4);
+                ep += 4;
+                if (pc == 0 || pc > 128 || ep + static_cast<size_t>(pc) * 4 + 16 > mf.size()) break;
+                std::vector<uint32_t> seq(pc);
+                std::memcpy(seq.data(), p + ep, static_cast<size_t>(pc) * 4);
+                for (auto& pid : seq) pid &= 0x7FFFFFFFu;
+                ep += static_cast<size_t>(pc) * 4;
+                char ename[17]{};
+                std::memcpy(ename, p + ep, 16);
+                ep += 16;
+                registerRecord(std::string(ename), std::move(seq));
+            }
+        }
+    }
+
+    return junction_record_count_ > 0;
 }
 
 bool RoadNetwork::loadTrafficLights(const std::filesystem::path& path, uint32_t total_links,
@@ -174,6 +224,11 @@ bool RoadNetwork::open(const std::filesystem::path& map_root_dir) {
         std::memcpy(&m.node_count, mp + 0x1C, 4);
         std::memcpy(&m.node_offset, mp + 0x20, 4);
         std::memcpy(&m.clink_offset, mp + 0x2C, 4);
+        uint32_t nt_cnts[7]{};
+        std::memcpy(nt_cnts, mp + 0x38, 28);
+        m.noturn_se_count = 0;
+        for (int k = 0; k < 7; ++k) m.noturn_se_count += nt_cnts[k];
+        std::memcpy(&m.noturn_se_offset, mp + 0x54, 4);
         std::memcpy(&m.geom_offset, mp + 0x88, 4);
         m.global_link_base = total_links;
         m.global_node_base = total_raw_nodes;
@@ -446,8 +501,292 @@ bool RoadNetwork::open(const std::filesystem::path& map_root_dir) {
         }
     }
 
+    // Step 5 (Bug #4 Fix): Load net.td time domains and full 2..8-link per-vehicle TNetNoTurn rules
+    loadTimeDomains();
+    loadMultiLinkNoTurns();
+
+    // Step 6 (Bug #16 & Item #11 Fix): Load link-bound net.camera & trace true Section Speed corridors
+    loadNetCameras();
     loaded_ = true;
+    buildSectionSpeedCorridors();
     return true;
+}
+
+void RoadNetwork::loadTimeDomains() {
+    time_domains_.clear();
+    if (!net_vfs_.hasSubfile("net.td")) return;
+    const auto sf = net_vfs_.subfileInfo("net.td");
+    if (sf.size < 8) return;
+    std::vector<uint8_t> buf(sf.size);
+    if (!net_vfs_.readBytes(sf.offset, buf.data(), buf.size())) return;
+    uint32_t ver = 0, cnt = 0;
+    std::memcpy(&ver, buf.data() + 0, 4);
+    std::memcpy(&cnt, buf.data() + 4, 4);
+    if (cnt == 0 || 8ull + static_cast<uint64_t>(cnt) * 12ull > buf.size()) return;
+    time_domains_.resize(cnt);
+    for (uint32_t i = 0; i < cnt; ++i) {
+        const uint8_t* rp = buf.data() + 8 + static_cast<size_t>(i) * 12;
+        uint16_t h[6]{};
+        std::memcpy(h, rp, 12);
+        time_domains_[i] = {h[2], h[3], h[4], h[5]};
+    }
+}
+
+void RoadNetwork::loadMultiLinkNoTurns() {
+    noturn_rules_.clear();
+    noturn_by_exit_.clear();
+    noturn_by_entry_.clear();
+
+    size_t total_est = 0;
+    for (const auto& m : meshes_) total_est += m.noturn_se_count;
+    noturn_rules_.reserve(total_est);
+    noturn_by_exit_.reserve(total_est / 2 + 16);
+    noturn_by_entry_.reserve(total_est / 2 + 16);
+
+    const uint64_t nr_size = net_vfs_.subfileInfo("net.r").size;
+    std::vector<uint8_t> nt_buf;
+
+    for (uint32_t mi = 0; mi < meshes_.size(); ++mi) {
+        const auto& m = meshes_[mi];
+        if (m.noturn_se_count == 0) continue;
+        const size_t bytes = static_cast<size_t>(m.noturn_se_count) * 44u;
+        if (static_cast<uint64_t>(m.noturn_se_offset) + bytes > nr_size) continue;
+        nt_buf.resize(bytes);
+        if (!net_vfs_.readBytes(net_r_vfs_offset_ + m.noturn_se_offset, nt_buf.data(), bytes)) {
+            continue;
+        }
+        for (uint32_t ri = 0; ri < m.noturn_se_count; ++ri) {
+            const uint8_t* rec = nt_buf.data() + static_cast<size_t>(ri) * 44u;
+            const uint8_t len = rec[40];
+            if (len < 2 || len > 8) continue;
+
+            MultiLinkNoTurnRule rule{};
+            rule.length = len;
+            rule.days_mask = rec[41];
+            std::memcpy(&rule.vehicle_prohibit_mask, rec + 42, 2);
+            std::memcpy(rule.td_ids, rec + 32, 8);
+            if (rule.vehicle_prohibit_mask == 0) continue;
+
+            // Empirically verified on Taipei Mesh 588:
+            // rec[0] is the FINAL EXIT link, rec[len-1] is the FIRST ENTRY link;
+            // bit 15 == 1 means forward SE (u->v -> state_dir=0), bit 15 == 0 means reverse ES (v->u -> state_dir=1).
+            bool valid = true;
+            for (uint8_t k = 0; k < len; ++k) {
+                const uint8_t raw_idx = static_cast<uint8_t>(len - 1u - k);
+                uint16_t mesh_i = 0, ldir = 0;
+                std::memcpy(&mesh_i, rec + static_cast<size_t>(raw_idx) * 4u, 2);
+                std::memcpy(&ldir, rec + static_cast<size_t>(raw_idx) * 4u + 2, 2);
+                const uint16_t lid = ldir & 0x7FFFu;
+                const bool fwd_se = (ldir & 0x8000u) != 0;
+                if (mesh_i >= meshes_.size() || lid >= meshes_[mesh_i].link_count) {
+                    valid = false;
+                    break;
+                }
+                const uint32_t gl = meshes_[mesh_i].global_link_base + lid;
+                rule.states[k] = (gl << 1) | (fwd_se ? 0u : 1u);
+            }
+            if (!valid) continue;
+
+            const uint32_t rule_idx = static_cast<uint32_t>(noturn_rules_.size());
+            noturn_rules_.push_back(rule);
+            noturn_by_exit_[rule.states[len - 1]].push_back(rule_idx);
+            noturn_by_entry_[rule.states[0]].push_back(rule_idx);
+        }
+    }
+}
+
+void RoadNetwork::loadNetCameras() {
+    net_cameras_.clear();
+    cameras_by_state_.clear();
+    camera_grid_.clear();
+    if (!net_vfs_.hasSubfile("net.camera")) return;
+
+    const auto sf = net_vfs_.subfileInfo("net.camera");
+    if (sf.size < 16) return;
+    std::vector<uint8_t> buf(sf.size);
+    if (!net_vfs_.readBytes(sf.offset, buf.data(), buf.size())) return;
+
+    uint32_t m_cnt = 0, cam_cnt = 0, bit_bytes = 0;
+    std::memcpy(&m_cnt, buf.data() + 0, 4);
+    std::memcpy(&cam_cnt, buf.data() + 4, 4);
+    std::memcpy(&bit_bytes, buf.data() + 8, 4);
+    const size_t bit_total = ((static_cast<size_t>(bit_bytes) * 2u) + 3u) & ~size_t(3u);
+    const size_t idx_off = 12u + bit_total;
+    const size_t rec_base = idx_off + static_cast<size_t>(m_cnt + 1u) * 4u;
+    if (rec_base + static_cast<size_t>(cam_cnt) * 16u > buf.size()) return;
+
+    net_cameras_.reserve(cam_cnt);
+    cameras_by_state_.reserve(cam_cnt);
+    const uint32_t limit_meshes = std::min<uint32_t>(m_cnt, static_cast<uint32_t>(meshes_.size()));
+
+    for (uint32_t mi = 0; mi < limit_meshes; ++mi) {
+        uint32_t s_idx = 0, e_idx = 0;
+        std::memcpy(&s_idx, buf.data() + idx_off + static_cast<size_t>(mi) * 4u, 4);
+        std::memcpy(&e_idx, buf.data() + idx_off + static_cast<size_t>(mi + 1u) * 4u, 4);
+        if (s_idx >= e_idx || e_idx > cam_cnt) continue;
+        const auto& m = meshes_[mi];
+
+        for (uint32_t ci = s_idx; ci < e_idx; ++ci) {
+            const uint8_t* rp = buf.data() + rec_base + static_cast<size_t>(ci) * 16u;
+            int32_t cx = 0, cy = 0;
+            uint16_t key = 0, h5 = 0;
+            std::memcpy(&cx, rp + 0, 4);
+            std::memcpy(&cy, rp + 4, 4);
+            std::memcpy(&key, rp + 8, 2);
+            std::memcpy(&h5, rp + 10, 2);
+            const uint8_t b12 = rp[12];
+            const uint8_t spd = rp[15];
+
+            const uint16_t lid = key >> 1;
+            const bool fwd_se = (key & 1u) != 0; // Empirically verified: 1 == SE, 0 == ES
+            if (lid >= m.link_count) continue;
+
+            const uint32_t gl = m.global_link_base + lid;
+            const uint32_t cam_idx = static_cast<uint32_t>(net_cameras_.size());
+            NetCameraRecord rec{};
+            rec.camera_id = static_cast<int32_t>(cam_idx + 1u);
+            rec.x = cx;
+            rec.y = cy;
+            rec.global_link_id = gl;
+            rec.dist_along_link_m = h5;
+            rec.cam_type = b12;
+            rec.speed_limit_kmh = spd;
+            rec.forward_se = fwd_se;
+
+            net_cameras_.push_back(rec);
+            const uint32_t st = (gl << 1) | (fwd_se ? 0u : 1u);
+            cameras_by_state_[st].push_back(cam_idx);
+            const int32_t gx = static_cast<int32_t>(std::floor(static_cast<double>(cx) / 1000.0));
+            const int32_t gy = static_cast<int32_t>(std::floor(static_cast<double>(cy) / 1000.0));
+            camera_grid_[makeGridKey(gx, gy)].push_back(cam_idx);
+        }
+    }
+}
+
+void RoadNetwork::buildSectionSpeedCorridors() {
+    section_corridors_.clear();
+    if (net_cameras_.empty()) return;
+
+    // Collect directed states containing a Section Speed END gate (cam_type == 5)
+    std::unordered_map<uint32_t, uint32_t> end_gate_by_state;
+    for (uint32_t i = 0; i < net_cameras_.size(); ++i) {
+        if (net_cameras_[i].cam_type == 5) {
+            const uint32_t st = (net_cameras_[i].global_link_id << 1) | (net_cameras_[i].forward_se ? 0u : 1u);
+            end_gate_by_state[st] = i;
+        }
+    }
+    if (end_gate_by_state.empty()) return;
+
+    // Trace each Section Speed START gate (cam_type == 4) to its matching END gate (cam_type == 5)
+    // along directed road topology (bounded Dijkstra up to 18 km, max 1500 expansions per zone).
+    for (uint32_t ci = 0; ci < net_cameras_.size(); ++ci) {
+        auto& start_cam = net_cameras_[ci];
+        if (start_cam.cam_type != 4) continue;
+
+        const uint32_t start_st = (start_cam.global_link_id << 1) | (start_cam.forward_se ? 0u : 1u);
+        using PQNode = std::pair<double, uint32_t>;
+        std::priority_queue<PQNode, std::vector<PQNode>, std::greater<PQNode>> pq;
+        std::unordered_map<uint32_t, double> best_dist;
+        std::unordered_map<uint32_t, uint32_t> parent;
+
+        best_dist[start_st] = 0.0;
+        parent[start_st] = UINT32_MAX;
+        pq.push({0.0, start_st});
+
+        uint32_t found_end_st = UINT32_MAX;
+        uint32_t pops = 0;
+
+        while (!pq.empty() && pops < 1500u) {
+            const auto [d_so_far, cur_st] = pq.top();
+            pq.pop();
+            auto bd_it = best_dist.find(cur_st);
+            if (bd_it != best_dist.end() && d_so_far > bd_it->second + 1e-3) continue;
+            ++pops;
+
+            if (cur_st != start_st && end_gate_by_state.count(cur_st) > 0) {
+                found_end_st = cur_st;
+                break;
+            }
+            if (d_so_far > 18000.0) continue;
+
+            const uint32_t cur_gl = cur_st >> 1;
+            const bool cur_se = ((cur_st & 1u) == 0);
+            const auto& cur_cl = links_[cur_gl];
+            const uint32_t head_node = cur_se ? cur_cl.v_node : cur_cl.u_node;
+            const auto& nd = nodes_[head_node];
+
+            const auto& cu = nodes_[cur_se ? cur_cl.u_node : cur_cl.v_node];
+            const auto& cv = nodes_[head_node];
+            const double cur_brg = GeoProjection::planarBearingDeg(cu.x, cu.y, cv.x, cv.y);
+
+            for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                const auto& ed = adj_edges_[ei];
+                if (ed.global_link_id == cur_gl) continue;
+                const auto& ncl = links_[ed.global_link_id];
+                if (!(ed.forward_se ? ncl.allowSE() : ncl.allowES())) continue;
+                // Avoid jumping off highways/tunnels into tiny alleys
+                if (cur_cl.frc <= 4 && ncl.frc >= 7) continue;
+
+                const auto& nv = nodes_[ed.to_node];
+                const double nbrg = GeoProjection::planarBearingDeg(cv.x, cv.y, nv.x, nv.y);
+                const double turn_deg = angleDiffDeg(cur_brg, nbrg);
+                if (turn_deg > 115.0) continue;
+
+                const uint32_t next_st = (ed.global_link_id << 1) | (ed.forward_se ? 0u : 1u);
+                // Mild penalty for turning off same road name so corridor stays on main route
+                const double turn_pen = (cur_cl.rname_idx != 0 && cur_cl.rname_idx == ncl.rname_idx)
+                                            ? (turn_deg * 0.5)
+                                            : (turn_deg * 3.0 + 40.0);
+                const double ndist = d_so_far + static_cast<double>(ncl.length_m) + turn_pen;
+                auto it = best_dist.find(next_st);
+                if (it == best_dist.end() || ndist < it->second) {
+                    best_dist[next_st] = ndist;
+                    parent[next_st] = cur_st;
+                    pq.push({ndist, next_st});
+                }
+            }
+        }
+
+        if (found_end_st == UINT32_MAX) continue;
+
+        std::vector<uint32_t> path_states;
+        for (uint32_t s = found_end_st; s != UINT32_MAX; s = parent[s]) {
+            path_states.push_back(s);
+        }
+        std::reverse(path_states.begin(), path_states.end());
+
+        SectionSpeedCorridor corr{};
+        corr.speed_limit_kmh = start_cam.speed_limit_kmh;
+        corr.min_x = INT32_MAX;
+        corr.min_y = INT32_MAX;
+        corr.max_x = INT32_MIN;
+        corr.max_y = INT32_MIN;
+        double real_len = 0.0;
+
+        for (size_t k = 0; k < path_states.size(); ++k) {
+            const uint32_t gl = path_states[k] >> 1;
+            const bool se = ((path_states[k] & 1u) == 0);
+            real_len += static_cast<double>(links_[gl].length_m);
+            auto poly = linkPolyline(gl);
+            if (!se) std::reverse(poly.begin(), poly.end());
+            for (size_t pi = (corr.polyline.empty() ? 0 : 1); pi < poly.size(); ++pi) {
+                const auto& pt = poly[pi];
+                corr.polyline.push_back(pt);
+                const int32_t ix = static_cast<int32_t>(std::floor(pt.x));
+                const int32_t iy = static_cast<int32_t>(std::floor(pt.y));
+                if (ix < corr.min_x) corr.min_x = ix;
+                if (ix > corr.max_x) corr.max_x = ix;
+                if (iy < corr.min_y) corr.min_y = iy;
+                if (iy > corr.max_y) corr.max_y = iy;
+            }
+        }
+        if (corr.polyline.size() >= 2) {
+            const uint16_t clamped_len = static_cast<uint16_t>(std::clamp(real_len, 50.0, 65000.0));
+            corr.length_m = clamped_len;
+            start_cam.zone_length_m = clamped_len;
+            section_corridors_.push_back(std::move(corr));
+        }
+    }
 }
 
 std::string RoadNetwork::roadName(uint32_t rname_idx) const {
@@ -553,6 +892,45 @@ std::string RoadNetwork::findJunctionImageForRoute(
     return best ? best->image_name : std::string{};
 }
 
+std::vector<RouteJunctionMatch> RoadNetwork::findAllJunctionMatchesForRoute(
+    const std::vector<uint32_t>& route_links) const {
+    std::vector<RouteJunctionMatch> matches;
+    if (!loaded_ || route_links.size() < 2) return matches;
+
+    auto pidOf = [&](uint32_t gl) noexcept -> uint32_t {
+        const auto& l = links_[gl];
+        return (static_cast<uint32_t>(l.mesh_id) << 16) | l.local_link_id;
+    };
+
+    for (size_t i = 0; i + 1 < route_links.size(); ++i) {
+        const uint32_t gl0 = route_links[i];
+        if (gl0 >= links_.size()) continue;
+        auto it = junction_images_by_start_.find(pidOf(gl0));
+        if (it == junction_images_by_start_.end()) continue;
+
+        const EntryJunctionRecord* best = nullptr;
+        for (const auto& rec : it->second) {
+            const size_t n = rec.pids.size();
+            if (n < 2 || i + n > route_links.size()) continue;
+            bool ok = true;
+            for (size_t k = 1; k < n; ++k) {
+                const uint32_t rgl = route_links[i + k];
+                if (rgl >= links_.size() || pidOf(rgl) != rec.pids[k]) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok && (!best || n > best->pids.size())) {
+                best = &rec;
+            }
+        }
+        if (best) {
+            matches.push_back({best->image_name, i, i + best->pids.size() - 1});
+        }
+    }
+    return matches;
+}
+
 std::vector<Twd97Coord> RoadNetwork::collectTrafficLightsInTwd97Box(const Twd97Box& box) const {
     std::vector<Twd97Coord> out;
     if (!loaded_) return out;
@@ -589,9 +967,402 @@ std::vector<Twd97Coord> RoadNetwork::collectTrafficLightsInTwd97Box(const Twd97B
     return out;
 }
 
+std::vector<uint32_t> RoadNetwork::collectRoundaboutLinksInTwd97Box(const Twd97Box& box) const {
+    std::vector<uint32_t> out;
+    if (!loaded_) return out;
+
+    const int32_t min_gx = static_cast<int32_t>(std::floor(box.min_x / 1000.0));
+    const int32_t max_gx = static_cast<int32_t>(std::floor(box.max_x / 1000.0));
+    const int32_t min_gy = static_cast<int32_t>(std::floor(box.min_y / 1000.0));
+    const int32_t max_gy = static_cast<int32_t>(std::floor(box.max_y / 1000.0));
+
+    std::unordered_set<uint32_t> seen;
+    for (int32_t gx = min_gx; gx <= max_gx; ++gx) {
+        for (int32_t gy = min_gy; gy <= max_gy; ++gy) {
+            auto it = spatial_grid_.find(makeGridKey(gx, gy));
+            if (it == spatial_grid_.end()) continue;
+            for (uint32_t gl_id : it->second) {
+                const auto& cl = links_[gl_id];
+                if (!cl.isRoundabout()) continue;
+                if (!seen.insert(gl_id).second) continue;
+                const auto& nu = nodes_[cl.u_node];
+                const auto& nv = nodes_[cl.v_node];
+                const double lx0 = std::min(nu.x, nv.x), lx1 = std::max(nu.x, nv.x);
+                const double ly0 = std::min(nu.y, nv.y), ly1 = std::max(nu.y, nv.y);
+                if (lx1 >= box.min_x && lx0 <= box.max_x && ly1 >= box.min_y && ly0 <= box.max_y) {
+                    out.push_back(gl_id);
+                }
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<NetCameraRecord> RoadNetwork::collectNetCamerasInTwd97Box(const Twd97Box& box) const {
+    std::vector<NetCameraRecord> out;
+    if (!loaded_ || net_cameras_.empty()) return out;
+
+    const int32_t min_gx = static_cast<int32_t>(std::floor(box.min_x / 1000.0));
+    const int32_t max_gx = static_cast<int32_t>(std::floor(box.max_x / 1000.0));
+    const int32_t min_gy = static_cast<int32_t>(std::floor(box.min_y / 1000.0));
+    const int32_t max_gy = static_cast<int32_t>(std::floor(box.max_y / 1000.0));
+
+    for (int32_t gx = min_gx; gx <= max_gx; ++gx) {
+        for (int32_t gy = min_gy; gy <= max_gy; ++gy) {
+            auto it = camera_grid_.find(makeGridKey(gx, gy));
+            if (it == camera_grid_.end()) continue;
+            for (uint32_t idx : it->second) {
+                const auto& cam = net_cameras_[idx];
+                if (cam.x >= box.min_x && cam.x <= box.max_x &&
+                    cam.y >= box.min_y && cam.y <= box.max_y) {
+                    out.push_back(cam);
+                }
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<NetCameraMatch> RoadNetwork::findCamerasAlongRoute(
+    uint32_t current_link_id,
+    bool current_forward_se,
+    double fraction_along_link,
+    const std::vector<uint32_t>& route_links,
+    size_t start_route_idx,
+    double lookahead_m) const {
+    std::vector<NetCameraMatch> out;
+    if (!loaded_ || net_cameras_.empty() || route_links.empty() || start_route_idx >= route_links.size()) {
+        return out;
+    }
+
+    // Helper: fraction [0, 1] along link in TRAVEL direction where (cam.x, cam.y) projects
+    auto cameraTravelFraction = [&](uint32_t gl, bool fwd_se, int32_t cx, int32_t cy) -> double {
+        const auto& cl = links_[gl];
+        const auto& n0 = nodes_[fwd_se ? cl.u_node : cl.v_node];
+        const auto& n1 = nodes_[fwd_se ? cl.v_node : cl.u_node];
+        const double vx = static_cast<double>(n1.x - n0.x);
+        const double vy = static_cast<double>(n1.y - n0.y);
+        const double l2 = vx * vx + vy * vy;
+        if (l2 < 1e-3) return 0.5;
+        const double t = ((static_cast<double>(cx - n0.x) * vx) + (static_cast<double>(cy - n0.y) * vy)) / l2;
+        return std::clamp(t, 0.0, 1.0);
+    };
+
+    double accum_m = 0.0;
+    std::unordered_set<int32_t> seen_ids;
+
+    for (size_t i = start_route_idx; i < route_links.size() && accum_m <= lookahead_m; ++i) {
+        const uint32_t gl = route_links[i];
+        if (gl >= links_.size()) break;
+        const auto& cl = links_[gl];
+
+        // Infer exact travel direction along route_links[i] from shared node with neighbor link
+        bool fwd_se = (i == start_route_idx && gl == current_link_id) ? current_forward_se : cl.allowSE();
+        if (i + 1 < route_links.size() && route_links[i + 1] < links_.size()) {
+            const auto& nxt = links_[route_links[i + 1]];
+            const bool v_touches = (cl.v_node == nxt.u_node || cl.v_node == nxt.v_node);
+            const bool u_touches = (cl.u_node == nxt.u_node || cl.u_node == nxt.v_node);
+            if (v_touches && !u_touches) fwd_se = true;
+            else if (u_touches && !v_touches) fwd_se = false;
+        } else if (i > start_route_idx && route_links[i - 1] < links_.size()) {
+            const auto& prv = links_[route_links[i - 1]];
+            const bool u_touches = (cl.u_node == prv.u_node || cl.u_node == prv.v_node);
+            const bool v_touches = (cl.v_node == prv.u_node || cl.v_node == prv.v_node);
+            if (u_touches && !v_touches) fwd_se = true;
+            else if (v_touches && !u_touches) fwd_se = false;
+        }
+
+        const double veh_travel_frac = (i == start_route_idx && gl == current_link_id)
+                                           ? (fwd_se ? std::clamp(fraction_along_link, 0.0, 1.0)
+                                                     : std::clamp(1.0 - fraction_along_link, 0.0, 1.0))
+                                           : 0.0;
+
+        const uint32_t st = (gl << 1) | (fwd_se ? 0u : 1u);
+        auto it = cameras_by_state_.find(st);
+        if (it != cameras_by_state_.end()) {
+            for (uint32_t cam_idx : it->second) {
+                const auto& cam = net_cameras_[cam_idx];
+                // Skip Section Speed END gates (cam_type == 5) as approaching alerts; keep all active enforcement!
+                if (cam.cam_type == 5) continue;
+                const double cam_frac = cameraTravelFraction(gl, fwd_se, cam.x, cam.y);
+                const double dist_on_link = (cam_frac - veh_travel_frac) * static_cast<double>(cl.length_m);
+                if (i == start_route_idx && dist_on_link < -6.0) continue; // Already passed!
+                const double total_d = std::max(1.0, accum_m + std::max(0.0, dist_on_link));
+                if (total_d <= lookahead_m && seen_ids.insert(cam.camera_id).second) {
+                    out.push_back({cam, total_d});
+                }
+            }
+        }
+
+        accum_m += (1.0 - veh_travel_frac) * static_cast<double>(cl.length_m);
+    }
+
+    std::sort(out.begin(), out.end(), [](const NetCameraMatch& a, const NetCameraMatch& b) {
+        return a.distance_m < b.distance_m;
+    });
+    return out;
+}
+
+std::vector<NetCameraMatch> RoadNetwork::findCamerasAlongRoadCorridor(
+    uint32_t start_link_id,
+    bool start_forward_se,
+    double fraction_along_link,
+    double lookahead_m) const {
+    std::vector<NetCameraMatch> out;
+    if (!loaded_ || net_cameras_.empty() || start_link_id >= links_.size()) return out;
+
+    const auto& start_cl = links_[start_link_id];
+    const bool start_elevated = start_cl.isElevated();
+    const bool start_fast = start_cl.isFastLane();
+    const bool start_slow = start_cl.isSlowLane();
+
+    auto cameraTravelFraction = [&](uint32_t gl, bool fwd_se, int32_t cx, int32_t cy) -> double {
+        const auto& cl = links_[gl];
+        const auto& n0 = nodes_[fwd_se ? cl.u_node : cl.v_node];
+        const auto& n1 = nodes_[fwd_se ? cl.v_node : cl.u_node];
+        const double vx = static_cast<double>(n1.x - n0.x);
+        const double vy = static_cast<double>(n1.y - n0.y);
+        const double l2 = vx * vx + vy * vy;
+        if (l2 < 1e-3) return 0.5;
+        const double t = ((static_cast<double>(cx - n0.x) * vx) + (static_cast<double>(cy - n0.y) * vy)) / l2;
+        return std::clamp(t, 0.0, 1.0);
+    };
+
+    uint32_t cur_gl = start_link_id;
+    bool cur_se = start_forward_se;
+    double accum_m = 0.0;
+    std::unordered_set<uint32_t> visited_states;
+    std::unordered_set<int32_t> seen_ids;
+
+    for (int hop = 0; hop < 40 && accum_m <= lookahead_m; ++hop) {
+        const uint32_t cur_st = (cur_gl << 1) | (cur_se ? 0u : 1u);
+        if (!visited_states.insert(cur_st).second) break;
+
+        const auto& cur_cl = links_[cur_gl];
+        const double veh_travel_frac = (hop == 0)
+                                           ? (cur_se ? std::clamp(fraction_along_link, 0.0, 1.0)
+                                                     : std::clamp(1.0 - fraction_along_link, 0.0, 1.0))
+                                           : 0.0;
+
+        auto it = cameras_by_state_.find(cur_st);
+        if (it != cameras_by_state_.end()) {
+            for (uint32_t cam_idx : it->second) {
+                const auto& cam = net_cameras_[cam_idx];
+                if (cam.cam_type == 5) continue;
+                const double cam_frac = cameraTravelFraction(cur_gl, cur_se, cam.x, cam.y);
+                const double dist_on_link = (cam_frac - veh_travel_frac) * static_cast<double>(cur_cl.length_m);
+                if (hop == 0 && dist_on_link < -6.0) continue;
+                const double total_d = std::max(1.0, accum_m + std::max(0.0, dist_on_link));
+                if (total_d <= lookahead_m && seen_ids.insert(cam.camera_id).second) {
+                    out.push_back({cam, total_d});
+                }
+            }
+        }
+
+        accum_m += (1.0 - veh_travel_frac) * static_cast<double>(cur_cl.length_m);
+        if (accum_m > lookahead_m) break;
+
+        // Pick the single straightest topological continuation preserving road layer & fast/slow lane!
+        const uint32_t head_node = cur_se ? cur_cl.v_node : cur_cl.u_node;
+        const auto& tail_nd = nodes_[cur_se ? cur_cl.u_node : cur_cl.v_node];
+        const auto& head_nd = nodes_[head_node];
+        const double cur_brg = GeoProjection::planarBearingDeg(tail_nd.x, tail_nd.y, head_nd.x, head_nd.y);
+
+        uint32_t best_next_gl = UINT32_MAX;
+        bool best_next_se = true;
+        double best_score = 1e9;
+
+        for (uint32_t ei = head_nd.adj_begin; ei < head_nd.adj_end; ++ei) {
+            const auto& ed = adj_edges_[ei];
+            if (ed.global_link_id == cur_gl) continue;
+            const auto& ncl = links_[ed.global_link_id];
+            if (!(ed.forward_se ? ncl.allowSE() : ncl.allowES())) continue;
+
+            // Strict Bug #16 lane & elevation isolation:
+            // Never jump between elevated viaduct and surface road (unless entering/exiting ramp),
+            // and NEVER jump between fast lane (facil=12) and slow lane (facil=13)!
+            if (ncl.isElevated() != start_elevated && !ncl.isRamp() && !cur_cl.isRamp()) continue;
+            if (start_fast && ncl.isSlowLane()) continue;
+            if (start_slow && ncl.isFastLane()) continue;
+
+            const auto& next_nd = nodes_[ed.to_node];
+            const double next_brg = GeoProjection::planarBearingDeg(head_nd.x, head_nd.y, next_nd.x, next_nd.y);
+            const double abs_d = angleDiffDeg(cur_brg, next_brg);
+            const bool same_name = (cur_cl.rname_idx != 0 && ncl.rname_idx == cur_cl.rname_idx);
+            const double max_allowed_turn = same_name ? 45.0 : 28.0;
+            if (abs_d > max_allowed_turn) continue;
+
+            double score = abs_d;
+            if (same_name) score -= 18.0;
+            if (ncl.rawFacilityCode() == cur_cl.rawFacilityCode()) score -= 8.0;
+            if (ncl.frc == cur_cl.frc) score -= 5.0;
+            if (score < best_score) {
+                best_score = score;
+                best_next_gl = ed.global_link_id;
+                best_next_se = ed.forward_se;
+            }
+        }
+
+        if (best_next_gl == UINT32_MAX) break;
+        cur_gl = best_next_gl;
+        cur_se = best_next_se;
+    }
+
+    std::sort(out.begin(), out.end(), [](const NetCameraMatch& a, const NetCameraMatch& b) {
+        return a.distance_m < b.distance_m;
+    });
+    return out;
+}
+
+std::vector<uint32_t> RoadNetwork::findParallelSameNameLinks(
+    uint32_t global_link_id, double x_m, double y_m, double radius_m) const {
+    std::vector<std::pair<double, uint32_t>> cands;
+    if (!loaded_ || global_link_id >= links_.size()) return {};
+    const uint32_t target_rname = links_[global_link_id].rname_idx;
+    if (target_rname == 0) return {};
+
+    const int32_t cx = static_cast<int32_t>(std::floor(x_m / 1000.0));
+    const int32_t cy = static_cast<int32_t>(std::floor(y_m / 1000.0));
+    std::unordered_set<uint32_t> seen;
+    seen.insert(global_link_id);
+
+    for (int32_t dx = -1; dx <= 1; ++dx) {
+        for (int32_t dy = -1; dy <= 1; ++dy) {
+            auto it = spatial_grid_.find(makeGridKey(cx + dx, cy + dy));
+            if (it == spatial_grid_.end()) continue;
+            for (uint32_t gl : it->second) {
+                if (!seen.insert(gl).second) continue;
+                const auto& cl = links_[gl];
+                if (cl.rname_idx != target_rname) continue;
+                const auto& nu = nodes_[cl.u_node];
+                const auto& nv = nodes_[cl.v_node];
+                const double vx = static_cast<double>(nv.x - nu.x);
+                const double vy = static_cast<double>(nv.y - nu.y);
+                const double l2 = vx * vx + vy * vy;
+                const double t = (l2 > 1e-3) ? std::clamp(((x_m - nu.x) * vx + (y_m - nu.y) * vy) / l2, 0.0, 1.0) : 0.0;
+                const double d = std::hypot(x_m - (nu.x + t * vx), y_m - (nu.y + t * vy));
+                if (d <= radius_m) {
+                    cands.push_back({d, gl});
+                }
+            }
+        }
+    }
+    std::sort(cands.begin(), cands.end());
+    std::vector<uint32_t> out;
+    out.reserve(cands.size());
+    for (const auto& [d, gl] : cands) out.push_back(gl);
+    return out;
+}
+
 bool RoadNetwork::isTurnProhibited(uint32_t in_global_link, uint32_t out_global_link, uint32_t /*via_node*/) const noexcept {
     const uint64_t key = (static_cast<uint64_t>(in_global_link) << 32) | out_global_link;
     return prohibited_turns_.find(key) != prohibited_turns_.end();
+}
+
+bool RoadNetwork::isTimeDomainActive(uint16_t td_id, uint16_t mmdd, uint16_t hhmm) const noexcept {
+    if (td_id >= time_domains_.size()) return true;
+    const auto& td = time_domains_[td_id];
+    const bool date_ok = (td.start_mmdd <= td.end_mmdd)
+                             ? (mmdd >= td.start_mmdd && mmdd <= td.end_mmdd)
+                             : (mmdd >= td.start_mmdd || mmdd <= td.end_mmdd);
+    if (!date_ok) return false;
+    const bool time_ok = (td.start_hhmm <= td.end_hhmm)
+                             ? (hhmm >= td.start_hhmm && hhmm <= td.end_hhmm)
+                             : (hhmm >= td.start_hhmm || hhmm <= td.end_hhmm);
+    return time_ok;
+}
+
+bool RoadNetwork::isRuleActiveForVehicleAndTime(
+    const MultiLinkNoTurnRule& rule, VehicleType vt,
+    uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const noexcept {
+    uint16_t vbit = 0x001u;
+    if (vt == VehicleType::BigBike) vbit = 0x002u;
+    else if (vt == VehicleType::Scooter) vbit = 0x004u;
+    if ((rule.vehicle_prohibit_mask & vbit) == 0) return false;
+
+    if (rule.days_mask != 0 && rule.days_mask != 0x7Fu && (rule.days_mask & weekday_bit) == 0) {
+        return false;
+    }
+    bool has_any_td = false;
+    for (int k = 0; k < 4; ++k) {
+        if (rule.td_ids[k] != 0) {
+            has_any_td = true;
+            if (isTimeDomainActive(rule.td_ids[k], mmdd, hhmm)) return true;
+        }
+    }
+    return !has_any_td;
+}
+
+bool RoadNetwork::isForwardSequenceProhibited(
+    uint32_t next_state, const uint32_t* rev_prev_states, size_t prev_count,
+    VehicleType vt, uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const noexcept {
+    auto it = noturn_by_exit_.find(next_state);
+    if (it == noturn_by_exit_.end()) return false;
+    for (uint32_t rule_idx : it->second) {
+        const auto& r = noturn_rules_[rule_idx];
+        const size_t need_prev = static_cast<size_t>(r.length) - 1u;
+        if (need_prev > prev_count) continue;
+        bool match = true;
+        for (size_t k = 0; k < need_prev; ++k) {
+            if (rev_prev_states[k] != r.states[need_prev - 1u - k]) {
+                match = false;
+                break;
+            }
+        }
+        if (match && isRuleActiveForVehicleAndTime(r, vt, mmdd, hhmm, weekday_bit)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool RoadNetwork::isBackwardSequenceProhibited(
+    uint32_t prev_state, const uint32_t* fwd_next_states, size_t next_count,
+    VehicleType vt, uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const noexcept {
+    auto it = noturn_by_entry_.find(prev_state);
+    if (it == noturn_by_entry_.end()) return false;
+    for (uint32_t rule_idx : it->second) {
+        const auto& r = noturn_rules_[rule_idx];
+        const size_t need_next = static_cast<size_t>(r.length) - 1u;
+        if (need_next > next_count) continue;
+        bool match = true;
+        for (size_t k = 0; k < need_next; ++k) {
+            if (fwd_next_states[k] != r.states[k + 1u]) {
+                match = false;
+                break;
+            }
+        }
+        if (match && isRuleActiveForVehicleAndTime(r, vt, mmdd, hhmm, weekday_bit)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool RoadNetwork::hasProhibitedSubsequence(
+    const uint32_t* states, size_t count,
+    VehicleType vt, uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const noexcept {
+    if (count < 2) return false;
+    for (size_t end_i = 1; end_i < count; ++end_i) {
+        auto it = noturn_by_exit_.find(states[end_i]);
+        if (it == noturn_by_exit_.end()) continue;
+        for (uint32_t rule_idx : it->second) {
+            const auto& r = noturn_rules_[rule_idx];
+            if (r.length > end_i + 1) continue;
+            const size_t start_i = end_i + 1 - r.length;
+            bool match = true;
+            for (uint8_t k = 0; k < r.length; ++k) {
+                if (states[start_i + k] != r.states[k]) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match && isRuleActiveForVehicleAndTime(r, vt, mmdd, hhmm, weekday_bit)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
@@ -723,6 +1494,9 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
                 if (score < best_score) {
                     best_score = score;
                     best.global_link_id = gl_id;
+                    best.mesh_id = cl.mesh_id;
+                    best.local_link_id = cl.local_link_id;
+                    best.link_length_m = cl.length_m;
                     best.projected_pt = best_pt;
                     best.distance_m = dist;
                     best.fraction_along_link = (total_poly_len > 1e-3)
@@ -738,6 +1512,59 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
     if (!found) return std::nullopt;
     best.has_parallel_elevated_or_surface = (seen_elevated_near && seen_surface_near);
     return best;
+}
+
+std::vector<RoadSnapResult> RoadNetwork::collectCandidateSnaps(
+    double x_m, double y_m, VehicleType vt, RoadLayerFilter layer_filter,
+    double max_search_radius_m, bool unlock_bigbike_freeway, size_t max_candidates) const {
+    std::vector<RoadSnapResult> cands;
+    if (!loaded_ || max_candidates == 0) return cands;
+
+    const int32_t cx = static_cast<int32_t>(std::floor(x_m / 1000.0));
+    const int32_t cy = static_cast<int32_t>(std::floor(y_m / 1000.0));
+    std::unordered_set<uint32_t> visited;
+
+    for (int32_t dx = -1; dx <= 1; ++dx) {
+        for (int32_t dy = -1; dy <= 1; ++dy) {
+            auto it = spatial_grid_.find(makeGridKey(cx + dx, cy + dy));
+            if (it == spatial_grid_.end()) continue;
+            for (uint32_t gl_id : it->second) {
+                if (!visited.insert(gl_id).second) continue;
+                const auto& cl = links_[gl_id];
+                if (!cl.allowSE() && !cl.allowES()) continue;
+                if (!cl.isVehicleAllowed(vt, unlock_bigbike_freeway)) continue;
+                if (layer_filter == RoadLayerFilter::ElevatedOnly && !cl.isElevated()) continue;
+                if (layer_filter == RoadLayerFilter::SurfaceOnly && cl.isElevated()) continue;
+
+                const auto& nu = nodes_[cl.u_node];
+                const auto& nv = nodes_[cl.v_node];
+                const double vx = static_cast<double>(nv.x - nu.x);
+                const double vy = static_cast<double>(nv.y - nu.y);
+                const double l2 = vx * vx + vy * vy;
+                const double t = (l2 > 1e-6) ? std::clamp(((x_m - nu.x) * vx + (y_m - nu.y) * vy) / l2, 0.0, 1.0) : 0.0;
+                const double px = nu.x + t * vx;
+                const double py = nu.y + t * vy;
+                const double dist = std::hypot(x_m - px, y_m - py);
+                if (dist > max_search_radius_m) continue;
+
+                RoadSnapResult sr{};
+                sr.global_link_id = gl_id;
+                sr.mesh_id = cl.mesh_id;
+                sr.local_link_id = cl.local_link_id;
+                sr.link_length_m = cl.length_m;
+                sr.projected_pt = {px, py};
+                sr.distance_m = dist;
+                sr.fraction_along_link = t;
+                sr.snapped_forward_se = cl.allowSE();
+                cands.push_back(sr);
+            }
+        }
+    }
+    std::sort(cands.begin(), cands.end(), [](const RoadSnapResult& a, const RoadSnapResult& b) {
+        return a.distance_m < b.distance_m;
+    });
+    if (cands.size() > max_candidates) cands.resize(max_candidates);
+    return cands;
 }
 
 } // namespace nkmap

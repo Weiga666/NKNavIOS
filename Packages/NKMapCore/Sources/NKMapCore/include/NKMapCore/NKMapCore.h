@@ -18,6 +18,7 @@
 namespace nkmap {
 
 using ByteVector = std::vector<uint8_t>;
+using LinkIdVector = std::vector<uint32_t>;
 
 // Safe Swift 6 C++ Interop bulk byte copy without exposing an interior pointer (`SWIFT_RETURNS_INDEPENDENT_VALUE` safe)
 inline void copyBytesOut(const ByteVector& src, uint8_t* dst, size_t count) noexcept {
@@ -75,6 +76,19 @@ public:
     // Speed Camera Alerts & TripBlackBox Virtual Gate Pass-Through Speed Telemetry
     std::vector<ApproachingCameraAlert> getApproachingCameras(Wgs84Coord pos, double heading_deg,
                                                               double speed_kmh, double lookahead_m = 800.0) const;
+    // Bug #16 Fix: Strictly road-link, lane-class (快/慢車道, 高架/平面) & direction-bound camera alerts from net.camera
+    std::vector<ApproachingCameraAlert> getApproachingCamerasOnRoad(uint32_t snapped_link_id,
+                                                                    bool snapped_forward_se,
+                                                                    double fraction_along_link,
+                                                                    double speed_kmh,
+                                                                    double lookahead_m = 850.0) const;
+    std::vector<ApproachingCameraAlert> getApproachingCamerasAlongRoute(uint32_t snapped_link_id,
+                                                                        bool snapped_forward_se,
+                                                                        double fraction_along_link,
+                                                                        const LinkIdVector& route_links,
+                                                                        size_t start_route_idx,
+                                                                        double speed_kmh,
+                                                                        double lookahead_m = 850.0) const;
     std::vector<VirtualGatePassEvent> evaluateVirtualGate(
         Wgs84Coord prev_pos, double prev_time_sec, double prev_speed_kmh,
         Wgs84Coord curr_pos, double curr_time_sec, double curr_speed_kmh) const;

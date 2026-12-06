@@ -459,6 +459,7 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
 
     MvtLayerBuilder polygons_layer("polygons", extent);
     MvtLayerBuilder boundaries_layer("boundaries", extent);
+    MvtLayerBuilder section_zones_layer("section_zones", extent);
     MvtLayerBuilder roads_layer("roads", extent);
     MvtLayerBuilder buildings_layer("buildings", extent);
     MvtLayerBuilder labels_layer("road_labels", extent);
@@ -468,6 +469,7 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
     const uint32_t poly_k_class = polygons_layer.internKey("class");
     const uint32_t poly_k_style = polygons_layer.internKey("style");
     const uint32_t bnd_k_class = boundaries_layer.internKey("class");
+    const uint32_t sec_k_spd = section_zones_layer.internKey("speed_limit");
     const uint32_t road_k_class = roads_layer.internKey("class");
     const uint32_t road_k_style = roads_layer.internKey("style");
     const uint32_t road_k_rank = roads_layer.internKey("rank");
@@ -479,6 +481,18 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
     const uint32_t cam_k_spd = cameras_layer.internKey("speed_limit");
     const uint32_t cam_k_lbl = cameras_layer.internKey("label");
     const uint32_t tl_k_kind = lights_layer.internKey("kind");
+
+    // Bug #8 Fix: Expand query bounding box by the exact 256px MVT guard-band ratio in TWD97 meters
+    // so thick road arcs & roundabouts crossing 500m map.tzip tile borders are NEVER clipped at seams!
+    const double guard_ratio = 256.0 / static_cast<double>(extent);
+    const double pad_x_m = std::max(40.0, (bbox.max_x - bbox.min_x) * guard_ratio);
+    const double pad_y_m = std::max(40.0, (bbox.max_y - bbox.min_y) * guard_ratio);
+    const Twd97Box query_bbox{
+        bbox.min_x - pad_x_m,
+        bbox.min_y - pad_y_m,
+        bbox.max_x + pad_x_m,
+        bbox.max_y + pad_y_m
+    };
 
     auto toTilePx = [&](float rel_x, float rel_y, int32_t ox, int32_t oy) -> std::pair<int32_t, int32_t> {
         const double tx_m = static_cast<double>(ox) + static_cast<double>(rel_x);
@@ -517,8 +531,10 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
             return;
         }
         if (raw == "SROAD") {
+            // Bug #15 Fix: SROAD in map.tzip is service alley / narrow lane (e.g. 通化街/文昌街 side alleys),
+            // NOT a rank-6 urban boulevard! Assigning rank = 9 renders it cleanly at hairline alley tier (z >= 15).
             norm_cls = "SROAD";
-            rank = 6;
+            rank = 9;
             return;
         }
         norm_cls = raw;
@@ -539,13 +555,16 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
         (z >= 10) ? 4 :
         (z >= 8)  ? 2 : 1;
 
-    // 1. Decode intersecting map.tzip tiles at the matching zoom LOD
+    // Bug #15 Fix: Per-tile road label deduplication grid (prevents dense stacked duplicate road names!)
+    std::unordered_map<std::string, std::vector<std::pair<int32_t, int32_t>>> emitted_label_positions;
+
+    // 1. Decode intersecting map.tzip tiles at the matching zoom LOD (using guard-band expanded query_bbox!)
     const size_t map_lvl = selectMapLevelForZoom(z, map_archive_.levels.size());
     const double map_tsz = static_cast<double>(map_archive_.levels[map_lvl].tile_size_m);
-    const int32_t min_mtx = static_cast<int32_t>(std::floor((bbox.min_x - map_archive_.origin_x) / map_tsz));
-    const int32_t max_mtx = static_cast<int32_t>(std::floor((bbox.max_x - map_archive_.origin_x) / map_tsz));
-    const int32_t min_mty = static_cast<int32_t>(std::floor((bbox.min_y - map_archive_.origin_y) / map_tsz));
-    const int32_t max_mty = static_cast<int32_t>(std::floor((bbox.max_y - map_archive_.origin_y) / map_tsz));
+    const int32_t min_mtx = static_cast<int32_t>(std::floor((query_bbox.min_x - map_archive_.origin_x) / map_tsz));
+    const int32_t max_mtx = static_cast<int32_t>(std::floor((query_bbox.max_x - map_archive_.origin_x) / map_tsz));
+    const int32_t min_mty = static_cast<int32_t>(std::floor((query_bbox.min_y - map_archive_.origin_y) / map_tsz));
+    const int32_t max_mty = static_cast<int32_t>(std::floor((query_bbox.max_y - map_archive_.origin_y) / map_tsz));
 
     std::vector<uint8_t> raw_tile;
     for (int32_t mtx = min_mtx; mtx <= max_mtx; ++mtx) {
@@ -699,8 +718,28 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                         p += 12; // dir_x, dir_y, seg_len
 
                         auto pt = toTilePx(lx, ly, map_archive_.origin_x, map_archive_.origin_y);
-                        if (!text.empty() && pt.first >= 0 && pt.first <= static_cast<int32_t>(extent) &&
-                            pt.second >= 0 && pt.second <= static_cast<int32_t>(extent)) {
+                        if (!text.empty() && pt.first >= 120 && pt.first <= static_cast<int32_t>(extent) - 120 &&
+                            pt.second >= 120 && pt.second <= static_cast<int32_t>(extent) - 120) {
+                            // Suppress noisy alley labels ("巷" / "弄") when zoomed out (z <= 14)
+                            if (z <= 14 && (text.find("\xE5\xB7\xB7") != std::string::npos ||
+                                            text.find("\xE5\xBC\x84") != std::string::npos)) {
+                                continue;
+                            }
+                            // Deduplicate repeated identical road names within minimum pixel spacing
+                            const int32_t min_sep = (z >= 16) ? 900 : 1450;
+                            auto& prev_pts = emitted_label_positions[text];
+                            bool too_close = false;
+                            for (const auto& pp : prev_pts) {
+                                const int32_t ddx = pt.first - pp.first;
+                                const int32_t ddy = pt.second - pp.second;
+                                if (ddx * ddx + ddy * ddy < min_sep * min_sep) {
+                                    too_close = true;
+                                    break;
+                                }
+                            }
+                            if (too_close) continue;
+                            prev_pts.push_back(pt);
+
                             // Convert TWD97 (X-right, Y-up) tangent vector to screen clockwise angle
                             const float angle_deg = static_cast<float>(std::atan2(-dir_y, dir_x) * (180.0 / 3.14159265358979323846));
                             const std::vector<uint32_t> tags = {
@@ -715,13 +754,82 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
         }
     }
 
+    // 1b. Bug #8 Fix: Overlay complete net.r roundabout links (facil_type == 7, e.g. 仁愛圓環) at z >= 14
+    // so every traffic circle forms a 100% closed ring even where map.tzip splits outer arcs across ROAD_0/VD8!
+    if (z >= 14 && network != nullptr && network->isOpen()) {
+        const auto rb_links = network->collectRoundaboutLinksInTwd97Box(query_bbox);
+        for (uint32_t gl_id : rb_links) {
+            const auto& cl = network->link(gl_id);
+            const auto poly = network->linkPolyline(gl_id);
+            if (poly.size() < 2) continue;
+
+            std::vector<std::pair<int32_t, int32_t>> pts;
+            pts.reserve(poly.size());
+            int32_t f_min_x = INT32_MAX, f_max_x = INT32_MIN;
+            int32_t f_min_y = INT32_MAX, f_max_y = INT32_MIN;
+            for (const auto& c : poly) {
+                const Wgs84Coord ll = GeoProjection::twd97ToWgs84(c.x, c.y);
+                int32_t px = 0, py = 0;
+                GeoProjection::wgs84ToTileLocal(ll.lon, ll.lat, z, tile_x, tile_y, extent, px, py);
+                if (px < f_min_x) f_min_x = px;
+                if (px > f_max_x) f_max_x = px;
+                if (py < f_min_y) f_min_y = py;
+                if (py > f_max_y) f_max_y = py;
+                pts.push_back({px, py});
+            }
+            if (f_max_x >= clip_min && f_min_x <= clip_max &&
+                f_max_y >= clip_min && f_min_y <= clip_max) {
+                const int64_t rb_rank = std::clamp<int64_t>(cl.frc, 0, 6);
+                const std::string cls = "ROAD" + std::to_string(rb_rank);
+                const std::vector<uint32_t> tags = {
+                    road_k_class, roads_layer.internString(cls),
+                    road_k_style, roads_layer.internInt(0),
+                    road_k_rank, roads_layer.internInt(rb_rank)
+                };
+                roads_layer.addLineStringFeature(pts, tags);
+            }
+        }
+    }
+
+    // 1c. Item #11 Enhancement: Emit subtle Section Speed Enforcement corridors ("section_zones", z >= 11)
+    if (z >= 11 && network != nullptr && network->isOpen()) {
+        for (const auto& corr : network->sectionCorridors()) {
+            if (corr.max_x < query_bbox.min_x || corr.min_x > query_bbox.max_x ||
+                corr.max_y < query_bbox.min_y || corr.min_y > query_bbox.max_y) {
+                continue;
+            }
+            std::vector<std::pair<int32_t, int32_t>> pts;
+            pts.reserve(corr.polyline.size());
+            int32_t f_min_x = INT32_MAX, f_max_x = INT32_MIN;
+            int32_t f_min_y = INT32_MAX, f_max_y = INT32_MIN;
+            for (const auto& c : corr.polyline) {
+                const Wgs84Coord ll = GeoProjection::twd97ToWgs84(c.x, c.y);
+                int32_t px = 0, py = 0;
+                GeoProjection::wgs84ToTileLocal(ll.lon, ll.lat, z, tile_x, tile_y, extent, px, py);
+                if (px < f_min_x) f_min_x = px;
+                if (px > f_max_x) f_max_x = px;
+                if (py < f_min_y) f_min_y = py;
+                if (py > f_max_y) f_max_y = py;
+                pts.push_back({px, py});
+            }
+            if (pts.size() >= 2 &&
+                f_max_x >= clip_min && f_min_x <= clip_max &&
+                f_max_y >= clip_min && f_min_y <= clip_max) {
+                const std::vector<uint32_t> tags = {
+                    sec_k_spd, section_zones_layer.internInt(static_cast<int64_t>(corr.speed_limit_kmh))
+                };
+                section_zones_layer.addLineStringFeature(pts, tags);
+            }
+        }
+    }
+
     // 2. Decode 3D Extruded Buildings from city.tzip (lvl 0 = 500m) when z >= 15
     if (z >= 15 && !city_archive_.levels.empty()) {
         const double c_tsz = static_cast<double>(city_archive_.levels[0].tile_size_m);
-        const int32_t min_ctx = static_cast<int32_t>(std::floor((bbox.min_x - city_archive_.origin_x) / c_tsz));
-        const int32_t max_ctx = static_cast<int32_t>(std::floor((bbox.max_x - city_archive_.origin_x) / c_tsz));
-        const int32_t min_cty = static_cast<int32_t>(std::floor((bbox.min_y - city_archive_.origin_y) / c_tsz));
-        const int32_t max_cty = static_cast<int32_t>(std::floor((bbox.max_y - city_archive_.origin_y) / c_tsz));
+        const int32_t min_ctx = static_cast<int32_t>(std::floor((query_bbox.min_x - city_archive_.origin_x) / c_tsz));
+        const int32_t max_ctx = static_cast<int32_t>(std::floor((query_bbox.max_x - city_archive_.origin_x) / c_tsz));
+        const int32_t min_cty = static_cast<int32_t>(std::floor((query_bbox.min_y - city_archive_.origin_y) / c_tsz));
+        const int32_t max_cty = static_cast<int32_t>(std::floor((query_bbox.max_y - city_archive_.origin_y) / c_tsz));
 
         for (int32_t ctx = min_ctx; ctx <= max_ctx; ++ctx) {
             for (int32_t cty = min_cty; cty <= max_cty; ++cty) {
@@ -797,30 +905,73 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
         }
     }
 
-    // 3. Bug #11 Fix: Emit all Speed Cameras / Tech Enforcement markers from pNavi_sl.cpf (z >= 12)
-    if (z >= 12 && cameras != nullptr && cameras->isOpen()) {
-        const auto cams_in_tile = cameras->findInTwd97Box(bbox);
-        for (const auto& cam : cams_in_tile) {
-            int32_t px = 0, py = 0;
-            GeoProjection::wgs84ToTileLocal(cam.wgs84.lon, cam.wgs84.lat, z, tile_x, tile_y, extent, px, py);
-            if (px < 0 || px > static_cast<int32_t>(extent) ||
-                py < 0 || py > static_cast<int32_t>(extent)) {
-                continue;
+    // 3. Bug #11 & #16 Fix: Emit verified link-bound Speed Cameras / Tech Enforcement / True Section Speed markers
+    // from network.dbz -> net.camera (9,056 records, distinguishing b12==4 Section Start from elevated fixed cameras!)
+    if (z >= 12) {
+        if (network != nullptr && network->isOpen() && network->netCameraCount() > 0) {
+            const auto net_cams = network->collectNetCamerasInTwd97Box(bbox);
+            std::unordered_map<int64_t, uint8_t> dedup_spots;
+            for (const auto& cam : net_cams) {
+                const Wgs84Coord ll = GeoProjection::twd97ToWgs84(static_cast<double>(cam.x), static_cast<double>(cam.y));
+                int32_t px = 0, py = 0;
+                GeoProjection::wgs84ToTileLocal(ll.lon, ll.lat, z, tile_x, tile_y, extent, px, py);
+                if (px < 0 || px > static_cast<int32_t>(extent) ||
+                    py < 0 || py > static_cast<int32_t>(extent)) {
+                    continue;
+                }
+                // Deduplicate bidirectional poles at the same 16m spot so map icons don't stack
+                const int64_t spot_key = (static_cast<int64_t>(cam.x / 16) << 32) |
+                                         static_cast<uint32_t>(cam.y / 16);
+                if (dedup_spots.count(spot_key) > 0 && cam.cam_type != 4 && cam.cam_type != 5) {
+                    continue;
+                }
+                dedup_spots[spot_key] = cam.cam_type;
+
+                int64_t cat = 5;
+                std::string lbl;
+                if (cam.cam_type == 4) {
+                    cat = 2; // True Section Speed START
+                    lbl = cam.speed_limit_kmh > 0 ? ("區間" + std::to_string(cam.speed_limit_kmh)) : "區間起點";
+                } else if (cam.cam_type == 5) {
+                    cat = 2; // True Section Speed END
+                    lbl = "區間終";
+                } else if (cam.cam_type == 6) {
+                    cat = 1; // Tech Enforcement / Red-Light
+                    lbl = "執法";
+                } else if (cam.cam_type == 3) {
+                    cat = 1; // Red-Light + Speed
+                    lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "闖紅燈";
+                } else if (cam.cam_type == 1) {
+                    cat = 5; // Mobile / Frequent speed trap
+                    lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "測速";
+                } else {
+                    cat = 5; // Fixed / Elevated / Highway speed camera
+                    lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "測速";
+                }
+                const std::vector<uint32_t> tags = {
+                    cam_k_cat, cameras_layer.internInt(cat),
+                    cam_k_spd, cameras_layer.internInt(static_cast<int64_t>(cam.speed_limit_kmh)),
+                    cam_k_lbl, cameras_layer.internString(lbl)
+                };
+                cameras_layer.addPointFeature(px, py, tags);
             }
-            std::string lbl;
-            if (cam.category == 2) {
-                lbl = cam.speed_limit_kmh > 0 ? ("區間" + std::to_string(cam.speed_limit_kmh)) : "區間";
-            } else if (cam.speed_limit_kmh > 0) {
-                lbl = std::to_string(cam.speed_limit_kmh);
-            } else {
-                lbl = "執法";
+        } else if (cameras != nullptr && cameras->isOpen()) {
+            const auto cams_in_tile = cameras->findInTwd97Box(bbox);
+            for (const auto& cam : cams_in_tile) {
+                int32_t px = 0, py = 0;
+                GeoProjection::wgs84ToTileLocal(cam.wgs84.lon, cam.wgs84.lat, z, tile_x, tile_y, extent, px, py);
+                if (px < 0 || px > static_cast<int32_t>(extent) ||
+                    py < 0 || py > static_cast<int32_t>(extent)) {
+                    continue;
+                }
+                std::string lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "執法";
+                const std::vector<uint32_t> tags = {
+                    cam_k_cat, cameras_layer.internInt(static_cast<int64_t>(cam.category)),
+                    cam_k_spd, cameras_layer.internInt(static_cast<int64_t>(cam.speed_limit_kmh)),
+                    cam_k_lbl, cameras_layer.internString(lbl)
+                };
+                cameras_layer.addPointFeature(px, py, tags);
             }
-            const std::vector<uint32_t> tags = {
-                cam_k_cat, cameras_layer.internInt(static_cast<int64_t>(cam.category)),
-                cam_k_spd, cameras_layer.internInt(static_cast<int64_t>(cam.speed_limit_kmh)),
-                cam_k_lbl, cameras_layer.internString(lbl)
-            };
-            cameras_layer.addPointFeature(px, py, tags);
         }
     }
 
@@ -844,6 +995,7 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
     mvt_out.reserve(32768);
     polygons_layer.appendToTileBuffer(mvt_out);
     boundaries_layer.appendToTileBuffer(mvt_out);
+    section_zones_layer.appendToTileBuffer(mvt_out);
     roads_layer.appendToTileBuffer(mvt_out);
     buildings_layer.appendToTileBuffer(mvt_out);
     labels_layer.appendToTileBuffer(mvt_out);
@@ -856,6 +1008,7 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
     stats.label_features = static_cast<uint32_t>(labels_layer.featureCount());
     stats.camera_features = static_cast<uint32_t>(cameras_layer.featureCount());
     stats.traffic_light_features = static_cast<uint32_t>(lights_layer.featureCount());
+    stats.section_zone_features = static_cast<uint32_t>(section_zones_layer.featureCount());
     stats.mvt_bytes = mvt_out.size();
     if (out_stats) *out_stats = stats;
     return mvt_out;

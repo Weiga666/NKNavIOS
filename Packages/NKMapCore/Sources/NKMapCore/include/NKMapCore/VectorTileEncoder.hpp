@@ -19,6 +19,7 @@ struct VectorTileStats {
     uint32_t label_features = 0;
     uint32_t camera_features = 0;
     uint32_t traffic_light_features = 0;
+    uint32_t section_zone_features = 0;
     size_t mvt_bytes = 0;
 };
 

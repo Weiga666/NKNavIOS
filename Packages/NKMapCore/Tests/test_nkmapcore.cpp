@@ -530,6 +530,134 @@ int main(int argc, char** argv) {
                   << " km, ETA=" << urban_min << " min | Taipei->Taoyuan exact junction views=" << junc_cnt << "\n";
     }
 
+    // ------------------------------------------------------------------------
+    // 11. v1.0.5 Field-Test 8-Item Regression Verification
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[11] v1.0.5 Field-Test 8-Item Regression Suite:\n";
+        const auto& net = ctx.roadNetwork();
+
+        // Bug #2: Exact Entryinfo.dat offset-8 (pids[10], name[32]) + 0x180930EF extended records
+        CHECK_MSG(net.junctionImageCount() == 10720, "Entryinfo.dat should load 10,680 fixed + 40 extended records");
+        // Helper to locate global_link_id for (mesh_id, local_link_id)
+        auto findGl = [&](uint16_t mesh, uint16_t lid) -> uint32_t {
+            for (uint32_t i = 0; i < net.linkCount(); ++i) {
+                const auto& l = net.link(i);
+                if (l.mesh_id == mesh && l.local_link_id == lid) return i;
+            }
+            return UINT32_MAX;
+        };
+        const uint32_t gl_40_in = findGl(44, 0x028e);
+        const uint32_t gl_40_ramp = findGl(44, 0x00a5);
+        const uint32_t gl_41_main = findGl(44, 0x028f);
+        CHECK(gl_40_in != UINT32_MAX && gl_40_ramp != UINT32_MAX && gl_41_main != UINT32_MAX);
+        const std::string img_ramp = net.findJunctionImageForRoute({gl_40_in, gl_40_ramp}, 1);
+        const std::string img_main = net.findJunctionImageForRoute({gl_40_in, gl_41_main}, 1);
+        CHECK_MSG(img_ramp == "2139702", "Entryinfo rec[40] ramp branch mismatch!");
+        CHECK_MSG(img_main == "2139701", "Entryinfo rec[41] mainline branch mismatch!");
+        std::cout << "    - [Bug #2] Entryinfo.dat loaded=" << net.junctionImageCount()
+                  << " | rec[40]->" << img_ramp << " (expected 2139702), rec[41]->" << img_main << " (expected 2139701)\n";
+
+        // Bug #4: Multi-link TNetNoTurn (2..8 links) + vehicle mask + net.td time domain
+        CHECK_MSG(net.multiLinkNoTurnCount() > 50000, "Expected >50k TNetNoTurn rules nationwide");
+        // Mesh 588 SE[2062]: 敦化南路一段快車道(L2609) -> 市民大道四段連通道(L2544) -> 市民大道四段(L2561)
+        // Prohibited for Car & BigBike (vmask=0x7b3), ALLOWED for Scooter!
+        const uint32_t gl_dunhua = findGl(588, 2609);
+        const uint32_t gl_conn = findGl(588, 2544);
+        const uint32_t gl_civic = findGl(588, 2561);
+        CHECK(gl_dunhua != UINT32_MAX && gl_conn != UINT32_MAX && gl_civic != UINT32_MAX);
+        const uint32_t st_dunhua = (gl_dunhua << 1) | 0u;
+        const uint32_t st_conn = (gl_conn << 1) | 0u;
+        const uint32_t st_civic = (gl_civic << 1) | 0u;
+        const uint32_t rev_prev[2] = {st_conn, st_dunhua};
+        const bool car_blocked = net.isForwardSequenceProhibited(st_civic, rev_prev, 2, VehicleType::Car, 615, 1200, 0x7F);
+        const bool big_blocked = net.isForwardSequenceProhibited(st_civic, rev_prev, 2, VehicleType::BigBike, 615, 1200, 0x7F);
+        const bool scooter_blocked = net.isForwardSequenceProhibited(st_civic, rev_prev, 2, VehicleType::Scooter, 615, 1200, 0x7F);
+        CHECK_MSG(car_blocked, "3-link Car no-left-turn at Dunhua x Civic was NOT blocked!");
+        CHECK_MSG(big_blocked, "3-link BigBike no-left-turn at Dunhua x Civic was NOT blocked!");
+        CHECK_MSG(!scooter_blocked, "3-link Scooter allowed turn at Dunhua x Civic was falsely blocked!");
+
+        // Verify Router::computeRoute respects the 3-link no-left-turn when routing from Dunhua L2609 to Civic L2561!
+        const auto poly_d = net.linkPolyline(gl_dunhua);
+        const auto poly_c = net.linkPolyline(gl_civic);
+        const Wgs84Coord orig_d = GeoProjection::twd97ToWgs84(
+            (poly_d.front().x + poly_d.back().x) * 0.5, (poly_d.front().y + poly_d.back().y) * 0.5);
+        const Wgs84Coord dest_c = GeoProjection::twd97ToWgs84(
+            (poly_c.front().x + poly_c.back().x) * 0.5, (poly_c.front().y + poly_c.back().y) * 0.5);
+        RouteOptions nt_opt{VehicleType::Car};
+        nt_opt.has_eval_time = true;
+        nt_opt.eval_mmdd = 615;
+        nt_opt.eval_hhmm = 1200;
+        const auto r_nt = ctx.calculateRoute(orig_d, dest_c, nt_opt);
+        CHECK_MSG(r_nt.success, "Detour route around 3-link no-left-turn failed!");
+        bool violated_3link = false;
+        for (size_t k = 0; k + 2 < r_nt.link_ids.size(); ++k) {
+            if (r_nt.link_ids[k] == gl_dunhua && r_nt.link_ids[k + 1] == gl_conn && r_nt.link_ids[k + 2] == gl_civic) {
+                violated_3link = true;
+            }
+        }
+        CHECK_MSG(!violated_3link, "Router violated 3-link TNetNoTurn at Dunhua x Civic!");
+        std::cout << "    - [Bug #4] TNetNoTurn rules=" << net.multiLinkNoTurnCount()
+                  << " | Dunhua->Civic 3-link Car=" << (car_blocked ? "BLOCKED" : "open")
+                  << ", Scooter=" << (scooter_blocked ? "BLOCKED" : "allowed")
+                  << " | Detour route=" << r_nt.total_distance_m << "m (violated=" << (violated_3link ? "YES" : "NO") << ")\n";
+
+        // Bug #16: Road-link & elevation/lane-bound net.camera alerts (Civic Viaduct 80km/h vs Civic Surface 40km/h)
+        CHECK_MSG(net.netCameraCount() == 9056, "Expected all 9,056 link-bound net.camera records");
+        const uint32_t gl_civic_elev = findGl(588, 582); // 市民大道高架 spd=80
+        const uint32_t gl_civic_surf = findGl(588, 590); // 市民大道三段平面 spd=40
+        CHECK(gl_civic_elev != UINT32_MAX && gl_civic_surf != UINT32_MAX);
+        const auto elev_cams = ctx.getApproachingCamerasOnRoad(gl_civic_elev, true, 0.0, 75.0, 850.0);
+        const auto surf_cams = ctx.getApproachingCamerasOnRoad(gl_civic_surf, true, 0.0, 45.0, 850.0);
+        const auto wrong_dir_cams = ctx.getApproachingCamerasOnRoad(gl_civic_elev, false, 1.0, 75.0, 850.0);
+        bool elev_has_80 = false, elev_has_40 = false;
+        for (const auto& a : elev_cams) {
+            if (a.camera.speed_limit_kmh == 80) elev_has_80 = true;
+            if (a.camera.speed_limit_kmh == 40) elev_has_40 = true;
+        }
+        bool surf_has_40 = false, surf_has_80 = false;
+        for (const auto& a : surf_cams) {
+            if (a.camera.speed_limit_kmh == 40) surf_has_40 = true;
+            if (a.camera.speed_limit_kmh == 80) surf_has_80 = true;
+        }
+        CHECK_MSG(elev_has_80 && !elev_has_40, "Elevated Civic viaduct camera query leaked surface 40km/h camera!");
+        CHECK_MSG(surf_has_40 && !surf_has_80, "Surface Civic road camera query leaked elevated 80km/h camera!");
+        CHECK_MSG(wrong_dir_cams.empty(), "Opposite direction on one-way Civic viaduct triggered false camera!");
+        std::cout << "    - [Bug #16] net.camera=" << net.netCameraCount()
+                  << " | Civic Viaduct(80)=" << elev_cams.size() << " (leaked40=" << (elev_has_40 ? "YES" : "NO") << ")"
+                  << " | Civic Surface(40)=" << surf_cams.size() << " (leaked80=" << (surf_has_80 ? "YES" : "NO") << ")"
+                  << " | WrongDir=" << wrong_dir_cams.size() << "\n";
+
+        // Item #11: True Section Speed Corridors (b12==4 -> b12==5) + MVT section_zones at Xinhai Tunnel
+        CHECK_MSG(net.sectionSpeedCorridorCount() >= 80, "Expected >=80 traced true Section Speed corridors nationwide");
+        const Wgs84Coord xinhai_tunnel = GeoProjection::twd97ToWgs84(306075.0, 2767180.0);
+        const auto [xtx, xty] = wgs84ToSlippyTile(xinhai_tunnel.lon, xinhai_tunnel.lat, 15);
+        VectorTileStats xstats{};
+        (void)ctx.tileEncoder().encodeTile(15, xtx, xty, &xstats, 4096, &ctx.speedCameras(), &ctx.roadNetwork());
+        CHECK_MSG(xstats.section_zone_features > 0, "Xinhai Tunnel z=15 tile missing section_zones corridor underlay!");
+        std::cout << "    - [Item #11] Traced Section Speed Corridors=" << net.sectionSpeedCorridorCount()
+                  << " | Xinhai Tunnel z=15 section_zones=" << xstats.section_zone_features << "\n";
+
+        // Item #5: Current Road + Fast/Slow Lane Label + Nearest Doorplate (addr.dbz -> net2hn)
+        // Test Dunhua South Blvd fast lane (L2609 = 敦化南路一段 快車道) AND Renai Circle doorplate lookup!
+        const auto dunhua_info = ctx.snapLocation(orig_d, VehicleType::Car, RoadLayerFilter::Auto, true, 0.0, false);
+        CHECK(dunhua_info.distance_m >= 0.0);
+        CHECK_MSG(dunhua_info.lane_label == "快車道", "Dunhua South Blvd fast lane missing 快車道 lane_label!");
+        CHECK_MSG(!dunhua_info.nearby_doorplate.empty() &&
+                  dunhua_info.nearby_doorplate.find("\xE8\x99\x9F") != std::string::npos,
+                  "Dunhua South Blvd fast-lane snap missing valid UTF-8 net2hn nearby_doorplate!");
+        std::cout << "    - [Item #5] Dunhua Blvd Footer: " << dunhua_info.road_name
+                  << " • " << dunhua_info.lane_label << " • 鄰近 " << dunhua_info.nearby_doorplate << "\n";
+
+        // Bug #8 & #15: Renai Circle z=17 roundabout continuity + Tonghua alley tile
+        const auto [r17x, r17y] = wgs84ToSlippyTile(121.5491, 25.0377, 17);
+        VectorTileStats r17stats{};
+        const auto r17mvt = ctx.tileEncoder().encodeTile(17, r17x, r17y, &r17stats, 4096, &ctx.speedCameras(), &ctx.roadNetwork());
+        CHECK(!r17mvt.empty() && r17stats.road_features > 60);
+        std::cout << "    - [Bug #8/#15] Renai Circle z=17 tile (" << r17x << "," << r17y << "): roads="
+                  << r17stats.road_features << ", labels=" << r17stats.label_features << "\n";
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";

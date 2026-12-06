@@ -96,6 +96,7 @@ public struct NavigationHUDView: View {
             }
 
             BottomSessionControlBarView(nav: nav, theme: theme)
+            CurrentRoadFooterStripView(nav: nav, theme: theme)
         }
     }
 
@@ -113,6 +114,7 @@ public struct NavigationHUDView: View {
                     SpeedAndLimitClusterView(nav: nav, theme: theme)
                     ApproachingCameraSlotView(nav: nav, theme: theme)
                 }
+                CurrentRoadFooterStripView(nav: nav, theme: theme)
             }
             .frame(maxWidth: 360)
 
@@ -401,7 +403,7 @@ private struct ApproachingCameraSlotView: View {
                     .font(.title2.bold())
                     .foregroundStyle(cam.isOverspeed ? .white : .yellow)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("測速 \(Int(cam.distanceMeters))m")
+                    Text("\(cam.categoryLabel) \(Int(cam.distanceMeters))m")
                         .font(.headline.monospacedDigit())
                     Text(cam.speedLimitKmh > 0 ? "限速 \(cam.speedLimitKmh) km/h" : "路口科技執法")
                         .font(.caption.bold())
@@ -535,6 +537,59 @@ private struct BottomSessionControlBarView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .nkLiquidGlass(theme, cornerRadius: 24)
+    }
+}
+
+/// Item #5 Enhancement: Compact bottom road-status strip showing Current Road Name,
+/// Fast/Slow/Elevated lane badge (when applicable), and Nearest Doorplate (`鄰近 XX 號`) from `addr.dbz -> net2hn`.
+private struct CurrentRoadFooterStripView: View {
+    let nav: NavSessionController
+    let theme: ThemeManager
+
+    private var laneBadgeColor: Color {
+        switch nav.currentLaneLabel {
+        case "快車道": return .cyan
+        case "慢車道": return .mint
+        case "高架道路": return .orange
+        case "隧道", "地下道": return .indigo
+        default: return theme.routeGlowColor
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "road.lanes")
+                .font(.caption.bold())
+                .foregroundStyle(theme.routeGlowColor)
+
+            Text(nav.currentRoadName.isEmpty ? "定位道路中..." : nav.currentRoadName)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            if !nav.currentLaneLabel.isEmpty {
+                Text(nav.currentLaneLabel)
+                    .font(.system(size: 11, weight: .bold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(laneBadgeColor.opacity(0.24), in: Capsule())
+                    .foregroundStyle(laneBadgeColor)
+                    .fixedSize()
+            }
+
+            if !nav.currentNearbyDoorplate.isEmpty {
+                Text("•")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text("鄰近 \(nav.currentNearbyDoorplate)")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .nkLiquidGlass(theme, cornerRadius: 18)
     }
 }
 

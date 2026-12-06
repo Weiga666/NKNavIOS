@@ -15,6 +15,11 @@ struct RouteOptions {
     RoadLayerFilter start_layer = RoadLayerFilter::Auto;
     bool has_origin_heading = false;      // 若提供車頭方向，避免逆向出發或違規迴轉 (DEF-02)
     double origin_heading_deg = 0.0;
+    // Optional explicit evaluation time for time-windowed TNetNoTurn / net.td rules (defaults to local wall clock)
+    bool has_eval_time = false;
+    uint16_t eval_mmdd = 101;
+    uint16_t eval_hhmm = 1200;
+    uint8_t eval_weekday_bit = 0x7Fu;
 };
 
 enum class ManeuverType : uint8_t {
