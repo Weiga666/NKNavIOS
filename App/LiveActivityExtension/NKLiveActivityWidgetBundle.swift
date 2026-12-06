@@ -99,7 +99,7 @@ struct NKNavLiveActivityWidget: Widget {
             } compactLeading: {
                 Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : state.maneuverSymbol))
                     .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(isStale ? .secondary : (hasCamera ? .red : .cyan))
+                    .foregroundStyle(isStale ? Color.gray : (hasCamera ? Color.red : Color.cyan))
             } compactTrailing: {
                 if isStale {
                     Text("已結束")
@@ -117,7 +117,7 @@ struct NKNavLiveActivityWidget: Widget {
             } minimal: {
                 Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : state.maneuverSymbol))
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(isStale ? .secondary : (hasCamera ? .red : .cyan))
+                    .foregroundStyle(isStale ? Color.gray : (hasCamera ? Color.red : Color.cyan))
             }
         }
     }
@@ -146,7 +146,7 @@ private struct NKLockScreenLiveBanner: View {
                     .frame(width: 48, height: 48)
                 Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : state.maneuverSymbol))
                     .font(.system(size: 24, weight: .bold))
-                    .foregroundStyle(isStale ? .secondary : (hasCamera ? .red : .cyan))
+                    .foregroundStyle(isStale ? Color.gray : (hasCamera ? Color.red : Color.cyan))
             }
 
             VStack(alignment: .leading, spacing: 3) {
