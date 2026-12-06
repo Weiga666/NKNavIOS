@@ -459,6 +459,77 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // 10. v1.0.4 Field-Test 15-Bug Regression Verification
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[10] v1.0.4 Field-Test Regression Suite:\n";
+
+        // Bug #1 & #10: Verify ALL 108 SOUND.GSD clips at offset-10 have exact RIFF WAVE headers + key codes exist
+        size_t valid_riffs = 0;
+        for (size_t i = 0; i < ctx.voiceBank().count(); ++i) {
+            const auto w = ctx.voiceBank().getDefaultWavByIndex(i);
+            if (w.size() > 44 && std::memcmp(w.data(), "RIFF", 4) == 0 && std::memcmp(w.data() + 8, "WAVE", 4) == 0) {
+                ++valid_riffs;
+            }
+        }
+        CHECK(valid_riffs == 108);
+        for (uint32_t code : {200000u, 200009u, 300210u, 300300u, 400300u, 500101u, 500300u, 500501u, 500504u, 500505u, 700006u, 700007u, 700800u, 700803u, 700804u, 900001u, 900002u, 900013u, 900016u, 900050u}) {
+            const auto w = ctx.voiceBank().getDefaultWavByCode(code);
+            CHECK_MSG(w.size() > 44 && std::memcmp(w.data(), "RIFF", 4) == 0, "Missing/corrupt GSD code");
+        }
+        std::cout << "    - [Bug #1/#10] Verified all " << valid_riffs << "/108 SOUND.GSD RIFF WAVE clips (offset-10 aligned)\n";
+
+        // Bug #5: Renai Blvd fast/slow lanes (121.5488, 25.0377) MUST NOT trigger elevated or parallel viaduct switch!
+        const Wgs84Coord renai_blvd{121.5488, 25.0377};
+        const auto renai_snap = ctx.snapLocation(renai_blvd, VehicleType::Car, RoadLayerFilter::Auto, true, 270.0, false);
+        CHECK(renai_snap.distance_m >= 0.0);
+        CHECK_MSG(!renai_snap.is_elevated, "Renai Blvd surface fast/slow lane falsely marked elevated!");
+        CHECK_MSG(!renai_snap.has_parallel_elevated_or_surface, "Renai Blvd fast/slow lane falsely triggered viaduct switch!");
+        std::cout << "    - [Bug #5] Renai Blvd Snap: road=" << renai_snap.road_name
+                  << ", elevated=" << (renai_snap.is_elevated ? "YES" : "NO")
+                  << ", parallel_viaduct=" << (renai_snap.has_parallel_elevated_or_surface ? "YES" : "NO") << "\n";
+
+        // Bug #8, #11, #15: Renai Circle z=16 tile (VD0..VD8 roads + cameras + traffic lights) & z=8 zoom-out highways
+        const auto [rtx, rty] = wgs84ToSlippyTile(121.5491, 25.0377, 16);
+        VectorTileStats rstats{};
+        const auto rmvt = ctx.tileEncoder().encodeTile(16, rtx, rty, &rstats, 4096, &ctx.speedCameras(), &ctx.roadNetwork());
+        CHECK(!rmvt.empty());
+        CHECK_MSG(rstats.road_features > 120, "Renai Circle z=16 missing VD0..VD8 roads!");
+        CHECK_MSG(rstats.traffic_light_features > 0, "Renai Circle z=16 missing traffic lights!");
+
+        const auto [z8x, z8y] = wgs84ToSlippyTile(121.5491, 25.0377, 8);
+        VectorTileStats z8stats{};
+        const auto z8mvt = ctx.tileEncoder().encodeTile(8, z8x, z8y, &z8stats, 4096, &ctx.speedCameras(), &ctx.roadNetwork());
+        CHECK(!z8mvt.empty());
+        CHECK_MSG(z8stats.road_features > 100, "Zoom-out z=8 missing major highways from VD0..VD3!");
+
+        const auto [c13x, c13y] = wgs84ToSlippyTile(121.5491, 25.0377, 13);
+        VectorTileStats c13stats{};
+        (void)ctx.tileEncoder().encodeTile(13, c13x, c13y, &c13stats, 4096, &ctx.speedCameras(), &ctx.roadNetwork());
+        CHECK_MSG(c13stats.camera_features > 0, "Taipei z=13 tile missing speed camera POIs!");
+        std::cout << "    - [Bug #8/#11/#15] Renai z=16 roads=" << rstats.road_features
+                  << ", lights=" << rstats.traffic_light_features
+                  << " | z=13 cameras=" << c13stats.camera_features
+                  << " | z=8 major_roads=" << z8stats.road_features << "\n";
+
+        // Bug #2, #4, #13: Urban realistic ETA (Taipei Main -> Taipei 101 ~5.5 km should be >= 10 min, not 5 min!)
+        // and exact Entryinfo.dat junction images along Freeway route
+        const auto r_urban = ctx.calculateRoute({121.5170, 25.0462}, {121.5645, 25.0337}, {VehicleType::Car});
+        CHECK(r_urban.success);
+        const double urban_min = r_urban.total_duration_sec / 60.0;
+        CHECK_MSG(urban_min >= 9.0 && urban_min <= 35.0, "Urban Taipei ETA out of realistic Taiwan range");
+
+        const auto r_fwy = ctx.calculateRoute({121.5645, 25.0337}, {121.2982, 25.0515}, {VehicleType::Car});
+        CHECK(r_fwy.success);
+        size_t junc_cnt = 0;
+        for (const auto& st : r_fwy.steps) {
+            if (!st.junction_image_name.empty()) ++junc_cnt;
+        }
+        std::cout << "    - [Bug #2/#4/#13] Taipei Main->101 Car: " << (r_urban.total_distance_m / 1000.0)
+                  << " km, ETA=" << urban_min << " min | Taipei->Taoyuan exact junction views=" << junc_cnt << "\n";
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";

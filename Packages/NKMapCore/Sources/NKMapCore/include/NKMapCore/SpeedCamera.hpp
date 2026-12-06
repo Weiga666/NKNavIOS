@@ -62,6 +62,9 @@ public:
     // Spatial lookup within radius
     std::vector<SpeedCameraRecord> findNear(Wgs84Coord center, double radius_m = 1000.0) const;
 
+    // Fast TWD97 bounding-box lookup for VectorTileEncoder MVT camera layer (Bug #11)
+    std::vector<SpeedCameraRecord> findInTwd97Box(const Twd97Box& box) const;
+
     // Active Navigation & Free-Drive Cruise forward cone camera alert
     std::vector<ApproachingCameraAlert> findApproaching(Wgs84Coord pos,
                                                         double heading_deg,

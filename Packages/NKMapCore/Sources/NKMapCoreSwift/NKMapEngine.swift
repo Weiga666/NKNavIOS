@@ -196,6 +196,14 @@ public struct NKSpeedCameraAlert: Identifiable, Sendable {
     public let extraZoneLengthMeters: Int
     public let isOverspeed: Bool
     public let overspeedDeltaKmh: Double
+
+    public var categoryLabel: String {
+        switch category {
+        case 2: return "區間測速"
+        case 1: return "常有取締"
+        default: return speedLimitKmh > 0 ? "固定測速" : "闖紅燈照相"
+        }
+    }
 }
 
 public struct NKVirtualGateEvent: Identifiable, Sendable, Codable {

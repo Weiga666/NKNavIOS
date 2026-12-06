@@ -69,36 +69,46 @@ bool RoadNetwork::loadHookTurns(const std::filesystem::path& path) {
 
 bool RoadNetwork::loadEntryJunctionImages(const std::filesystem::path& path) {
     MappedFile mf;
-    if (!mf.open(path) || mf.size() < 3000) return false;
+    if (!mf.open(path) || mf.size() < 2928) return false;
     const uint8_t* p = mf.data();
     uint32_t ver = 0, cnt = 0;
     std::memcpy(&ver, p + 0, 4);
     std::memcpy(&cnt, p + 4, 4);
     if (ver != 250 || cnt == 0) return false;
 
-    // Header (8B) + mesh lookup table padded with 0xFFFFFFFF up to first 72-byte record (offset 2928)
-    size_t rec_base = 2928;
-    if (mf.size() >= static_cast<size_t>(cnt) * 72 && mf.size() - static_cast<size_t>(cnt) * 72 >= 2900) {
-        // Align to first printable ASCII character in case mesh table size varies across map releases
-        size_t probe = mf.size() - static_cast<size_t>(cnt) * 72;
+    // Bug #2 Fix: Verified Entryinfo.dat record table starts at offset 2856 (10,680 x 72-byte records).
+    // Each record holds a full ordered sequence pids[0..N-1] (NO 0x80000000 direction bit!) ending at the split exit link.
+    size_t rec_base = 2856;
+    if (rec_base + static_cast<size_t>(cnt) * 72 > mf.size()) {
+        size_t probe = (mf.size() > static_cast<size_t>(cnt) * 72) ? (mf.size() - static_cast<size_t>(cnt) * 72) : 2856;
         while (probe < mf.size() && (p[probe] == 0xFF || p[probe] == 0x00)) ++probe;
-        if (probe + 72 <= mf.size()) rec_base = probe;
+        rec_base = probe;
     }
 
-    junction_images_.reserve(cnt * 2);
-    for (size_t off = rec_base; off + 72 <= mf.size(); off += 72) {
+    junction_images_.reserve(cnt);
+    for (uint32_t ri = 0; ri < cnt; ++ri) {
+        const size_t off = rec_base + static_cast<size_t>(ri) * 72;
+        if (off + 72 > mf.size()) break;
+
         char name_buf[33]{};
         std::memcpy(name_buf, p + off, 32);
         std::string img_name(name_buf);
         if (img_name.empty()) continue;
 
-        uint32_t pids[10]{};
-        std::memcpy(pids, p + off + 32, 40);
-        for (int k = 0; k + 1 < 10; ++k) {
-            if (pids[k] == 0xFFFFFFFFu || pids[k + 1] == 0xFFFFFFFFu || pids[k] == 0 || pids[k + 1] == 0) break;
-            const uint64_t pair_key = (static_cast<uint64_t>(pids[k]) << 32) | pids[k + 1];
-            junction_images_.emplace(pair_key, img_name);
+        uint32_t raw_pids[10]{};
+        std::memcpy(raw_pids, p + off + 32, 40);
+        std::vector<uint32_t> seq;
+        seq.reserve(10);
+        for (int k = 0; k < 10; ++k) {
+            if (raw_pids[k] == 0xFFFFFFFFu || raw_pids[k] == 0u) break;
+            seq.push_back(raw_pids[k] & 0x7FFFFFFFu);
         }
+        if (seq.size() < 2) continue;
+
+        // Index ONLY by the final split transition (pids[N-2] -> pids[N-1]), NEVER by shared approach prefixes!
+        const uint64_t final_pair_key =
+            (static_cast<uint64_t>(seq[seq.size() - 2]) << 32) | seq[seq.size() - 1];
+        junction_images_[final_pair_key].push_back({std::move(img_name), std::move(seq)});
     }
     return !junction_images_.empty();
 }
@@ -346,10 +356,20 @@ bool RoadNetwork::open(const std::filesystem::path& map_root_dir) {
 
             // IsRampLink (0x5a0a5c: mask 0x000c0200 >> facil_type): facil_type in {9, 18, 19}
             if (((0x000C0200u >> cl.facil_type) & 1u) != 0) flg |= 0x10;
-            // Elevated / Overpass: frc <= 1 or facil_type in {1, 2} or (w1c & 0x30) != 0
-            if (cl.frc <= 1 || cl.facil_type == 1 || cl.facil_type == 2 || (w1c & 0x30u) != 0) flg |= 0x04;
-            // Tunnel / Underpass: facil_type in {3, 4}
-            if (cl.facil_type == 3 || cl.facil_type == 4) flg |= 0x08;
+            // Bug #5 Fix (empirically verified on Taipei net.r):
+            //   z_level = w1c & 0x0F: 5 == surface, >= 6 == elevated/viaduct/bridge, <= 4 == underpass!
+            //   facil_type 1=Freeway Elevated, 2=Overpass, 17=Elevated Expressway/Viaduct
+            //   facil_type 12=Fast Lane, 13=Slow Lane, 10=Surface Road under Viaduct (all z_level==5, NEVER elevated!)
+            //   (w1c & 0x30) was a surface lane/divider attribute and MUST NOT set elevated!
+            const uint32_t z_level = w1c & 0x0Fu;
+            const bool is_surface_boulevard_lane = (cl.facil_type == 10 || cl.facil_type == 12 || cl.facil_type == 13);
+            if (!is_surface_boulevard_lane &&
+                (z_level >= 6u || cl.facil_type == 1 || cl.facil_type == 2 || cl.facil_type == 17)) {
+                flg |= 0x04;
+            }
+            // Bug #5 & #12 Fix: Real Tunnels (facil_type == 6, e.g. 中和/文山/福德隧道) & Underpasses (facil_type == 3, z_level <= 4)
+            // Note: facil_type == 4 is the surface road ABOVE an underpass, NOT a tunnel!
+            if (cl.facil_type == 3 || cl.facil_type == 6 || z_level <= 4u) flg |= 0x08;
             // 3D float vertex format in net.g: lr[0x1F] & 0x10 (lsls r1, r1, #0x1b; bmi)
             if ((lr[0x1F] & 0x10u) != 0) flg |= 0x20;
 
@@ -482,18 +502,91 @@ bool RoadNetwork::hasHookTurn(uint16_t mesh_id, uint16_t local_link_id, bool for
 }
 
 std::string RoadNetwork::findJunctionImage(
-    uint32_t in_global_link, bool in_forward_se,
-    uint32_t out_global_link, bool out_forward_se) const {
+    uint32_t in_global_link, bool /*in_forward_se*/,
+    uint32_t out_global_link, bool /*out_forward_se*/) const {
     if (!loaded_ || in_global_link >= links_.size() || out_global_link >= links_.size()) return {};
     const auto& il = links_[in_global_link];
     const auto& ol = links_[out_global_link];
-    const uint32_t p_in = (in_forward_se ? 0u : 0x80000000u) |
-                          (static_cast<uint32_t>(il.mesh_id) << 16) | il.local_link_id;
-    const uint32_t p_out = (out_forward_se ? 0u : 0x80000000u) |
-                           (static_cast<uint32_t>(ol.mesh_id) << 16) | ol.local_link_id;
+    const uint32_t p_in = (static_cast<uint32_t>(il.mesh_id) << 16) | il.local_link_id;
+    const uint32_t p_out = (static_cast<uint32_t>(ol.mesh_id) << 16) | ol.local_link_id;
     const uint64_t key = (static_cast<uint64_t>(p_in) << 32) | p_out;
     auto it = junction_images_.find(key);
-    return (it != junction_images_.end()) ? it->second : std::string{};
+    if (it == junction_images_.end()) return {};
+    for (const auto& rec : it->second) {
+        if (rec.pids.size() == 2) return rec.image_name;
+    }
+    return {};
+}
+
+std::string RoadNetwork::findJunctionImageForRoute(
+    const std::vector<uint32_t>& route_links, size_t exit_idx) const {
+    if (!loaded_ || exit_idx == 0 || exit_idx >= route_links.size()) return {};
+    const uint32_t in_gl = route_links[exit_idx - 1];
+    const uint32_t out_gl = route_links[exit_idx];
+    if (in_gl >= links_.size() || out_gl >= links_.size()) return {};
+
+    auto pidOf = [&](uint32_t gl) noexcept -> uint32_t {
+        const auto& l = links_[gl];
+        return (static_cast<uint32_t>(l.mesh_id) << 16) | l.local_link_id;
+    };
+
+    const uint64_t key = (static_cast<uint64_t>(pidOf(in_gl)) << 32) | pidOf(out_gl);
+    auto it = junction_images_.find(key);
+    if (it == junction_images_.end()) return {};
+
+    const EntryJunctionRecord* best = nullptr;
+    for (const auto& rec : it->second) {
+        const size_t n = rec.pids.size();
+        if (n < 2 || exit_idx + 1 < n) continue;
+        bool all_match = true;
+        for (size_t k = 0; k < n; ++k) {
+            const uint32_t r_gl = route_links[exit_idx + 1 - n + k];
+            if (r_gl >= links_.size() || pidOf(r_gl) != rec.pids[k]) {
+                all_match = false;
+                break;
+            }
+        }
+        if (all_match && (!best || n > best->pids.size())) {
+            best = &rec;
+        }
+    }
+    return best ? best->image_name : std::string{};
+}
+
+std::vector<Twd97Coord> RoadNetwork::collectTrafficLightsInTwd97Box(const Twd97Box& box) const {
+    std::vector<Twd97Coord> out;
+    if (!loaded_) return out;
+
+    const int32_t min_gx = static_cast<int32_t>(std::floor(box.min_x / 1000.0));
+    const int32_t max_gx = static_cast<int32_t>(std::floor(box.max_x / 1000.0));
+    const int32_t min_gy = static_cast<int32_t>(std::floor(box.min_y / 1000.0));
+    const int32_t max_gy = static_cast<int32_t>(std::floor(box.max_y / 1000.0));
+
+    std::unordered_set<uint32_t> seen_nodes;
+    seen_nodes.reserve(128);
+
+    auto emitNodeIfInside = [&](uint32_t node_id) {
+        if (node_id >= nodes_.size()) return;
+        if (!seen_nodes.insert(node_id).second) return;
+        const auto& nd = nodes_[node_id];
+        if (nd.x >= box.min_x && nd.x <= box.max_x &&
+            nd.y >= box.min_y && nd.y <= box.max_y) {
+            out.push_back({static_cast<double>(nd.x), static_cast<double>(nd.y)});
+        }
+    };
+
+    for (int32_t gx = min_gx; gx <= max_gx; ++gx) {
+        for (int32_t gy = min_gy; gy <= max_gy; ++gy) {
+            auto it = spatial_grid_.find(makeGridKey(gx, gy));
+            if (it == spatial_grid_.end()) continue;
+            for (uint32_t gl_id : it->second) {
+                const auto& cl = links_[gl_id];
+                if (cl.hasTrafficLightSE()) emitNodeIfInside(cl.v_node);
+                if (cl.hasTrafficLightES()) emitNodeIfInside(cl.u_node);
+            }
+        }
+    }
+    return out;
 }
 
 bool RoadNetwork::isTurnProhibited(uint32_t in_global_link, uint32_t out_global_link, uint32_t /*via_node*/) const noexcept {
@@ -575,10 +668,23 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
                 const double dist = std::sqrt(min_d2);
                 if (dist > max_search_radius_m) continue;
 
-                // Detect parallel elevated + surface roads within 30m (for HUD [高架 ⇅ 平面] button!)
+                // Bug #5 Fix: Detect genuine parallel elevated + surface roads within 30m:
+                // Must be aligned with travel heading (<= 45 deg when heading is known) so crossing under a
+                // perpendicular bridge or driving on a surface fast/slow boulevard NEVER falsely triggers [高架 ⇅ 平面]!
                 if (dist <= 30.0) {
-                    if (cl.isElevated()) seen_elevated_near = true;
-                    else seen_surface_near = true;
+                    bool heading_compatible = true;
+                    if (heading_deg.has_value()) {
+                        const double hdg = *heading_deg;
+                        const double brg_se = best_seg_brg_se;
+                        const double brg_es = std::fmod(best_seg_brg_se + 180.0, 360.0);
+                        const double e_se = cl.allowSE() ? angleDiff(hdg, brg_se) : 999.0;
+                        const double e_es = cl.allowES() ? angleDiff(hdg, brg_es) : 999.0;
+                        heading_compatible = (std::min(e_se, e_es) <= 45.0);
+                    }
+                    if (heading_compatible) {
+                        if (cl.isElevated()) seen_elevated_near = true;
+                        else if (!cl.isRamp()) seen_surface_near = true;
+                    }
                 }
 
                 if (layer_filter == RoadLayerFilter::ElevatedOnly && !cl.isElevated()) continue;

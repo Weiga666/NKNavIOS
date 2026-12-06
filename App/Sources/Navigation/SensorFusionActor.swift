@@ -123,34 +123,50 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
     public var tunnelReferenceHeadingDeg: Double?
 
     private var isLocationConfigured: Bool = false
+    private let motionQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "com.nknav.coremotion"
+        q.maxConcurrentOperationCount = 1
+        q.qualityOfService = .userInitiated
+        return q
+    }()
 
     public override init() {
         super.init()
         // Defer touching CLLocationManager hardware & background flags until the user actually starts Cruise / Navigation!
     }
 
-    /// Foreground-only GPS & compass tracking for Browse mode so the map immediately centers on the user's real position!
+    /// Foreground-only GPS & compass tracking for Browse mode so the map immediately centers on the user's real position
+    /// with responsive 1Hz speed updates (Bug #12 fix: kCLDistanceFilterNone so stopping drops speed to 0 immediately!).
     public func startBrowseLocation() {
-        locationManager.delegate = self
-        locationManager.desiredAccuracy = kCLLocationAccuracyBest
-        locationManager.distanceFilter = 2.0
-        locationManager.requestWhenInUseAuthorization()
-        locationManager.startUpdatingLocation()
-        locationManager.startUpdatingHeading()
-    }
-
-    private func configureLocationManagerIfNeeded() {
-        guard !isLocationConfigured else { return }
-        isLocationConfigured = true
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.distanceFilter = kCLDistanceFilterNone
-        locationManager.pausesLocationUpdatesAutomatically = false
+        locationManager.activityType = .automotiveNavigation
+        if locationManager.authorizationStatus == .notDetermined {
+            locationManager.requestWhenInUseAuthorization()
+        }
+        locationManager.startUpdatingLocation()
+        locationManager.startUpdatingHeading()
+        ensureWatchdogLoopRunning()
+    }
 
-        // Guard against NSInternalInconsistencyException if Info.plist UIBackgroundModes was stripped by a sideloader (e.g. LiveContainer)
+    private func configureLocationManagerIfNeeded() {
+        if !isLocationConfigured {
+            isLocationConfigured = true
+            locationManager.delegate = self
+            locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+            locationManager.distanceFilter = kCLDistanceFilterNone
+            locationManager.activityType = .automotiveNavigation
+            locationManager.pausesLocationUpdatesAutomatically = false
+        }
+
+        // Bug #14 Fix: Only enable background location updates when authorized AND Info.plist includes "location".
         let bgModes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String] ?? []
-        if bgModes.contains("location") {
+        let status = locationManager.authorizationStatus
+        if bgModes.contains("location") && (status == .authorizedAlways || status == .authorizedWhenInUse) {
             locationManager.allowsBackgroundLocationUpdates = true
+            locationManager.showsBackgroundLocationIndicator = true
         }
     }
 
@@ -159,63 +175,117 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         baselineMountPitchDeg = nil
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.distanceFilter = kCLDistanceFilterNone
-        locationManager.requestWhenInUseAuthorization()
-        locationManager.requestAlwaysAuthorization()
+
+        // Bug #14 Fix: Request authorization progressively instead of firing two permission dialogs simultaneously.
+        switch locationManager.authorizationStatus {
+        case .notDetermined:
+            locationManager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse:
+            locationManager.requestAlwaysAuthorization()
+        default:
+            break
+        }
         locationManager.startUpdatingLocation()
         locationManager.startUpdatingHeading()
 
         #if canImport(CoreMotion)
-        if CMAltimeter.isRelativeAltitudeAvailable() {
-            altimeter.startRelativeAltitudeUpdates(to: .main) { [weak self] data, _ in
-                guard let rel = data?.relativeAltitude.doubleValue else { return }
-                let now = Date().timeIntervalSince1970
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.latestRelAltitude = rel
-                    self.altitudeWindow.append((now, rel))
-                    self.altitudeWindow.removeAll { now - $0.0 > 8.0 }
+        startCoreMotionSensorsSafely()
+        #endif
+
+        ensureWatchdogLoopRunning()
+    }
+
+    #if canImport(CoreMotion)
+    /// Bug #14 Fix: Bridges CoreMotion callbacks off-main on a dedicated OperationQueue via `nonisolated` closures
+    /// so Swift 6 NEVER hits an implicit `@MainActor` executor assertion when CoreMotion delivers or cancels callbacks!
+    private func startCoreMotionSensorsSafely() {
+        altimeter.stopRelativeAltitudeUpdates()
+        motionManager.stopDeviceMotionUpdates()
+
+        let altAuth = CMAltimeter.authorizationStatus()
+        if CMAltimeter.isRelativeAltitudeAvailable() && altAuth != .denied && altAuth != .restricted {
+            let queue = motionQueue
+            Self.attachAltimeter(altimeter, queue: queue) { [weak self] rel, ts in
+                Task { @MainActor [weak self] in
+                    self?.handleAltitudeSample(rel, timestamp: ts)
                 }
             }
         }
 
         if motionManager.isDeviceMotionAvailable {
             motionManager.deviceMotionUpdateInterval = 0.1 // 10Hz IMU fusion
-            motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
-                guard let m = motion else { return }
-                let rawPitch = m.attitude.pitch * (180.0 / .pi)
-                let gx = m.gravity.x, gy = m.gravity.y, gz = m.gravity.z
-                let ox = m.rotationRate.x, oy = m.rotationRate.y, oz = m.rotationRate.z
-                let yawRateDegPerSec = (ox * gx + oy * gy + oz * gz) * (180.0 / .pi)
-
-                let ax = m.userAcceleration.x, ay = m.userAcceleration.y, az = m.userAcceleration.z
-                let vertAcc = ax * gx + ay * gy + az * gz
-                let hx = ax - vertAcc * gx, hy = ay - vertAcc * gy, hz = az - vertAcc * gz
-                let horizMag = sqrt(hx * hx + hy * hy + hz * hz) * 9.80665
-                let signedHorizAccel = min(horizMag, 3.0) * (ay < 0 ? 1.0 : -0.5)
-
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    if let base = self.baselineMountPitchDeg {
-                        if Swift.abs(self.climbDelta8s) < 1.2 {
-                            self.baselineMountPitchDeg = base * 0.995 + rawPitch * 0.005
-                        }
-                    } else {
-                        self.baselineMountPitchDeg = rawPitch
-                    }
-                    self.latestDeltaPitchDeg = rawPitch - (self.baselineMountPitchDeg ?? rawPitch)
-                    self.latestWorldYawRateDegPerSec = yawRateDegPerSec
-                    self.latestHorizontalAccelMps2 = signedHorizAccel
+            let queue = motionQueue
+            Self.attachDeviceMotion(motionManager, queue: queue) { [weak self] rawPitch, yawRate, signedAccel in
+                Task { @MainActor [weak self] in
+                    self?.handleMotionSample(
+                        rawPitch: rawPitch,
+                        yawRateDegPerSec: yawRate,
+                        signedHorizAccel: signedAccel
+                    )
                 }
             }
         }
-        #endif
+    }
 
-        deadReckoningTask?.cancel()
+    nonisolated private static func attachAltimeter(
+        _ altimeter: CMAltimeter,
+        queue: OperationQueue,
+        handler: @escaping @Sendable (Double, TimeInterval) -> Void
+    ) {
+        altimeter.startRelativeAltitudeUpdates(to: queue) { data, error in
+            guard error == nil, let rel = data?.relativeAltitude.doubleValue else { return }
+            handler(rel, Date().timeIntervalSince1970)
+        }
+    }
+
+    nonisolated private static func attachDeviceMotion(
+        _ motionManager: CMMotionManager,
+        queue: OperationQueue,
+        handler: @escaping @Sendable (Double, Double, Double) -> Void
+    ) {
+        motionManager.startDeviceMotionUpdates(to: queue) { motion, error in
+            guard error == nil, let m = motion else { return }
+            let rawPitch = m.attitude.pitch * (180.0 / .pi)
+            let gx = m.gravity.x, gy = m.gravity.y, gz = m.gravity.z
+            let ox = m.rotationRate.x, oy = m.rotationRate.y, oz = m.rotationRate.z
+            let yawRateDegPerSec = (ox * gx + oy * gy + oz * gz) * (180.0 / .pi)
+
+            let ax = m.userAcceleration.x, ay = m.userAcceleration.y, az = m.userAcceleration.z
+            let vertAcc = ax * gx + ay * gy + az * gz
+            let hx = ax - vertAcc * gx, hy = ay - vertAcc * gy, hz = az - vertAcc * gz
+            let horizMag = sqrt(hx * hx + hy * hy + hz * hz) * 9.80665
+            let signedHorizAccel = min(horizMag, 3.0) * (ay < 0 ? 1.0 : -0.5)
+            handler(rawPitch, yawRateDegPerSec, signedHorizAccel)
+        }
+    }
+
+    private func handleAltitudeSample(_ rel: Double, timestamp now: TimeInterval) {
+        latestRelAltitude = rel
+        altitudeWindow.append((now, rel))
+        altitudeWindow.removeAll { now - $0.0 > 8.0 }
+    }
+
+    private func handleMotionSample(rawPitch: Double, yawRateDegPerSec: Double, signedHorizAccel: Double) {
+        if let base = baselineMountPitchDeg {
+            if Swift.abs(climbDelta8s) < 1.2 {
+                baselineMountPitchDeg = base * 0.995 + rawPitch * 0.005
+            }
+        } else {
+            baselineMountPitchDeg = rawPitch
+        }
+        latestDeltaPitchDeg = rawPitch - (baselineMountPitchDeg ?? rawPitch)
+        latestWorldYawRateDegPerSec = yawRateDegPerSec
+        latestHorizontalAccelMps2 = signedHorizAccel
+    }
+    #endif
+
+    private func ensureWatchdogLoopRunning() {
+        guard deadReckoningTask == nil else { return }
         deadReckoningTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard !Task.isCancelled else { break }
-                self?.propagateTunnelEKFIfNeeded()
+                self?.stepDeadReckoningAndSpeedDecay()
             }
         }
     }
@@ -283,12 +353,30 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         }
     }
 
+    nonisolated public func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if status == .authorizedAlways || status == .authorizedWhenInUse {
+                let bgModes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String] ?? []
+                if self.isLocationConfigured && bgModes.contains("location") {
+                    self.locationManager.allowsBackgroundLocationUpdates = true
+                    self.locationManager.showsBackgroundLocationIndicator = true
+                }
+            }
+        }
+    }
+
     nonisolated public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let loc = locations.last else { return }
+        // Ignore stale cached locations older than 5 seconds or invalid horizontal fixes
+        guard loc.horizontalAccuracy >= 0,
+              Swift.abs(loc.timestamp.timeIntervalSinceNow) <= 5.0 else { return }
         let coord = loc.coordinate
         let altitude = loc.altitude
         let horizontalAccuracy = loc.horizontalAccuracy
         let speed = loc.speed
+        let speedAccuracy = loc.speedAccuracy
         let course = loc.course
         let courseAccuracy = loc.courseAccuracy
         let timestamp = Date().timeIntervalSince1970
@@ -299,6 +387,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
                 altitude: altitude,
                 horizontalAccuracy: horizontalAccuracy,
                 speed: speed,
+                speedAccuracy: speedAccuracy,
                 course: course,
                 courseAccuracy: courseAccuracy,
                 timestamp: timestamp
@@ -311,6 +400,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         altitude: Double,
         horizontalAccuracy: Double,
         speed: Double,
+        speedAccuracy: Double,
         course: Double,
         courseAccuracy: Double,
         timestamp: TimeInterval
@@ -319,14 +409,51 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
             return
         }
 
+        // Bug #12 Fix: Compute displacement-checked instantaneous speed & snap stationary jitter (< 2.5 km/h) cleanly to 0!
+        let prevTimestamp = lastGPSTimestamp
+        let prevLat = ekfLat
+        let prevLon = ekfLon
+        let dt = prevTimestamp > 0 ? (timestamp - prevTimestamp) : 0.0
+
+        var displacementMps: Double? = nil
+        if dt >= 0.4 && dt <= 6.0 {
+            let d = CLLocation(latitude: prevLat, longitude: prevLon)
+                .distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
+            displacementMps = d / dt
+        }
+
+        var resolvedSpeedMps: Double
+        if speed >= 0.0 && (speedAccuracy < 0 || speedAccuracy <= 5.0) {
+            resolvedSpeedMps = speed
+        } else if let dMps = displacementMps {
+            resolvedSpeedMps = dMps
+        } else {
+            resolvedSpeedMps = 0.0
+        }
+
+        // If displacement over the last second is tiny (< 0.5m) AND GPS accuracy is decent, the vehicle is stopped.
+        if let dMps = displacementMps, dMps < 0.45 && horizontalAccuracy <= 20.0 && resolvedSpeedMps < 2.2 {
+            resolvedSpeedMps = 0.0
+        }
+        // Zero-snap below 0.7 m/s (~2.5 km/h) so stopped vehicles show crisp 0 km/h instead of creeping 3-5 km/h.
+        if resolvedSpeedMps < 0.7 {
+            resolvedSpeedMps = 0.0
+        }
+
+        // Fast-braking response: drop immediately when decelerating, light smoothing only on acceleration.
+        if resolvedSpeedMps == 0.0 || resolvedSpeedMps < ekfSpeedMps {
+            ekfSpeedMps = resolvedSpeedMps
+        } else {
+            ekfSpeedMps = ekfSpeedMps * 0.25 + resolvedSpeedMps * 0.75
+        }
+
         lastValidAltitudeMeters = altitude
         lastGPSTimestamp = timestamp
         ekfLat = coordinate.latitude
         ekfLon = coordinate.longitude
-        ekfSpeedMps = max(0.0, speed)
 
         // DEF-05 Fix: Reject noisy GPS Doppler course below 1.5 m/s (5.4 km/h) so 3D camera never spins at red lights!
-        let reliableCourse = (speed >= 1.5) && (course >= 0) && (courseAccuracy < 0 || courseAccuracy <= 35.0)
+        let reliableCourse = (ekfSpeedMps >= 1.5) && (course >= 0) && (courseAccuracy < 0 || courseAccuracy <= 35.0)
         if reliableCourse {
             ekfHeadingDeg = course
         } else if ekfSpeedMps < 0.8, let compass = latestCompassHeadingDeg {
@@ -351,19 +478,46 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         onTelemetryUpdate?(sample)
     }
 
-    private func propagateTunnelEKFIfNeeded() {
+    /// Bug #12 Fix:
+    /// 1. Tunnel EKF dead-reckoning is STRICTLY gated on `currentRoadIsTunnel == true` (NEVER triggers at surface red lights!).
+    /// 2. On surface roads, if no fresh GPS fix arrives for >= 1.8s (e.g. stationary stop), speed decays rapidly to 0 km/h
+    ///    WITHOUT drifting the vehicle position!
+    private func stepDeadReckoningAndSpeedDecay() {
         let now = Date().timeIntervalSince1970
-        guard lastGPSTimestamp > 0,
-              (currentRoadIsTunnel || (now - lastGPSTimestamp) > 2.2),
-              (now - lastGPSTimestamp) >= 1.2,
-              (now - lastGPSTimestamp) <= 300.0,
-              ekfSpeedMps > 1.5 else {
+        guard lastGPSTimestamp > 0 else { return }
+        let silenceSec = now - lastGPSTimestamp
+
+        if !currentRoadIsTunnel {
+            if silenceSec >= 1.8 && ekfSpeedMps > 0.0 {
+                ekfSpeedMps = silenceSec >= 3.0 ? 0.0 : (ekfSpeedMps * 0.4)
+                if ekfSpeedMps < 0.7 { ekfSpeedMps = 0.0 }
+                let sample = NKFusedTelemetrySample(
+                    timestamp: now,
+                    coordinate: CLLocationCoordinate2D(latitude: ekfLat, longitude: ekfLon),
+                    altitudeMeters: lastValidAltitudeMeters,
+                    relativeClimb8sMeters: climbDelta8s,
+                    deltaPitchDegrees: latestDeltaPitchDeg,
+                    speedKmh: ekfSpeedMps * 3.6,
+                    headingDegrees: ekfHeadingDeg,
+                    hasReliableMovementHeading: false,
+                    isDeadReckoningInTunnel: false,
+                    inferredLayerLock: inferEffectiveLayerLock()
+                )
+                onTelemetryUpdate?(sample)
+            }
+            return
+        }
+
+        // Strict Tunnel-Only Dead Reckoning
+        guard silenceSec >= 1.5,
+              silenceSec <= 180.0,
+              ekfSpeedMps >= 3.0 else {
             return
         }
 
         let dt = 0.5
         let dampedAccel = max(-2.0, min(2.0, latestHorizontalAccelMps2 * 0.25))
-        ekfSpeedMps = max(2.5, ekfSpeedMps + dampedAccel * dt)
+        ekfSpeedMps = max(3.0, ekfSpeedMps + dampedAccel * dt)
         ekfHeadingDeg = fmod(ekfHeadingDeg + latestWorldYawRateDegPerSec * dt + 360.0, 360.0)
 
         if let refHdg = tunnelReferenceHeadingDeg {

@@ -8,17 +8,23 @@
 
 namespace nkmap {
 
+class SpeedCameraIndex;
+class RoadNetwork;
+
 struct VectorTileStats {
     uint32_t source_tiles_decoded = 0;
     uint32_t road_features = 0;
     uint32_t polygon_features = 0;
     uint32_t building_3d_features = 0;
     uint32_t label_features = 0;
+    uint32_t camera_features = 0;
+    uint32_t traffic_light_features = 0;
     size_t mvt_bytes = 0;
 };
 
 // On-the-fly decoder for Naviking MAP3D (map.tidx/map.tzip + city.tidx/city.tzip)
-// that transcodes TWD97 CtsLayer vector meshes directly into standard Mapbox Vector Tile v2.1 (.mvt)
+// that transcodes TWD97 CtsLayer vector meshes (including ltype==29 VD0..VD8 major roads)
+// plus live camera & traffic-light POIs directly into standard Mapbox Vector Tile v2.1 (.mvt)
 // Protobuf buffers for 120Hz MapLibre Native (Metal) rendering.
 class VectorTileEncoder {
 public:
@@ -28,10 +34,13 @@ public:
     bool isOpen() const noexcept { return loaded_; }
 
     // Generate MVT v2.1 Protobuf payload for Web Mercator Slippy Tile (z, x, y).
-    // Emits layers: "polygons", "roads", "buildings" (with "height" in meters), and "road_labels" (UTF-8 "name").
+    // Emits layers: "polygons", "boundaries", "roads" (with normalized "class" & integer "rank"),
+    // "buildings" (with "height" in meters), "road_labels", "cameras", and "traffic_lights".
     std::vector<uint8_t> encodeTile(int z, int tile_x, int tile_y,
                                     VectorTileStats* out_stats = nullptr,
-                                    uint32_t extent = 4096) const;
+                                    uint32_t extent = 4096,
+                                    const SpeedCameraIndex* cameras = nullptr,
+                                    const RoadNetwork* network = nullptr) const;
 
 private:
     struct TidxLevel {

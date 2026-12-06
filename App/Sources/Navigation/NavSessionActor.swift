@@ -52,6 +52,7 @@ public final class NavSessionController {
     public private(set) var destinationEtaWeather: NKDestinationWeatherSummary?
 
     private var loadedJunctionImageName: String?
+    private var dismissedJunctionImageName: String?
     private var cumulativeRemainingMeters: [Double] = []
 
     // Off-route debounce & reroute guard (DEF-06)
@@ -132,13 +133,30 @@ public final class NavSessionController {
         }
     }
 
+    public func dismissActiveJunctionImage() {
+        dismissedJunctionImageName = loadedJunctionImageName
+        activeJunctionImage = nil
+    }
+
     public func startCruiseRadarMode() {
         stopSimulation()
         driveMode = .cruiseRadar
         UIApplication.shared.isIdleTimerDisabled = true
         sensorFusion.start()
         tripRecorder.beginTripIfNeeded(modeLabel: "純巡航測速", vehicle: preferences.vehicle, destinationTitle: nil)
-        audioManager.enqueuePrompt(slotID: 900050)
+        // Verified SOUND.GSD 700007 = 「請小心駕駛」
+        audioManager.enqueuePrompt(slotID: 700007)
+        NavLiveActivityController.shared.startOrUpdate(
+            destination: "純巡航測速守護",
+            modeLabel: "巡航測速",
+            nextRoad: currentRoadName,
+            maneuverSymbol: "shield.checkered",
+            distanceMeters: 0,
+            etaMinutes: 0,
+            speedKmh: Int(currentSpeedKmh.rounded()),
+            speedLimitKmh: currentSpeedLimitKmh,
+            cameraAlertText: nil
+        )
     }
 
     public func startNavigation(
@@ -170,11 +188,13 @@ public final class NavSessionController {
 
         sensorFusion.start()
         tripRecorder.beginTripIfNeeded(modeLabel: "導航行程", vehicle: preferences.vehicle, destinationTitle: title)
-        audioManager.enqueuePrompt(slotID: 900001)
+        // Verified SOUND.GSD 700007 = 「請小心駕駛」 (old 900001 was 「請右轉」!)
+        audioManager.enqueuePrompt(slotID: 700007)
+        let firstStep = route.steps[min(currentStepIndex, max(0, route.steps.count - 1))]
         NavLiveActivityController.shared.startOrUpdate(
             destination: title,
-            nextRoad: route.steps.first?.roadName ?? "",
-            maneuverSymbol: route.steps.first?.maneuver.sfSymbolName ?? "arrow.up",
+            nextRoad: firstStep.roadName,
+            maneuverSymbol: firstStep.maneuver.sfSymbolName,
             distanceMeters: Int(distanceToNextManeuverMeters),
             etaMinutes: max(1, Int(route.expectedTravelTimeSeconds / 60))
         )
@@ -182,9 +202,6 @@ public final class NavSessionController {
         let etaDate = Date().addingTimeInterval(route.expectedTravelTimeSeconds)
         if let weather = await liveClient.fetchEtaWeather(at: destination, arrivalTime: etaDate) {
             destinationEtaWeather = weather
-            if preferences.vehicle != .car && weather.precipitationProbabilityPercent >= 60 {
-                audioManager.enqueuePrompt(slotID: 900100)
-            }
         }
     }
 
@@ -195,11 +212,17 @@ public final class NavSessionController {
         consecutiveOffRouteSamples = 0
         lastSpokenStepKey = ""
         loadedJunctionImageName = nil
+        dismissedJunctionImageName = nil
         activeJunctionImage = nil
         cumulativeRemainingMeters = Self.buildCumulativeRemainingTable(for: route.coordinates)
         remainingDistanceMeters = route.totalDistanceMeters
         remainingDurationSeconds = route.expectedTravelTimeSeconds
-        distanceToNextManeuverMeters = route.steps.first?.distanceMeters ?? 0
+        if currentStepIndex < route.steps.count {
+            let vtx = min(route.steps[currentStepIndex].polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+            distanceToNextManeuverMeters = max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vtx])
+        } else {
+            distanceToNextManeuverMeters = route.steps.first?.distanceMeters ?? 0
+        }
     }
 
     public func stopSession() {
@@ -213,6 +236,7 @@ public final class NavSessionController {
         activeRoute = nil
         cumulativeRemainingMeters = []
         loadedJunctionImageName = nil
+        dismissedJunctionImageName = nil
         activeJunctionImage = nil
         approachingCameras = []
         destinationEtaWeather = nil
@@ -228,9 +252,10 @@ public final class NavSessionController {
         let locked = sensorFusion.toggleElevatedSurfaceManualLock(currentlyElevated: isOnElevatedRoad)
         preferences.startLayer = locked
         isOnElevatedRoad = (locked == .elevatedOnly)
-        audioManager.enqueuePrompt(slotID: 900073)
 
         if driveMode == .activeNavigation, let dest = destinationCoordinate {
+            // Verified SOUND.GSD 900013 = 「偏離行程，重新規劃路線」
+            audioManager.enqueuePrompt(slotID: 900013)
             if let rerouted = await routingClient.calculateRoute(
                 from: currentCoordinate,
                 to: dest,
@@ -250,6 +275,7 @@ public final class NavSessionController {
         simulationSpeedMultiplier = multiplier
         isSimulating = true
         simCoordIndex = 0
+        audioManager.enqueuePrompt(slotID: 900070) // 「導航模擬開始」
         simTask?.cancel()
         simTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
@@ -328,7 +354,7 @@ public final class NavSessionController {
             themeManager.setTunnelEnvironment(snap.isTunnel)
         }
 
-        // 2. Direction-Filtered Speed Camera Alerts & Overspeed Cooldown (DEF-08 & DEF-09)
+        // 2. Direction-Filtered Speed Camera Alerts & Verified SOUND.GSD Prompts (Bug #1, DEF-08 & DEF-09)
         let cams = await routingClient.approachingCameras(
             at: currentCoordinate,
             headingDegrees: currentHeading,
@@ -336,14 +362,28 @@ public final class NavSessionController {
             lookaheadMeters: 850
         )
         approachingCameras = cams
-        if let nearestCam = cams.first, nearestCam.distanceMeters < 550 {
+        if driveMode != .idle, let nearestCam = cams.first, nearestCam.distanceMeters < 550 {
             if nearestCam.id != lastSpokenCameraID {
                 lastSpokenCameraID = nearestCam.id
-                audioManager.enqueuePrompt(slotID: 700006)
+                let camSlot: UInt32
+                if nearestCam.category == 2 {
+                    camSlot = 700804 // 有區間測速
+                } else if nearestCam.category == 1 {
+                    camSlot = 700801 // 常有員警取締超速
+                } else if nearestCam.speedLimitKmh == 0 {
+                    camSlot = 700803 // 有闖紅燈照相
+                } else {
+                    camSlot = 700800 // 有固定測速照相
+                }
+                if let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh) {
+                    audioManager.enqueuePromptSequence([camSlot, limitSlot])
+                } else {
+                    audioManager.enqueuePrompt(slotID: camSlot)
+                }
             } else if nearestCam.isOverspeed && nearestCam.overspeedDeltaKmh > 5.0 {
                 if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
                     lastOverspeedVoiceTimestamp = sample.timestamp
-                    audioManager.enqueuePrompt(slotID: 700999)
+                    audioManager.enqueuePrompt(slotID: 700006) // 請放慢速度
                 }
             }
         }
@@ -365,6 +405,24 @@ public final class NavSessionController {
         }
         previousSample = sample
 
+        // Update Dynamic Island & Lock Screen Live Activity in Cruise Radar mode too!
+        if driveMode == .cruiseRadar {
+            let camText: String? = approachingCameras.first.map { cam in
+                "\(cam.categoryLabel) \(Int(cam.distanceMeters))m"
+            }
+            NavLiveActivityController.shared.startOrUpdate(
+                destination: "純巡航測速守護",
+                modeLabel: "巡航測速",
+                nextRoad: currentRoadName,
+                maneuverSymbol: "shield.checkered",
+                distanceMeters: Int(approachingCameras.first?.distanceMeters ?? 0),
+                etaMinutes: 0,
+                speedKmh: Int(currentSpeedKmh.rounded()),
+                speedLimitKmh: approachingCameras.first?.speedLimitKmh ?? currentSpeedLimitKmh,
+                cameraAlertText: camText
+            )
+        }
+
         // 3. Exact Point-to-Segment Projection, Live ETA Countdown & Debounced Reroute (DEF-04 & DEF-06)
         guard driveMode == .activeNavigation, let route = activeRoute, route.coordinates.count >= 2 else { return }
 
@@ -384,7 +442,7 @@ public final class NavSessionController {
                 isRerouting = true
                 lastRerouteTimestamp = sample.timestamp
                 consecutiveOffRouteSamples = 0
-                audioManager.enqueuePrompt(slotID: 900006)
+                audioManager.enqueuePrompt(slotID: 900013) // Verified: 「偏離行程，重新規劃路線」
                 if let rerouted = await routingClient.calculateRoute(
                     from: currentCoordinate,
                     to: dest,
@@ -418,12 +476,13 @@ public final class NavSessionController {
             let radialDist = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
             let passedAlongPolyline = (proj.segmentIndex > step.polylineVertexIndex) ||
                                       (proj.segmentIndex == step.polylineVertexIndex && proj.segmentFraction > 0.5)
-            if radialDist < 28.0 || passedAlongPolyline {
+            if radialDist < 22.0 || passedAlongPolyline {
                 currentStepIndex += 1
                 loadedJunctionImageName = nil
+                dismissedJunctionImageName = nil
                 activeJunctionImage = nil
                 if currentStepIndex == route.steps.count - 1 && radialDist < 35.0 {
-                    audioManager.enqueuePrompt(slotID: 900016)
+                    audioManager.enqueuePrompt(slotID: 900016) // 已到達目的地
                 }
             } else {
                 break
@@ -440,27 +499,42 @@ public final class NavSessionController {
         }
         distanceToNextManeuverMeters = distToTurn
 
-        if distToTurn <= 320 && distToTurn > 110 {
-            let key = "\(currentStepIndex)-300"
-            if lastSpokenStepKey != key {
-                lastSpokenStepKey = key
-                audioManager.enqueuePrompt(slotID: 300300)
-                audioManager.enqueuePrompt(slotID: step.voiceSemanticCode)
-            }
-        } else if distToTurn <= 95 {
-            let key = "\(currentStepIndex)-80"
-            if lastSpokenStepKey != key {
-                lastSpokenStepKey = key
-                audioManager.enqueuePrompt(slotID: step.voiceSemanticCode)
+        // Bug #1 Fix: Speak verified distance prefix + verified maneuver code cleanly as an atomic sequence
+        // (skipping redundant "請直行" 900003 prompts and Depart index 0!)
+        let shouldSpeakStep = currentStepIndex > 0 && step.voiceSemanticCode != 900003
+        if shouldSpeakStep {
+            if distToTurn <= 350 && distToTurn > 220 {
+                let key = "\(currentStepIndex)-300"
+                if lastSpokenStepKey != key {
+                    lastSpokenStepKey = key
+                    audioManager.enqueuePromptSequence([300300, step.voiceSemanticCode])
+                }
+            } else if distToTurn <= 135 && distToTurn > 55 {
+                let key = "\(currentStepIndex)-100"
+                if lastSpokenStepKey != key {
+                    lastSpokenStepKey = key
+                    audioManager.enqueuePromptSequence([300210, step.voiceSemanticCode])
+                }
+            } else if distToTurn <= 55 && distToTurn > 10 {
+                let key = "\(currentStepIndex)-now"
+                if lastSpokenStepKey != key {
+                    lastSpokenStepKey = key
+                    audioManager.enqueuePrompt(slotID: step.voiceSemanticCode)
+                }
             }
         }
 
-        // SWUI-01 Fix: Decode 800x480 Junction View PNG ONCE when entering 450m range, never inside SwiftUI `body`!
-        if distToTurn <= 450, let imgName = step.junctionImageName {
+        // Bug #2 & SWUI-01 Fix: Decode 800x480 Junction View PNG ONLY within [15m, 400m] ahead of the exact split!
+        if distToTurn <= 400 && distToTurn >= 15,
+           let imgName = step.junctionImageName,
+           imgName != dismissedJunctionImageName {
             if loadedJunctionImageName != imgName {
                 loadedJunctionImageName = imgName
-                if let pngData = await routingClient.junctionImagePngData(named: imgName, underpass: false) {
-                    activeJunctionImage = UIImage(data: pngData)
+                if let pngData = await routingClient.junctionImagePngData(named: imgName, underpass: false),
+                   let decoded = UIImage(data: pngData) {
+                    activeJunctionImage = decoded
+                } else {
+                    activeJunctionImage = nil
                 }
             }
         } else if activeJunctionImage != nil {
@@ -468,13 +542,37 @@ public final class NavSessionController {
             activeJunctionImage = nil
         }
 
+        let camBadge: String? = approachingCameras.first.flatMap { cam in
+            cam.distanceMeters <= 550 ? "\(cam.categoryLabel) \(Int(cam.distanceMeters))m" : nil
+        }
         NavLiveActivityController.shared.startOrUpdate(
             destination: destinationName,
+            modeLabel: "導航中",
             nextRoad: step.roadName,
             maneuverSymbol: step.maneuver.sfSymbolName,
             distanceMeters: Int(distToTurn),
-            etaMinutes: max(1, Int(remainingDurationSeconds / 60))
+            etaMinutes: max(1, Int(remainingDurationSeconds / 60)),
+            speedKmh: Int(currentSpeedKmh.rounded()),
+            speedLimitKmh: currentSpeedLimitKmh,
+            cameraAlertText: camBadge
         )
+    }
+
+    private static func speedLimitVoiceSlot(forKmh kmh: Int) -> UInt32? {
+        switch kmh {
+        case 15: return 700010
+        case 20: return 700020
+        case 30: return 700030
+        case 40: return 700040
+        case 50: return 700050
+        case 60: return 700060
+        case 70: return 700070
+        case 80: return 700080
+        case 90: return 700090
+        case 100: return 700100
+        case 110: return 700110
+        default: return nil
+        }
     }
 
     // MARK: - Exact Polyline Projection & Cumulative Distance Helpers (DEF-04 & DEF-06)

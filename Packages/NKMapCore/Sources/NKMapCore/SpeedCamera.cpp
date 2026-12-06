@@ -123,6 +123,31 @@ std::vector<SpeedCameraRecord> SpeedCameraIndex::findNear(Wgs84Coord center, dou
     return out;
 }
 
+std::vector<SpeedCameraRecord> SpeedCameraIndex::findInTwd97Box(const Twd97Box& box) const {
+    std::vector<SpeedCameraRecord> out;
+    if (cameras_.empty()) return out;
+
+    const int32_t min_gx = static_cast<int32_t>(std::floor(box.min_x / 1000.0));
+    const int32_t max_gx = static_cast<int32_t>(std::floor(box.max_x / 1000.0));
+    const int32_t min_gy = static_cast<int32_t>(std::floor(box.min_y / 1000.0));
+    const int32_t max_gy = static_cast<int32_t>(std::floor(box.max_y / 1000.0));
+
+    for (int32_t gx = min_gx; gx <= max_gx; ++gx) {
+        for (int32_t gy = min_gy; gy <= max_gy; ++gy) {
+            auto it = grid_.find(packCell(gx, gy));
+            if (it == grid_.end()) continue;
+            for (uint32_t idx : it->second) {
+                const auto& cam = cameras_[idx];
+                if (cam.x >= box.min_x && cam.x <= box.max_x &&
+                    cam.y >= box.min_y && cam.y <= box.max_y) {
+                    out.push_back(cam);
+                }
+            }
+        }
+    }
+    return out;
+}
+
 std::vector<ApproachingCameraAlert> SpeedCameraIndex::findApproaching(
     Wgs84Coord pos, double heading_deg, double current_speed_kmh, double lookahead_m) const {
     std::vector<ApproachingCameraAlert> alerts;

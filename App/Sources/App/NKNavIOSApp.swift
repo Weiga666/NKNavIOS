@@ -204,6 +204,7 @@ public struct RootNavigationShellView: View {
                 userCoordinate: nav.currentCoordinate,
                 userHeading: nav.currentHeading,
                 speedKmh: nav.currentSpeedKmh,
+                isSceneActive: scenePhase == .active,
                 isFollowingUser: $isFollowingMapCamera,
                 autoRecenterAfterPan: theme.autoRecenterMapAfterPan,
                 activeRouteID: nav.activeRoute?.id,
@@ -349,8 +350,8 @@ public struct RootNavigationShellView: View {
         }
     }
 
-    /// DEF-11b Fix: Uses `UIPasteboard.general.detectedPatterns(for: [.probableWebURL])` + `changeCount` guard
-    /// so iOS NEVER pops up the system pasteboard privacy banner when normal text/OTP codes are on the clipboard!
+    /// DEF-11b + Bug #7 Fix: Uses async `UIPasteboard.general.detectedPatterns(for:)` inside a `@MainActor` Task
+    /// instead of the ObjC completion block (which fires on an XPC background queue and triggered Swift 6 executor trap on resume!).
     private func checkClipboardForSharedMapLink() {
         guard theme.autoDetectClipboardLinks,
               case .ready = mapManager.state else {
@@ -360,24 +361,16 @@ public struct RootNavigationShellView: View {
         guard pb.changeCount != lastCheckedClipboardChangeCount else { return }
         lastCheckedClipboardChangeCount = pb.changeCount
 
-        let onResolved: @MainActor @Sendable (NKResolvedSharedDestination) -> Void = { resolved in
-            withAnimation(.spring()) {
-                clipboardResolvedLink = resolved
-            }
-        }
-
-        pb.detectPatterns(for: [.probableWebURL]) { result in
-            guard case .success(let patterns) = result,
-                  patterns.contains(.probableWebURL) else {
+        Task { @MainActor in
+            guard let patterns = try? await UIPasteboard.general.detectedPatterns(for: [.probableWebURL]),
+                  patterns.contains(.probableWebURL),
+                  let str = UIPasteboard.general.string,
+                  GoogleMapsLinkParser.containsGoogleMapsLink(str),
+                  let resolved = await GoogleMapsLinkParser.resolveSharedInput(str) else {
                 return
             }
-            Task { @MainActor in
-                guard let str = UIPasteboard.general.string,
-                      GoogleMapsLinkParser.containsGoogleMapsLink(str),
-                      let resolved = await GoogleMapsLinkParser.resolveSharedInput(str) else {
-                    return
-                }
-                onResolved(resolved)
+            withAnimation(.spring()) {
+                clipboardResolvedLink = resolved
             }
         }
     }

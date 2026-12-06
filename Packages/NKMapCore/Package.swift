@@ -11,6 +11,10 @@ let package = Package(
         .library(
             name: "NKMapCoreSwift",
             targets: ["NKMapCoreSwift"]
+        ),
+        .library(
+            name: "NKLiveActivityShared",
+            targets: ["NKLiveActivityShared"]
         )
     ],
     targets: [
@@ -33,6 +37,10 @@ let package = Package(
             swiftSettings: [
                 .interoperabilityMode(.Cxx)
             ]
+        ),
+        .target(
+            name: "NKLiveActivityShared",
+            path: "Sources/NKLiveActivityShared"
         )
     ],
     cxxLanguageStandard: .cxx20

@@ -91,14 +91,18 @@ std::span<const uint8_t> UibArchive::getPngByIndex(size_t index) const noexcept 
 
 bool GsdVoiceBank::open(const std::filesystem::path& gsd_path) {
     close();
-    if (!file_.open(gsd_path) || file_.size() < 14) {
+    if (!file_.open(gsd_path) || file_.size() < 18) {
         return false;
     }
 
     const uint8_t* base = file_.data();
     uint16_t count = 0;
     std::memcpy(&count, base + 0x02, sizeof(uint16_t));
-    // 14-byte header + count * 8-byte index entries + 4-byte total audio payload length = 18 + count * 8
+    // Bug #1 & #10 Fix (empirically verified against all 108 RIFF chunks in MAP/SND/SOUND.GSD):
+    //   Bytes [0..9]       : 10-byte header (count at +0x02)
+    //   Bytes [10..10+8*N) : N entries of (uint32 semantic_code, uint32 rel_offset) — code FIRST, rel_off SECOND!
+    //   Bytes [10+8*N..+8) : 8-byte sentinel (last_code, total_audio_bytes)
+    //   Bytes [18+8*N..]   : Concatenated RIFF WAVE audio clips (audio_base = 18 + count * 8)
     const size_t table_end = 18 + static_cast<size_t>(count) * 8;
     if (count == 0 || table_end > file_.size()) {
         close();
@@ -107,13 +111,13 @@ bool GsdVoiceBank::open(const std::filesystem::path& gsd_path) {
 
     const uint32_t audio_base = static_cast<uint32_t>(table_end);
     struct RawGsdIdx {
-        uint32_t rel_off;
         uint32_t code;
+        uint32_t rel_off;
     };
     std::vector<RawGsdIdx> raw(count);
     for (uint16_t i = 0; i < count; ++i) {
-        std::memcpy(&raw[i].rel_off, base + 14 + static_cast<size_t>(i) * 8, 4);
-        std::memcpy(&raw[i].code, base + 14 + static_cast<size_t>(i) * 8 + 4, 4);
+        std::memcpy(&raw[i].code, base + 10 + static_cast<size_t>(i) * 8, 4);
+        std::memcpy(&raw[i].rel_off, base + 10 + static_cast<size_t>(i) * 8 + 4, 4);
     }
 
     entries_.reserve(count);

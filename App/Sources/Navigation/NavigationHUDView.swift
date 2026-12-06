@@ -46,44 +46,44 @@ public struct NavigationHUDView: View {
     }
 
     public var body: some View {
-        ZStack {
+        Group {
             if isLandscape {
                 landscapeHUDLayout
             } else {
                 portraitHUDLayout
             }
-
-            JunctionRealViewOverlay(
-                nav: nav,
-                theme: theme,
-                isLandscape: isLandscape
-            )
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
     }
 
     private var portraitHUDLayout: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             TopTurnGuidanceCardView(nav: nav, theme: theme, onOpenSearch: onOpenSearch)
 
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 10) {
-                    VehicleSelectorPillView(nav: nav, theme: theme, isLandscape: false)
-                    SmartLayerSwitchSlotView(nav: nav, theme: theme)
-                    EtaWeatherSlotView(nav: nav, theme: theme)
+            // Bug #3 Fix: Dedicated non-overlapping top-docked slot for 800x480 Junction Real View!
+            // Never covers the bottom speedometer, speed limit, camera alert, or center vehicle puck!
+            if nav.activeJunctionImage != nil {
+                JunctionRealViewCard(nav: nav, theme: theme, isLandscape: false)
+            } else {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        VehicleSelectorPillView(nav: nav, theme: theme, isLandscape: false)
+                        SmartLayerSwitchSlotView(nav: nav, theme: theme)
+                        EtaWeatherSlotView(nav: nav, theme: theme)
+                    }
+                    Spacer()
+                    QuickActionRailView(
+                        theme: theme,
+                        onOpenCctvNearMe: onOpenCctvNearMe,
+                        onOpenVoiceStudio: onOpenVoiceStudio,
+                        onOpenTripBlackBox: onOpenTripBlackBox,
+                        onOpenSettings: onOpenSettings
+                    )
                 }
-                Spacer()
-                QuickActionRailView(
-                    theme: theme,
-                    onOpenCctvNearMe: onOpenCctvNearMe,
-                    onOpenVoiceStudio: onOpenVoiceStudio,
-                    onOpenTripBlackBox: onOpenTripBlackBox,
-                    onOpenSettings: onOpenSettings
-                )
             }
 
-            Spacer()
+            Spacer(minLength: 16)
 
             if !isFollowingMapCamera {
                 RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
@@ -101,10 +101,14 @@ public struct NavigationHUDView: View {
 
     private var landscapeHUDLayout: some View {
         HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 TopTurnGuidanceCardView(nav: nav, theme: theme, onOpenSearch: onOpenSearch)
-                SmartLayerSwitchSlotView(nav: nav, theme: theme)
-                Spacer()
+                if nav.activeJunctionImage != nil {
+                    JunctionRealViewCard(nav: nav, theme: theme, isLandscape: true)
+                } else {
+                    SmartLayerSwitchSlotView(nav: nav, theme: theme)
+                }
+                Spacer(minLength: 8)
                 HStack(spacing: 12) {
                     SpeedAndLimitClusterView(nav: nav, theme: theme)
                     ApproachingCameraSlotView(nav: nav, theme: theme)
@@ -145,24 +149,36 @@ public struct NavigationHUDView: View {
 
 // MARK: - Granular Observation-Isolated HUD Subviews (`SWUI-01`)
 
-private struct JunctionRealViewOverlay: View {
+private struct JunctionRealViewCard: View {
     let nav: NavSessionController
     let theme: ThemeManager
     let isLandscape: Bool
 
     var body: some View {
         if let uiImage = nav.activeJunctionImage {
-            VStack {
-                Spacer()
+            ZStack(alignment: .topTrailing) {
                 Image(uiImage: uiImage)
                     .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: isLandscape ? 340 : 380)
-                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    .nkLiquidGlass(theme, cornerRadius: 22, prominent: true)
-                    .padding(.bottom, isLandscape ? 20 : 128)
-                    .transition(.scale.combined(with: .opacity))
+                    .aspectRatio(contentMode: .fill)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: isLandscape ? 132 : 168)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .nkLiquidGlass(theme, cornerRadius: 20, prominent: true)
+
+                Button {
+                    nav.dismissActiveJunctionImage()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, .black.opacity(0.65))
+                        .padding(8)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("關閉路口實景圖")
             }
+            .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 }

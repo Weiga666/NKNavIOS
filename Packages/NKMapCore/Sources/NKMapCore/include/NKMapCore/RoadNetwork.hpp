@@ -62,6 +62,11 @@ struct CompactLink {
     bool hasTrafficLightSE() const noexcept { return (flags & 0x40) != 0; }
     bool hasTrafficLightES() const noexcept { return (flags & 0x80) != 0; }
     uint8_t rawFacilityCode() const noexcept { return facil_type & 0x1Fu; }
+    bool isFastLane() const noexcept { return rawFacilityCode() == 12; }
+    bool isSlowLane() const noexcept { return rawFacilityCode() == 13; }
+    bool isRoundabout() const noexcept { return rawFacilityCode() == 7; }
+    bool isUnderpass() const noexcept { return rawFacilityCode() == 3; }
+    bool isTrueTunnel() const noexcept { return rawFacilityCode() == 6; }
     bool isFreewayOrFreewayRamp() const noexcept { return frc == 0 || (facil_type & 0x80u) != 0; }
 
     bool isVehicleAllowed(VehicleType vt, bool unlock_bigbike_freeway = false) const noexcept {
@@ -135,6 +140,13 @@ public:
     std::string findJunctionImage(uint32_t in_global_link, bool in_forward_se,
                                   uint32_t out_global_link, bool out_forward_se) const;
 
+    // Bug #2 Fix: Exact multi-link sequence matching against Entryinfo.dat at the exact split transition
+    // ending at route_links[exit_idx], preventing premature/wrong-branch junction popups!
+    std::string findJunctionImageForRoute(const std::vector<uint32_t>& route_links, size_t exit_idx) const;
+
+    // Bug #11 Fix: Collect deduplicated traffic-light intersection TWD97 coordinates inside a bounding box
+    std::vector<Twd97Coord> collectTrafficLightsInTwd97Box(const Twd97Box& box) const;
+
     // Check if a turn from in_global_link -> out_global_link at shared_node is prohibited by net.r turn matrix
     bool isTurnProhibited(uint32_t in_global_link, uint32_t out_global_link, uint32_t via_node) const noexcept;
 
@@ -165,8 +177,13 @@ private:
     // HookTurnInfo.dat packed PathId keys: (dir_es << 31) | (mesh_id << 16) | local_link_id
     std::unordered_set<uint32_t> hook_turn_keys_;
 
-    // Entryinfo.dat packed (in_path_id << 32 | out_path_id) -> EntryImg800_480.uib PNG asset name
-    std::unordered_map<uint64_t, std::string> junction_images_;
+    struct EntryJunctionRecord {
+        std::string image_name;
+        std::vector<uint32_t> pids; // Ordered sequence of (mesh_id << 16 | local_link_id), ending at the split exit link
+    };
+
+    // Entryinfo.dat indexed by final transition pair ((uint64_t)pids[n-2] << 32 | pids[n-1]) -> candidate full sequences
+    std::unordered_map<uint64_t, std::vector<EntryJunctionRecord>> junction_images_;
 
     // Spatial 1km hash grid: key = ((int64_t)gx << 32) | (uint32_t)gy -> list of global_link_ids
     std::unordered_map<int64_t, std::vector<uint32_t>> spatial_grid_;

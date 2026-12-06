@@ -26,6 +26,7 @@ public struct NKMapLibreView: View {
     public let userCoordinate: CLLocationCoordinate2D
     public let userHeading: Double
     public let speedKmh: Double
+    public let isSceneActive: Bool
     @Binding public var isFollowingUser: Bool
     public let autoRecenterAfterPan: Bool
     public let activeRouteID: UUID?
@@ -38,6 +39,7 @@ public struct NKMapLibreView: View {
         userCoordinate: CLLocationCoordinate2D,
         userHeading: Double,
         speedKmh: Double,
+        isSceneActive: Bool = true,
         isFollowingUser: Binding<Bool>,
         autoRecenterAfterPan: Bool = true,
         activeRouteID: UUID? = nil,
@@ -49,6 +51,7 @@ public struct NKMapLibreView: View {
         self.userCoordinate = userCoordinate
         self.userHeading = userHeading
         self.speedKmh = speedKmh
+        self.isSceneActive = isSceneActive
         self._isFollowingUser = isFollowingUser
         self.autoRecenterAfterPan = autoRecenterAfterPan
         self.activeRouteID = activeRouteID
@@ -64,6 +67,7 @@ public struct NKMapLibreView: View {
             userCoordinate: userCoordinate,
             userHeading: userHeading,
             speedKmh: speedKmh,
+            isSceneActive: isSceneActive,
             isFollowingUser: $isFollowingUser,
             autoRecenterAfterPan: autoRecenterAfterPan,
             activeRouteID: activeRouteID,
@@ -109,6 +113,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
     let userCoordinate: CLLocationCoordinate2D
     let userHeading: Double
     let speedKmh: Double
+    let isSceneActive: Bool
     @Binding var isFollowingUser: Bool
     let autoRecenterAfterPan: Bool
     let activeRouteID: UUID?
@@ -135,13 +140,14 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         mapView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         mapView.delegate = context.coordinator
         context.coordinator.applyThermalAwareFrameRate(to: mapView)
-        context.coordinator.observeThermalState(for: mapView)
+        context.coordinator.observeSystemLifecycle(for: mapView)
 
         mapView.compassView.isHidden = true
         mapView.logoView.isHidden = true
         mapView.attributionButton.isHidden = true
-        mapView.showsUserLocation = true
-        mapView.showsUserHeadingIndicator = true
+        // Bug #6 Fix: Disable MapLibre's raw GPS blue dot so ONLY our single road-snapped vehicle puck renders!
+        mapView.showsUserLocation = false
+        mapView.showsUserHeadingIndicator = false
 
         if CLLocationCoordinate2DIsValid(userCoordinate) {
             let (acrossDist, targetZoom, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: speedKmh)
@@ -162,6 +168,13 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
     func updateUIView(_ mapView: MLNMapView, context: Context) {
         context.coordinator.parent = self
+
+        // Bug #7 Fix: NEVER submit Metal GPU camera animations or style mutations while app is backgrounded/inactive!
+        guard isSceneActive,
+              UIApplication.shared.applicationState == .active,
+              !context.coordinator.isPausedForBackground else {
+            return
+        }
 
         if context.coordinator.lastDark != isDarkMap ||
            context.coordinator.lastGlowHex != routeGlowHex ||
@@ -200,11 +213,12 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         var lastDark: Bool?
         var lastGlowHex: String?
         var lastHC: Bool?
+        var isPausedForBackground: Bool = false
 
         private var renderedRouteID: UUID?
         private var renderedCameraIDs: [Int32] = []
         private var recenterTask: Task<Void, Never>?
-        private var thermalObserver: NSObjectProtocol?
+        private var observers: [NSObjectProtocol] = []
 
         init(parent: NKMapLibreRepresentable) {
             self.parent = parent
@@ -213,10 +227,10 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         func teardown() {
             recenterTask?.cancel()
             recenterTask = nil
-            if let obs = thermalObserver {
+            for obs in observers {
                 NotificationCenter.default.removeObserver(obs)
-                thermalObserver = nil
             }
+            observers.removeAll()
         }
 
         func invalidateOverlayCache() {
@@ -224,21 +238,62 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             renderedCameraIDs = []
         }
 
-        // DEF-12b Fix: Thermal-state adaptive frame rate (protects handlebar screen brightness in summer!)
-        func observeThermalState(for mapView: MLNMapView) {
-            if let obs = thermalObserver {
+        // DEF-12b + Bug #7 Fix: Observe Thermal state AND App background/foreground lifecycle cleanly off ObjC blocks!
+        func observeSystemLifecycle(for mapView: MLNMapView) {
+            for obs in observers {
                 NotificationCenter.default.removeObserver(obs)
             }
-            thermalObserver = NotificationCenter.default.addObserver(
+            observers.removeAll()
+
+            let nc = NotificationCenter.default
+            observers.append(nc.addObserver(
                 forName: ProcessInfo.thermalStateDidChangeNotification,
                 object: nil,
                 queue: .main
             ) { [weak self, weak mapView] _ in
-                MainActor.assumeIsolated {
-                    guard let self, let mapView else { return }
+                Task { @MainActor [weak self, weak mapView] in
+                    guard let self, let mapView, !self.isPausedForBackground else { return }
                     self.applyThermalAwareFrameRate(to: mapView)
                 }
-            }
+            })
+
+            observers.append(nc.addObserver(
+                forName: UIApplication.willResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self, weak mapView] _ in
+                Task { @MainActor [weak self, weak mapView] in
+                    guard let self, let mapView else { return }
+                    self.isPausedForBackground = true
+                    mapView.layer.removeAllAnimations()
+                    mapView.preferredFramesPerSecond = .lowPower
+                }
+            })
+
+            observers.append(nc.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self, weak mapView] _ in
+                Task { @MainActor [weak self, weak mapView] in
+                    guard let self, let mapView else { return }
+                    self.isPausedForBackground = true
+                    mapView.layer.removeAllAnimations()
+                }
+            })
+
+            observers.append(nc.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self, weak mapView] _ in
+                Task { @MainActor [weak self, weak mapView] in
+                    guard let self, let mapView else { return }
+                    self.isPausedForBackground = false
+                    self.applyThermalAwareFrameRate(to: mapView)
+                    self.syncOverlaysIfNeeded(on: mapView, force: false)
+                }
+            })
         }
 
         func applyThermalAwareFrameRate(to mapView: MLNMapView) {
@@ -270,9 +325,10 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
         nonisolated func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
             MainActor.assumeIsolated {
+                registerBuiltinMapIcons(on: style)
                 invalidateOverlayCache()
                 syncOverlaysIfNeeded(on: mapView, force: true)
-                if parent.isFollowingUser && CLLocationCoordinate2DIsValid(parent.userCoordinate) {
+                if parent.isFollowingUser && !isPausedForBackground && CLLocationCoordinate2DIsValid(parent.userCoordinate) {
                     let (acrossDist, _, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: parent.speedKmh)
                     let cam = MLNMapCamera(
                         lookingAtCenter: parent.userCoordinate,
@@ -281,6 +337,63 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                         heading: parent.userHeading
                     )
                     mapView.setCamera(cam, animated: false)
+                }
+            }
+        }
+
+        /// Bug #11 Fix: Registers crisp Retina vector-drawn icons directly on `MLNStyle` (100% offline, zero external assets)
+        /// for `TrafficLight.dat` signals and `pNavi_sl.cpf` fixed/section/red-light enforcement cameras!
+        private func registerBuiltinMapIcons(on style: MLNStyle) {
+            style.setImage(Self.makeTrafficLightIcon(), forName: "nk-icon-traffic-light")
+            style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemRed, glyph: "camera.metering.spot"), forName: "nk-icon-camera-fixed")
+            style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemPurple, glyph: "gauge.with.dots.needle.67percent"), forName: "nk-icon-camera-section")
+            style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemOrange, glyph: "exclamationmark.triangle.fill"), forName: "nk-icon-camera-redlight")
+        }
+
+        private static func makeTrafficLightIcon() -> UIImage {
+            let size = CGSize(width: 22, height: 34)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            return renderer.image { ctx in
+                let rect = CGRect(origin: .zero, size: size).insetBy(dx: 2, dy: 2)
+                let housing = UIBezierPath(roundedRect: rect, cornerRadius: 6)
+                UIColor(white: 0.10, alpha: 0.96).setFill()
+                housing.fill()
+                UIColor.white.withAlphaComponent(0.85).setStroke()
+                housing.lineWidth = 1.6
+                housing.stroke()
+
+                let colors: [UIColor] = [.systemRed, .systemYellow, .systemGreen]
+                for (i, c) in colors.enumerated() {
+                    let cy = 7.5 + CGFloat(i) * 9.0
+                    let dot = CGRect(x: size.width / 2 - 3.3, y: cy - 3.3, width: 6.6, height: 6.6)
+                    c.setFill()
+                    UIBezierPath(ovalIn: dot).fill()
+                }
+            }
+        }
+
+        private static func makeCameraBadgeIcon(ringColor: UIColor, glyph: String) -> UIImage {
+            let size = CGSize(width: 30, height: 30)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            return renderer.image { _ in
+                let outer = CGRect(origin: .zero, size: size).insetBy(dx: 2, dy: 2)
+                let circle = UIBezierPath(ovalIn: outer)
+                UIColor.white.setFill()
+                circle.fill()
+                ringColor.setStroke()
+                circle.lineWidth = 3.2
+                circle.stroke()
+
+                let cfg = UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)
+                if let sym = UIImage(systemName: glyph, withConfiguration: cfg)?
+                    .withTintColor(ringColor, renderingMode: .alwaysOriginal) {
+                    let s = sym.size
+                    sym.draw(in: CGRect(
+                        x: (size.width - s.width) / 2,
+                        y: (size.height - s.height) / 2,
+                        width: s.width,
+                        height: s.height
+                    ))
                 }
             }
         }

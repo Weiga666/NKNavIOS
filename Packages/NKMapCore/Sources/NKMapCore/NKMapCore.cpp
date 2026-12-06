@@ -89,7 +89,7 @@ RoadSnapResult NKMapContext::snapLocation(
 }
 
 std::vector<uint8_t> NKMapContext::getVectorTileMvt(int z, int tile_x, int tile_y) const {
-    return impl_->tiles.encodeTile(z, tile_x, tile_y);
+    return impl_->tiles.encodeTile(z, tile_x, tile_y, nullptr, 4096, &impl_->cameras, &impl_->network);
 }
 
 std::vector<AddressResult> NKMapContext::searchAddress(const std::string& query, size_t max_results) const {

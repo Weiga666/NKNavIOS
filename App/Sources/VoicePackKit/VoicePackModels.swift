@@ -165,19 +165,32 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate {
     // MARK: - Playback Queue with Bluetooth Lead-In Guardian & SOUND.GSD Fallback
 
     public func enqueuePrompt(slotID: UInt32) {
-        guard !isMuted else { return }
-        // DEF-08 Fix: Prevent duplicate consecutive prompt flooding in queue!
-        if promptQueue.last == slotID { return }
-        if promptQueue.count >= 6 {
-            promptQueue.removeFirst(promptQueue.count - 5)
+        enqueuePromptSequence([slotID])
+    }
+
+    /// Bug #1 Fix: Atomically enqueues a composite prompt phrase (e.g. `[300300, 900001]` = "300公尺後，請右轉")
+    /// without truncating mid-sentence or interleaving another alert between distance and maneuver!
+    public func enqueuePromptSequence(_ slotIDs: [UInt32]) {
+        guard !isMuted, !slotIDs.isEmpty else { return }
+        // Prevent duplicate consecutive phrase flooding
+        if promptQueue.count >= slotIDs.count && Array(promptQueue.suffix(slotIDs.count)) == slotIDs {
+            return
         }
-        promptQueue.append(slotID)
+        // Keep queue fresh: if backlog is already deep, drop stale queued items before adding the newest phrase
+        if promptQueue.count + slotIDs.count > 6 {
+            promptQueue.removeAll()
+        }
+        promptQueue.append(contentsOf: slotIDs)
         if !isPlayingQueue {
             Task { await playNextInQueue(needsBluetoothWakeLeadIn: true) }
         }
     }
 
     public func previewDefaultGsdSlot(_ slotID: UInt32) async {
+        promptQueue.removeAll()
+        isPlayingQueue = false
+        activePlayer?.delegate = nil
+        activePlayer?.stop()
         guard let wavData = await NKMapEngine.shared.defaultVoiceWavData(semanticCode: slotID) else { return }
         activateDuckingAudioSession()
         activePlayer = try? AVAudioPlayer(data: wavData)
@@ -185,6 +198,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate {
     }
 
     public func previewCustomSlot(_ slotID: UInt32, in packID: UUID) {
+        promptQueue.removeAll()
+        isPlayingQueue = false
+        activePlayer?.delegate = nil
+        activePlayer?.stop()
         guard let pack = installedPacks.first(where: { $0.id == packID }),
               let rel = pack.slotFiles[slotID] else { return }
         let fileURL = folderURL(for: packID).appendingPathComponent(rel)
