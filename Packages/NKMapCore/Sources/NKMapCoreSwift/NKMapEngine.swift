@@ -67,12 +67,16 @@ public enum NKRoadLayerLock: UInt8, Sendable, Codable, Equatable {
     }
 
     init(cxxValue: nkmap.RoadLayerFilter) {
-        switch cxxValue {
-        case .ElevatedOnly: self = .elevatedOnly
-        case .SurfaceOnly: self = .surfaceOnly
-        case .FastLaneOnly: self = .fastLaneOnly
-        case .SlowLaneOnly: self = .slowLaneOnly
-        default: self = .automatic
+        if cxxValue == .ElevatedOnly {
+            self = .elevatedOnly
+        } else if cxxValue == .SurfaceOnly {
+            self = .surfaceOnly
+        } else if cxxValue == .FastLaneOnly {
+            self = .fastLaneOnly
+        } else if cxxValue == .SlowLaneOnly {
+            self = .slowLaneOnly
+        } else {
+            self = .automatic
         }
     }
 }

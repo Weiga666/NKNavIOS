@@ -592,7 +592,8 @@ public struct DualSearchSheetView: View {
             )
         } else {
             Section {
-                ForEach(recentSearches.prefix(20)) { rec in
+                let visibleRecents = Array(recentSearches.prefix(20))
+                ForEach(visibleRecents) { rec in
                     Button {
                         Task {
                             await prepareRoutePreview(
@@ -771,7 +772,7 @@ public struct DualSearchSheetView: View {
                                 .font(.subheadline.bold())
                             Text("降雨機率 \(w.precipitationProbabilityPercent)% • 風速 \(Int(w.windSpeedKmh.rounded())) km/h")
                                 .font(.caption)
-                                .foregroundStyle(w.precipitationProbabilityPercent >= 60 ? .orange : .secondary)
+                                .foregroundStyle(w.precipitationProbabilityPercent >= 60 ? Color.orange : Color.secondary)
                         }
                         Spacer()
                     }

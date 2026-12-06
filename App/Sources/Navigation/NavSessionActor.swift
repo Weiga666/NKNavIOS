@@ -443,8 +443,11 @@ public final class NavSessionController {
                 } else {
                     let samePendingCorridor: Bool
                     if let pendingID = pendingSwitchLinkID {
-                        samePendingCorridor = (pendingID == candidate.globalLinkID) ||
-                            (await routingClient.areLinksConnected(pendingID, candidate.globalLinkID))
+                        if pendingID == candidate.globalLinkID {
+                            samePendingCorridor = true
+                        } else {
+                            samePendingCorridor = await routingClient.areLinksConnected(pendingID, candidate.globalLinkID)
+                        }
                     } else {
                         samePendingCorridor = false
                     }

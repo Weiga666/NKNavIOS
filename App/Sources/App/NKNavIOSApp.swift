@@ -360,7 +360,7 @@ public struct RootNavigationShellView: View {
                     Text("專為台灣道路打造的三車種離線導航與測速守護")
                         .font(.subheadline)
                         .multilineTextAlignment(.center)
-                        .foregroundStyle(.white.opacity(0.75))
+                        .foregroundStyle(Color.white.opacity(0.75))
                         .padding(.horizontal, 28)
                 }
 
@@ -391,10 +391,10 @@ public struct RootNavigationShellView: View {
                     )
                 }
                 .padding(20)
-                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .strokeBorder(.white.opacity(0.12), lineWidth: 1)
+                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
                 )
                 .padding(.horizontal, 22)
 
@@ -434,7 +434,7 @@ public struct RootNavigationShellView: View {
                     .foregroundStyle(.white)
                 Text(description)
                     .font(.caption)
-                    .foregroundStyle(.white.opacity(0.72))
+                    .foregroundStyle(Color.white.opacity(0.72))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
