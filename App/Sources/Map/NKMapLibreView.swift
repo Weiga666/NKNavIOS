@@ -323,9 +323,11 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             return url
         }
 
-        nonisolated func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
+        nonisolated func mapView(_ mapView: MLNMapView, didFinishLoading _: MLNStyle) {
             MainActor.assumeIsolated {
-                registerBuiltinMapIcons(on: style)
+                if let loadedStyle = mapView.style {
+                    registerBuiltinMapIcons(on: loadedStyle)
+                }
                 invalidateOverlayCache()
                 syncOverlaysIfNeeded(on: mapView, force: true)
                 if parent.isFollowingUser && !isPausedForBackground && CLLocationCoordinate2DIsValid(parent.userCoordinate) {
