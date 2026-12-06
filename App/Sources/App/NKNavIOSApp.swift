@@ -350,8 +350,16 @@ public struct RootNavigationShellView: View {
         }
     }
 
-    /// DEF-11b + Bug #7 Fix: Uses async `UIPasteboard.general.detectedPatterns(for:)` inside a `@MainActor` Task
-    /// instead of the ObjC completion block (which fires on an XPC background queue and triggered Swift 6 executor trap on resume!).
+    /// DEF-11b + Bug #7 Fix: Evaluates `UIPasteboard.general.detectedPatterns` inside a `nonisolated` async helper
+    /// (returning only `Bool` across the `@MainActor` boundary — 100% Swift 6 Sendable-safe & crash-free on resume!).
+    nonisolated private static func pasteboardHasProbableWebURL() async -> Bool {
+        let targetPatterns: Set<PartialKeyPath<UIPasteboard.DetectedValues>> = [\.probableWebURL]
+        guard let patterns = try? await UIPasteboard.general.detectedPatterns(for: targetPatterns) else {
+            return false
+        }
+        return patterns.contains(\.probableWebURL)
+    }
+
     private func checkClipboardForSharedMapLink() {
         guard theme.autoDetectClipboardLinks,
               case .ready = mapManager.state else {
@@ -362,9 +370,7 @@ public struct RootNavigationShellView: View {
         lastCheckedClipboardChangeCount = pb.changeCount
 
         Task { @MainActor in
-            let targetPatterns: Set<PartialKeyPath<UIPasteboard.DetectedValues>> = [\.probableWebURL]
-            guard let patterns = try? await UIPasteboard.general.detectedPatterns(for: targetPatterns),
-                  patterns.contains(\.probableWebURL),
+            guard await Self.pasteboardHasProbableWebURL(),
                   let str = UIPasteboard.general.string,
                   GoogleMapsLinkParser.containsGoogleMapsLink(str),
                   let resolved = await GoogleMapsLinkParser.resolveSharedInput(str) else {
