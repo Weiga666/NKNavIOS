@@ -179,6 +179,39 @@ public struct NKRouteStep: Identifiable, Sendable {
     public let voiceSemanticCode: UInt32
     public let isElevated: Bool
     public let isTunnel: Bool
+    public let junctionEndVertexIndex: Int
+    public let hasTrafficLight: Bool
+    public let roadFRC: UInt8
+
+    public init(
+        maneuver: NKManeuverKind,
+        roadName: String,
+        junctionImageName: String?,
+        distanceMeters: Double,
+        durationSeconds: Double,
+        coordinate: CLLocationCoordinate2D,
+        polylineVertexIndex: Int,
+        voiceSemanticCode: UInt32,
+        isElevated: Bool,
+        isTunnel: Bool,
+        junctionEndVertexIndex: Int? = nil,
+        hasTrafficLight: Bool = false,
+        roadFRC: UInt8 = 5
+    ) {
+        self.maneuver = maneuver
+        self.roadName = roadName
+        self.junctionImageName = junctionImageName
+        self.distanceMeters = distanceMeters
+        self.durationSeconds = durationSeconds
+        self.coordinate = coordinate
+        self.polylineVertexIndex = polylineVertexIndex
+        self.voiceSemanticCode = voiceSemanticCode
+        self.isElevated = isElevated
+        self.isTunnel = isTunnel
+        self.junctionEndVertexIndex = junctionEndVertexIndex ?? polylineVertexIndex
+        self.hasTrafficLight = hasTrafficLight
+        self.roadFRC = roadFRC
+    }
 }
 
 public struct NKCalculatedRoute: Identifiable, Sendable {
@@ -193,6 +226,7 @@ public struct NKCalculatedRoute: Identifiable, Sendable {
     public let coordinates: [CLLocationCoordinate2D]
     public let steps: [NKRouteStep]
     public let computeTimeMs: Double
+    public let trafficLightVertexIndices: [Int]
 
     public init(
         strategyLabel: String,
@@ -204,7 +238,8 @@ public struct NKCalculatedRoute: Identifiable, Sendable {
         linkIDs: [UInt32] = [],
         coordinates: [CLLocationCoordinate2D],
         steps: [NKRouteStep],
-        computeTimeMs: Double
+        computeTimeMs: Double,
+        trafficLightVertexIndices: [Int] = []
     ) {
         self.strategyLabel = strategyLabel
         self.vehicle = vehicle
@@ -216,6 +251,7 @@ public struct NKCalculatedRoute: Identifiable, Sendable {
         self.coordinates = coordinates
         self.steps = steps
         self.computeTimeMs = computeTimeMs
+        self.trafficLightVertexIndices = trafficLightVertexIndices
     }
 }
 
@@ -843,7 +879,10 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                 polylineVertexIndex: Int(st.polyline_vertex_index),
                 voiceSemanticCode: st.voice_semantic_code,
                 isElevated: st.is_elevated,
-                isTunnel: st.is_tunnel
+                isTunnel: st.is_tunnel,
+                junctionEndVertexIndex: Int(st.junction_end_vertex_index),
+                hasTrafficLight: st.has_traffic_light,
+                roadFRC: st.road_frc
             ))
         }
 
@@ -851,6 +890,12 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         linkIDs.reserveCapacity(res.link_ids.size())
         for i in 0..<res.link_ids.size() {
             linkIDs.append(res.link_ids[i])
+        }
+
+        var tlVertexIndices: [Int] = []
+        tlVertexIndices.reserveCapacity(res.traffic_light_vertex_indices.size())
+        for i in 0..<res.traffic_light_vertex_indices.size() {
+            tlVertexIndices.append(Int(res.traffic_light_vertex_indices[i]))
         }
 
         return NKCalculatedRoute(
@@ -863,7 +908,8 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
             linkIDs: linkIDs,
             coordinates: coords,
             steps: steps,
-            computeTimeMs: res.compute_time_ms
+            computeTimeMs: res.compute_time_ms,
+            trafficLightVertexIndices: tlVertexIndices
         )
     }
 

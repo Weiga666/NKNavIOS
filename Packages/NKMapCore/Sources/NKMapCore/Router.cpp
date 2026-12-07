@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <ctime>
 #include <limits>
 #include <queue>
@@ -34,6 +35,142 @@ void resolveEvalTime(const RouteOptions& opts, uint16_t& out_mmdd, uint16_t& out
 
 inline double angleDiffDeg(double a, double b) noexcept {
     return std::abs(std::fmod(a - b + 540.0, 360.0) - 180.0);
+}
+
+inline double signedAngleDeltaDeg(double from_brg, double to_brg) noexcept {
+    double d = to_brg - from_brg;
+    while (d > 180.0) d -= 360.0;
+    while (d < -180.0) d += 360.0;
+    return d;
+}
+
+// Bug #20 Fix: Computes true road chord bearing over ~22m of arc length (eliminating 1.5m-3m
+// vertex quantization kinks at intersection flare nodes).
+double polylineChordBearing(const std::vector<Twd97Coord>& poly, bool from_start, double target_arc_m = 22.0) noexcept {
+    if (poly.size() < 2) return -1.0;
+    if (from_start) {
+        const Twd97Coord origin = poly.front();
+        double acc = 0.0;
+        for (size_t i = 0; i + 1 < poly.size(); ++i) {
+            const double seg = GeoProjection::planarDistance(poly[i].x, poly[i].y, poly[i + 1].x, poly[i + 1].y);
+            if (acc + seg >= target_arc_m && seg > 1e-6) {
+                const double t = std::clamp((target_arc_m - acc) / seg, 0.0, 1.0);
+                const double tx = poly[i].x + t * (poly[i + 1].x - poly[i].x);
+                const double ty = poly[i].y + t * (poly[i + 1].y - poly[i].y);
+                return GeoProjection::planarBearingDeg(origin.x, origin.y, tx, ty);
+            }
+            acc += seg;
+        }
+        return GeoProjection::planarBearingDeg(origin.x, origin.y, poly.back().x, poly.back().y);
+    } else {
+        const Twd97Coord tip = poly.back();
+        double acc = 0.0;
+        for (size_t i = poly.size() - 1; i > 0; --i) {
+            const double seg = GeoProjection::planarDistance(poly[i].x, poly[i].y, poly[i - 1].x, poly[i - 1].y);
+            if (acc + seg >= target_arc_m && seg > 1e-6) {
+                const double t = std::clamp((target_arc_m - acc) / seg, 0.0, 1.0);
+                const double sx = poly[i].x + t * (poly[i - 1].x - poly[i].x);
+                const double sy = poly[i].y + t * (poly[i - 1].y - poly[i].y);
+                return GeoProjection::planarBearingDeg(sx, sy, tip.x, tip.y);
+            }
+            acc += seg;
+        }
+        return GeoProjection::planarBearingDeg(poly.front().x, poly.front().y, tip.x, tip.y);
+    }
+}
+
+double walkRouteChordBearing(const std::vector<Twd97Coord>& route_pts, size_t anchor_idx,
+                             size_t min_idx, size_t max_idx, bool forward, double target_arc_m = 22.0) noexcept {
+    if (route_pts.size() < 2 || anchor_idx >= route_pts.size()) return -1.0;
+    const Twd97Coord anchor = route_pts[anchor_idx];
+    double acc = 0.0;
+    if (forward) {
+        const size_t limit = std::min(max_idx, route_pts.size() - 1);
+        if (anchor_idx >= limit) return -1.0;
+        for (size_t i = anchor_idx; i < limit; ++i) {
+            const double seg = GeoProjection::planarDistance(
+                route_pts[i].x, route_pts[i].y, route_pts[i + 1].x, route_pts[i + 1].y);
+            if (acc + seg >= target_arc_m && seg > 1e-6) {
+                const double t = std::clamp((target_arc_m - acc) / seg, 0.0, 1.0);
+                const double tx = route_pts[i].x + t * (route_pts[i + 1].x - route_pts[i].x);
+                const double ty = route_pts[i].y + t * (route_pts[i + 1].y - route_pts[i].y);
+                return GeoProjection::planarBearingDeg(anchor.x, anchor.y, tx, ty);
+            }
+            acc += seg;
+        }
+        if (acc < 0.2) return -1.0;
+        return GeoProjection::planarBearingDeg(anchor.x, anchor.y, route_pts[limit].x, route_pts[limit].y);
+    } else {
+        const size_t floor_idx = std::min(min_idx, anchor_idx);
+        if (anchor_idx <= floor_idx) return -1.0;
+        for (size_t i = anchor_idx; i > floor_idx; --i) {
+            const double seg = GeoProjection::planarDistance(
+                route_pts[i].x, route_pts[i].y, route_pts[i - 1].x, route_pts[i - 1].y);
+            if (acc + seg >= target_arc_m && seg > 1e-6) {
+                const double t = std::clamp((target_arc_m - acc) / seg, 0.0, 1.0);
+                const double sx = route_pts[i].x + t * (route_pts[i - 1].x - route_pts[i].x);
+                const double sy = route_pts[i].y + t * (route_pts[i - 1].y - route_pts[i].y);
+                return GeoProjection::planarBearingDeg(sx, sy, anchor.x, anchor.y);
+            }
+            acc += seg;
+        }
+        if (acc < 0.2) return -1.0;
+        return GeoProjection::planarBearingDeg(route_pts[floor_idx].x, route_pts[floor_idx].y, anchor.x, anchor.y);
+    }
+}
+
+// Bug #20 Fix: Normalize Taiwan boulevard section suffixes ("一段".."十段", "(快車道)", "(慢車道)")
+// so crossing e.g. 仁愛路三段 -> 仁愛路四段 on a straight corridor never emits a false turn!
+std::string normalizeRoadBaseName(const std::string& raw) {
+    std::string s = raw;
+    auto stripSuffix = [&](const char* suffix) {
+        const size_t slen = std::strlen(suffix);
+        if (s.size() >= slen && s.compare(s.size() - slen, slen, suffix) == 0) {
+            s.resize(s.size() - slen);
+            return true;
+        }
+        return false;
+    };
+    stripSuffix("(\xE5\xBF\xAB\xE8\xBB\x8A\xE9\x81\x93)"); // (快車道)
+    stripSuffix("(\xE6\x85\xA2\xE8\xBB\x8A\xE9\x81\x93)"); // (慢車道)
+    stripSuffix("\xE5\xBF\xAB\xE8\xBB\x8A\xE9\x81\x93");   // 快車道
+    stripSuffix("\xE6\x85\xA2\xE8\xBB\x8A\xE9\x81\x93");   // 慢車道
+    static constexpr const char* kSections[] = {
+        "\xE4\xB8\x80\xE6\xAE\xB5", "\xE4\xBA\x8C\xE6\xAE\xB5", "\xE4\xB8\x89\xE6\xAE\xB5",
+        "\xE5\x9B\x9B\xE6\xAE\xB5", "\xE4\xBA\x94\xE6\xAE\xB5", "\xE5\x85\xAD\xE6\xAE\xB5",
+        "\xE4\xB8\x83\xE6\xAE\xB5", "\xE5\x85\xAB\xE6\xAE\xB5", "\xE4\xB9\x9D\xE6\xAE\xB5",
+        "\xE5\x8D\x81\xE6\xAE\xB5"
+    };
+    for (const char* sec : kSections) {
+        if (stripSuffix(sec)) break;
+    }
+    return s;
+}
+
+// Bug #20 Fix: Check whether transition_node has an alternative vehicle-allowed outgoing branch
+// continuing straighter (a genuine multi-branch fork, aligning with make_snd_dir_code_for_info).
+bool hasCompetingStraightBranch(const RoadNetwork& net, uint32_t node_id,
+                                uint32_t prev_gl, uint32_t cur_gl,
+                                double prev_bearing, double chosen_abs_delta,
+                                VehicleType vt, bool unlock_bigbike) {
+    if (prev_bearing < 0.0 || node_id >= net.nodeCount()) return false;
+    const auto& nd = net.node(node_id);
+    const auto& edges = net.adjEdges();
+    for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+        const auto& e = edges[ei];
+        if (e.global_link_id == prev_gl || e.global_link_id == cur_gl) continue;
+        const auto& alt = net.link(e.global_link_id);
+        if (!alt.isVehicleAllowed(vt, unlock_bigbike)) continue;
+        auto alt_poly = net.linkPolyline(e.global_link_id);
+        if (!e.forward_se) std::reverse(alt_poly.begin(), alt_poly.end());
+        const double alt_brg = polylineChordBearing(alt_poly, true, 22.0);
+        if (alt_brg < 0.0) continue;
+        const double alt_abs = std::abs(signedAngleDeltaDeg(prev_bearing, alt_brg));
+        if (alt_abs <= 28.0 || alt_abs + 10.0 < chosen_abs_delta) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Thread-local generation-stamped workspace for Directed-Edge Bidirectional A* (DEF-02):
@@ -753,23 +890,21 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         res.link_ids.push_back(st >> 1);
     }
 
-    // Bug #2 Fix: Match full Entryinfo.dat approach->exit sequences once and attach each image
-    // to its exact divergence link index (preferring longest/most-specific match).
-    std::unordered_map<size_t, std::string> junction_img_at_idx;
-    const auto junc_matches = net_.findAllJunctionMatchesForRoute(res.link_ids);
-    for (const auto& jm : junc_matches) {
-        // Attach at jm.end_link_idx (entry into the chosen exit branch pids[N-1]), so the popup appears
-        // 400m ahead of the divergence (covering approach link pids[0]) and clears cleanly after the fork!
-        if (jm.end_link_idx > 0 && jm.end_link_idx < res.link_ids.size()) {
-            junction_img_at_idx[jm.end_link_idx] = jm.image_name;
-        }
-    }
+    // Pass 1: Assemble complete TWD97 & WGS84 route geometry, per-link vertex ranges, ETA, and deduplicated traffic-light vertices!
+    const size_t n_links = state_seq.size();
+    std::vector<std::vector<Twd97Coord>> link_polys(n_links);
+    std::vector<uint32_t> link_start_vtx(n_links, 0);
+    std::vector<uint32_t> link_end_vtx(n_links, 0);
+    std::vector<double> link_seg_dist(n_links, 0.0);
+    std::vector<double> link_seg_dur(n_links, 0.0);
+    std::vector<Twd97Coord> route_twd97;
+    route_twd97.reserve(n_links * 3);
+    res.geometry.reserve(n_links * 3);
 
-    // Assemble geometry, realistic ETA, traffic lights, hook turns, exact junction images & verified voice codes
-    std::string cur_rname;
-    double prev_bearing = -1.0;
+    double last_tl_cum_dist = -1000.0;
+    double cum_dist_for_tl = 0.0;
 
-    for (size_t i = 0; i < state_seq.size(); ++i) {
+    for (size_t i = 0; i < n_links; ++i) {
         const uint32_t st = state_seq[i];
         const uint32_t gl_id = st >> 1;
         const bool forward_se = ((st & 1u) == 0);
@@ -785,7 +920,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             poly = slicePolylineSubrange(poly, start_f, 1.0);
             seg_frac = 1.0 - start_f;
         }
-        if (i + 1 == state_seq.size() && gl_id == e_gl) {
+        if (i + 1 == n_links && gl_id == e_gl) {
             const double end_f = forward_se ? e_snap->fraction_along_link : (1.0 - e_snap->fraction_along_link);
             if (i > 0) {
                 poly = slicePolylineSubrange(poly, 0.0, end_f);
@@ -793,13 +928,14 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             }
         }
 
-        const uint32_t step_vtx_idx = static_cast<uint32_t>(res.geometry.empty() ? 0 : (res.geometry.size() - 1));
+        const uint32_t start_vtx = static_cast<uint32_t>(res.geometry.empty() ? 0 : (res.geometry.size() - 1));
         for (size_t pi = (res.geometry.empty() ? 0 : 1); pi < poly.size(); ++pi) {
+            route_twd97.push_back(poly[pi]);
             res.geometry.push_back(GeoProjection::twd97ToWgs84(poly[pi].x, poly[pi].y));
         }
+        const uint32_t end_vtx = static_cast<uint32_t>(res.geometry.empty() ? 0 : (res.geometry.size() - 1));
 
         const double seg_dist = static_cast<double>(cl.length_m) * std::clamp(seg_frac, 0.05, 1.0);
-        // Bug #13 Fix: Sum unweighted realistic Taiwan travel time + realistic turn wait time for accurate ETA!
         double seg_dur = realisticEdgeTravelSeconds(cl, forward_se, opts) * std::clamp(seg_frac, 0.05, 1.0);
         if (i > 0) {
             const uint32_t prev_st = state_seq[i - 1];
@@ -808,34 +944,120 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             (void)turnTransitionPenaltySec(net_, prev_cl, (prev_st & 1u) == 0, cl, forward_se, opts, &real_turn_sec);
             seg_dur += static_cast<double>(real_turn_sec);
         }
+
         res.total_distance_m += seg_dist;
         res.total_duration_sec += seg_dur;
+        cum_dist_for_tl += seg_dist;
 
         if (forward_se ? cl.hasTrafficLightSE() : cl.hasTrafficLightES()) {
             res.traffic_light_count++;
+            // New Req #10: Deduplicate wide divided-intersection double traffic-light markers within 25m
+            if (cum_dist_for_tl - last_tl_cum_dist >= 25.0) {
+                res.traffic_light_vertex_indices.push_back(end_vtx);
+                last_tl_cum_dist = cum_dist_for_tl;
+            }
         }
+
+        link_polys[i] = std::move(poly);
+        link_start_vtx[i] = start_vtx;
+        link_end_vtx[i] = end_vtx;
+        link_seg_dist[i] = seg_dist;
+        link_seg_dur[i] = seg_dur;
+    }
+
+    // Bug #2B Fix (aligned with CEntryInfoMng::makeEntryInfo @ 0x4d4aa8 & GUIDE_GetCurrEntryInfo @ 0x5d6ce0):
+    // Attach each Entryinfo.dat match at its FIRST divergence link (start_link_idx + 1) so the popup triggers
+    // 400m before the first fork, and record end_vtx = link_start_vtx[end_link_idx] so compound interchanges
+    // stay displayed until clearing the final exit branch!
+    struct JunctionAttachment {
+        std::string image_name;
+        uint32_t end_vtx_idx = 0;
+        size_t span_links = 0;
+    };
+    std::unordered_map<size_t, JunctionAttachment> junction_img_at_idx;
+    const auto junc_matches = net_.findAllJunctionMatchesForRoute(res.link_ids);
+    for (const auto& jm : junc_matches) {
+        const size_t first_div = jm.start_link_idx + 1;
+        if (first_div > 0 && first_div < n_links && jm.end_link_idx < n_links) {
+            const size_t span = (jm.end_link_idx >= jm.start_link_idx) ? (jm.end_link_idx - jm.start_link_idx + 1) : 0;
+            auto it = junction_img_at_idx.find(first_div);
+            if (it == junction_img_at_idx.end() || span >= it->second.span_links) {
+                junction_img_at_idx[first_div] = {jm.image_name, link_start_vtx[jm.end_link_idx], span};
+            }
+        }
+    }
+
+    // Pass 2: Build clean turn-by-turn steps with 22m chord bearings, fork checks, & traffic-light flags
+    std::string cur_rname;
+    size_t last_turn_vtx_idx = 0;
+    size_t consumed_connector_next_idx = SIZE_MAX;
+
+    for (size_t i = 0; i < n_links; ++i) {
+        const uint32_t st = state_seq[i];
+        const uint32_t gl_id = st >> 1;
+        const bool forward_se = ((st & 1u) == 0);
+        const auto& cl = net_.link(gl_id);
+        const auto& poly = link_polys[i];
+        const uint32_t step_vtx_idx = link_start_vtx[i];
+        const double seg_dist = link_seg_dist[i];
+        const double seg_dur = link_seg_dur[i];
+
         const bool is_hook = (opts.vehicle == VehicleType::Scooter) &&
                              net_.hasHookTurn(cl.mesh_id, cl.local_link_id, forward_se);
         if (is_hook) res.hook_turn_count++;
 
-        // Bug #2 Fix: Exact full-sequence Entryinfo.dat matching ONLY at the actual divergence link `i`!
         std::string junc_img;
+        uint32_t junc_end_vtx = step_vtx_idx;
         if (auto jit = junction_img_at_idx.find(i); jit != junction_img_at_idx.end()) {
-            junc_img = jit->second;
+            junc_img = jit->second.image_name;
+            junc_end_vtx = jit->second.end_vtx_idx;
         }
 
         const std::string rname = net_.roadName(cl.rname_idx);
-        const double cur_bearing = (poly.size() >= 2)
-            ? GeoProjection::planarBearingDeg(poly.front().x, poly.front().y, poly[1].x, poly[1].y)
-            : prev_bearing;
-
-        double delta = (prev_bearing >= 0.0 && cur_bearing >= 0.0) ? (cur_bearing - prev_bearing) : 0.0;
-        while (delta > 180.0) delta -= 360.0;
-        while (delta < -180.0) delta += 360.0;
-
         const bool prev_exists = (i > 0);
-        const auto& prev_cl = prev_exists ? net_.link(state_seq[i - 1] >> 1) : cl;
-        const bool significant_turn = std::abs(delta) >= 35.0;
+        const uint32_t prev_st = prev_exists ? state_seq[i - 1] : st;
+        const uint32_t prev_gl = prev_st >> 1;
+        const bool prev_forward_se = ((prev_st & 1u) == 0);
+        const auto& prev_cl = prev_exists ? net_.link(prev_gl) : cl;
+
+        // Bug #20 Fix: Compute 22m lookback/lookahead chord bearings along route_twd97!
+        double delta = 0.0;
+        double prev_bearing = -1.0;
+        bool lookthrough_connector = false;
+        if (prev_exists) {
+            prev_bearing = walkRouteChordBearing(route_twd97, step_vtx_idx, last_turn_vtx_idx, step_vtx_idx, false, 22.0);
+            if (prev_bearing < 0.0) {
+                prev_bearing = polylineChordBearing(link_polys[i - 1], false, 22.0);
+            }
+            // If this link is a short (<15m) intersection connector and another link follows, peek through it
+            // so the turn triggers cleanly at the intersection entry stop-line (Bug #19) without double-firing!
+            size_t forward_limit = link_end_vtx[i];
+            if (cl.length_m <= 15 && i + 1 < n_links &&
+                (cl.rawFacilityCode() == 11 || rname.empty() || normalizeRoadBaseName(rname) == normalizeRoadBaseName(cur_rname))) {
+                forward_limit = link_end_vtx[i + 1];
+                lookthrough_connector = true;
+            }
+            double cur_bearing = walkRouteChordBearing(route_twd97, step_vtx_idx, step_vtx_idx, forward_limit, true, 22.0);
+            if (cur_bearing < 0.0) {
+                cur_bearing = polylineChordBearing(poly, true, 22.0);
+            }
+            if (prev_bearing >= 0.0 && cur_bearing >= 0.0) {
+                delta = signedAngleDeltaDeg(prev_bearing, cur_bearing);
+            }
+        }
+
+        const uint32_t transition_node = forward_se ? cl.u_node : cl.v_node;
+        const bool base_name_changed = (!rname.empty() && !cur_rname.empty() &&
+                                        normalizeRoadBaseName(rname) != normalizeRoadBaseName(cur_rname));
+        const bool has_fork = prev_exists && hasCompetingStraightBranch(
+            net_, transition_node, prev_gl, gl_id, prev_bearing, std::abs(delta),
+            opts.vehicle, opts.unlock_bigbike_freeway);
+
+        // Suppress duplicate turn on the immediate exit link already accounted for via short connector lookthrough
+        const bool skip_dup_turn = (i == consumed_connector_next_idx);
+        // Align turn thresholds with original Naviking make_snd_dir_by_angle (0x5ac52d: 30 deg = 0x1e straight deadband!)
+        const bool significant_turn = !skip_dup_turn &&
+            (std::abs(delta) >= 45.0 || (std::abs(delta) > 30.0 && (has_fork || base_name_changed)));
         const bool entered_tunnel = cl.isTunnel() && !prev_cl.isTunnel();
         const bool entered_ramp = cl.isRamp() && !prev_cl.isRamp();
         const bool entered_roundabout = cl.isRoundabout() && !prev_cl.isRoundabout();
@@ -844,19 +1066,35 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         const bool entered_expressway = (cl.frc == 1 && prev_cl.frc > 1);
         const bool switched_fast_slow = (cl.isFastLane() && prev_cl.isSlowLane()) ||
                                         (cl.isSlowLane() && prev_cl.isFastLane());
-        const bool name_changed = (!rname.empty() && rname != cur_rname && (std::abs(delta) >= 18.0 || cl.frc != prev_cl.frc));
+        const bool name_changed = !skip_dup_turn && base_name_changed &&
+                                  (std::abs(delta) > 30.0 ||
+                                   (cl.frc != prev_cl.frc && (cl.frc <= 1 || prev_cl.frc <= 1)));
+
+        // New Req #10: Determine whether this maneuver intersection is signalized (TrafficLight.dat)
+        bool approach_has_tl = false;
+        if (prev_exists) {
+            approach_has_tl = prev_forward_se ? prev_cl.hasTrafficLightSE() : prev_cl.hasTrafficLightES();
+            if (!approach_has_tl && prev_cl.length_m <= 25 && i >= 2) {
+                const uint32_t prev2_st = state_seq[i - 2];
+                const auto& prev2_cl = net_.link(prev2_st >> 1);
+                approach_has_tl = ((prev2_st & 1u) == 0) ? prev2_cl.hasTrafficLightSE() : prev2_cl.hasTrafficLightES();
+            }
+            if (!approach_has_tl && cl.rawFacilityCode() == 11) {
+                approach_has_tl = forward_se ? cl.hasTrafficLightSE() : cl.hasTrafficLightES();
+            }
+        }
 
         if (i == 0) {
             cur_rname = rname;
             res.steps.push_back({ManeuverType::Depart, rname, {}, seg_dist, seg_dur,
                                  GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y),
-                                 step_vtx_idx, 900003u, cl.isElevated(), cl.isTunnel()});
+                                 step_vtx_idx, 900003u, cl.isElevated(), cl.isTunnel(),
+                                 step_vtx_idx, false, cl.frc});
         } else if (significant_turn || is_hook || entered_tunnel || entered_ramp ||
                    entered_roundabout || entered_freeway || exited_freeway ||
                    entered_expressway || switched_fast_slow || !junc_img.empty() || name_changed) {
-            // Bug #1 & #10 Fix: Use 100% empirically verified SOUND.GSD semantic codes!
             ManeuverType mtype = ManeuverType::Continue;
-            uint32_t vcode = 900003u; // 請直行
+            uint32_t vcode = 900003u; // 請直行 (silent continuation)
             if (is_hook) {
                 mtype = ManeuverType::TwoStageLeftTurn;
                 vcode = 900050u; // 請兩段式左轉
@@ -877,54 +1115,68 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 vcode = (delta < -35.0) ? 500529u : ((delta > 35.0) ? 500530u : 500503u); // 請進入快速道路
             } else if (entered_ramp) {
                 mtype = ManeuverType::EnterRamp;
-                if (delta > 35.0) vcode = 500526u;       // 請右轉進匝道
-                else if (delta < -35.0) vcode = 500525u; // 請左轉進匝道
-                else if (delta > 8.0) vcode = 500511u;   // 請靠右進匝道
-                else if (delta < -8.0) vcode = 500522u;  // 請靠左進匝道
+                if (delta > 40.0) vcode = 500526u;       // 請右轉進匝道
+                else if (delta < -40.0) vcode = 500525u; // 請左轉進匝道
+                else if (delta > 10.0) vcode = 500511u;  // 請靠右進匝道
+                else if (delta < -10.0) vcode = 500522u; // 請靠左進匝道
                 else vcode = 500502u;                    // 請出匝道
             } else if (switched_fast_slow) {
                 mtype = delta >= 0.0 ? ManeuverType::SlightRight : ManeuverType::SlightLeft;
                 vcode = cl.isFastLane() ? 500504u : 500505u; // 請進入快車道 / 請進入慢車道
-            } else if (std::abs(delta) >= 150.0) {
+            } else if (!skip_dup_turn && std::abs(delta) >= 150.0) {
                 mtype = ManeuverType::UTurn;
                 vcode = 400300u; // 請迴轉
-            } else if (delta > 120.0) {
+            } else if (!skip_dup_turn && delta > 120.0) {
                 mtype = ManeuverType::SharpRight;
                 vcode = 900006u; // 請轉右後方行駛
-            } else if (delta > 35.0) {
+            } else if (!skip_dup_turn && (delta > 52.0 || (delta > 40.0 && base_name_changed && !cl.isRamp()))) {
                 mtype = ManeuverType::TurnRight;
                 vcode = 900001u; // 請右轉
-            } else if (delta > 15.0) {
+            } else if (!skip_dup_turn && delta > 30.0 && (has_fork || base_name_changed)) {
                 mtype = ManeuverType::SlightRight;
                 vcode = 900004u; // 請往右前方行駛
-            } else if (delta < -120.0) {
+            } else if (!skip_dup_turn && delta < -120.0) {
                 mtype = ManeuverType::SharpLeft;
                 vcode = 900009u; // 請轉左後方行駛
-            } else if (delta < -35.0) {
+            } else if (!skip_dup_turn && (delta < -52.0 || (delta < -40.0 && base_name_changed && !cl.isRamp()))) {
                 mtype = ManeuverType::TurnLeft;
                 vcode = 900002u; // 請左轉
-            } else if (delta < -15.0) {
+            } else if (!skip_dup_turn && delta < -30.0 && (has_fork || base_name_changed)) {
                 mtype = ManeuverType::SlightLeft;
                 vcode = 900007u; // 請往左前方行駛
             }
 
-            if (!rname.empty()) cur_rname = rname;
-            res.steps.push_back({mtype, rname.empty() ? cur_rname : rname, junc_img, seg_dist, seg_dur,
+            // If we peeked through a short intersection connector to emit this turn, display the destination road name
+            // of the exit link (i + 1) and suppress duplicate turn creation at i + 1!
+            std::string display_rname = rname;
+            uint8_t display_frc = cl.frc;
+            if (lookthrough_connector && vcode != 900003u && i + 1 < n_links) {
+                const auto& next_cl = net_.link(state_seq[i + 1] >> 1);
+                const std::string next_rname = net_.roadName(next_cl.rname_idx);
+                if (!next_rname.empty()) display_rname = next_rname;
+                display_frc = next_cl.frc;
+                consumed_connector_next_idx = i + 1;
+            }
+
+            if (vcode != 900003u) {
+                last_turn_vtx_idx = step_vtx_idx;
+            }
+            if (!display_rname.empty()) cur_rname = display_rname;
+            res.steps.push_back({mtype, display_rname.empty() ? cur_rname : display_rname, junc_img, seg_dist, seg_dur,
                                  GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y),
-                                 step_vtx_idx, vcode, cl.isElevated(), cl.isTunnel()});
+                                 step_vtx_idx, vcode, cl.isElevated(), cl.isTunnel(),
+                                 junc_end_vtx, approach_has_tl, display_frc});
         } else {
+            if (!rname.empty()) cur_rname = rname;
             res.steps.back().distance_m += seg_dist;
             res.steps.back().duration_sec += seg_dur;
-        }
-        if (poly.size() >= 2) {
-            prev_bearing = GeoProjection::planarBearingDeg(
-                poly[poly.size() - 2].x, poly[poly.size() - 2].y, poly.back().x, poly.back().y);
         }
     }
 
     if (!res.geometry.empty()) {
+        const uint32_t last_vtx = static_cast<uint32_t>(res.geometry.size() - 1);
         res.steps.push_back({ManeuverType::Arrive, cur_rname, {}, 0.0, 0.0, res.geometry.back(),
-                             static_cast<uint32_t>(res.geometry.size() - 1), 900016u, false, false});
+                             last_vtx, 900016u, false, false, last_vtx, false, 5});
     }
 
     res.success = true;

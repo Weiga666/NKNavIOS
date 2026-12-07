@@ -46,9 +46,12 @@ struct RouteStep {
     double duration_sec = 0.0;
     Wgs84Coord location{};
     uint32_t polyline_vertex_index = 0;   // Exact index in RouteResult.geometry (DEF-04)
-    uint32_t voice_semantic_code = 0;     // Maps directly to SOUND.GSD / 40-slot VoicePackKit!
+    uint32_t voice_semantic_code = 0;     // Maps directly to SOUND.GSD / 41-slot VoicePackKit!
     bool is_elevated = false;
     bool is_tunnel = false;
+    uint32_t junction_end_vertex_index = 0; // Bug #2B: Clear compound Entryinfo.dat popup after final fork vertex
+    bool has_traffic_light = false;         // New Req #10: True if turn intersection is signalized (TrafficLight.dat)
+    uint8_t road_frc = 5;                   // Bug #19: Outgoing road FRC (0=Freeway, 1=Expressway, >=2 local)
 };
 
 struct RouteResult {
@@ -62,6 +65,7 @@ struct RouteResult {
     std::vector<Wgs84Coord> geometry;
     std::vector<RouteStep> steps;
     double compute_time_ms = 0.0;
+    std::vector<uint32_t> traffic_light_vertex_indices; // New Req #10: Sorted deduplicated traffic-light vertices along route
 };
 
 class Router {

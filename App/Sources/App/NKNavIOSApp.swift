@@ -235,6 +235,8 @@ public struct RootNavigationShellView: View {
                 autoRecenterAfterPan: theme.autoRecenterMapAfterPan,
                 activeRouteID: nav.activeRoute?.id,
                 activeRouteCoordinates: nav.activeRoute?.coordinates ?? [],
+                activeRouteSegmentIndex: nav.activePolylineSegmentIndex,
+                activeRouteSegmentFraction: nav.activePolylineSegmentFraction,
                 destinationCoordinate: nav.destinationCoordinate,
                 destinationTitle: nav.destinationName,
                 approachingCameras: nav.approachingCameras,

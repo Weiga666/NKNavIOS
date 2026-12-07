@@ -174,10 +174,10 @@ private struct NavAlertSettingsSubView: View {
                     Label("超速紅底警示與減速提醒", systemImage: "speedometer")
                 }
                 if theme.enableOverspeedWarning {
-                    Picker("超速提醒寬容值", selection: $theme.overspeedToleranceKmh) {
+                    Picker("超速提醒寬限值", selection: $theme.overspeedToleranceKmh) {
                         Text("0 km/h（嚴格）").tag(0)
-                        Text("+5 km/h（推薦）").tag(5)
-                        Text("+10 km/h（寬鬆）").tag(10)
+                        Text("+5 km/h").tag(5)
+                        Text("+10 km/h（預設／寬限值）").tag(10)
                     }
                 }
             }

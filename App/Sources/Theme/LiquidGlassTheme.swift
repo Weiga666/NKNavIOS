@@ -102,7 +102,8 @@ public final class ThemeManager {
         self.enableJunctionRealViewPopup = UserDefaults.standard.object(forKey: "nknav.alert.junctionPopup") as? Bool ?? true
         self.enableVoiceGuidance = UserDefaults.standard.object(forKey: "nknav.alert.voiceGuidance") as? Bool ?? true
         self.enableOverspeedWarning = UserDefaults.standard.object(forKey: "nknav.alert.overspeedWarning") as? Bool ?? true
-        let tol = UserDefaults.standard.object(forKey: "nknav.alert.overspeedTolerance") as? Int ?? 5
+        // New Req #9: Default overspeed grace tolerance is +10 km/h (Taiwan enforcement tolerance)
+        let tol = UserDefaults.standard.object(forKey: "nknav.alert.overspeedToleranceV2") as? Int ?? 10
         self.overspeedToleranceKmh = tol
         let dist = UserDefaults.standard.object(forKey: "nknav.alert.cameraDistance") as? Int ?? 600
         self.cameraAlertDistanceMeters = dist > 0 ? dist : 600
@@ -166,6 +167,7 @@ public final class ThemeManager {
         UserDefaults.standard.set(enableVoiceGuidance, forKey: "nknav.alert.voiceGuidance")
         UserDefaults.standard.set(enableOverspeedWarning, forKey: "nknav.alert.overspeedWarning")
         UserDefaults.standard.set(overspeedToleranceKmh, forKey: "nknav.alert.overspeedTolerance")
+        UserDefaults.standard.set(overspeedToleranceKmh, forKey: "nknav.alert.overspeedToleranceV2")
         UserDefaults.standard.set(cameraAlertDistanceMeters, forKey: "nknav.alert.cameraDistance")
     }
 }

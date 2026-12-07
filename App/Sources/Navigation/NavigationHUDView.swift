@@ -63,14 +63,16 @@ public struct NavigationHUDView: View {
             if nav.activeJunctionImage != nil {
                 JunctionRealViewCard(nav: nav, theme: theme, isLandscape: false)
             } else {
-                HStack(alignment: .top) {
+                // Mod 7m1 & 5m1: Top-left hosts unified Speed/Limit + rightward-expanding Camera card;
+                // Top-right hosts reordered icon rail (設定 -> CCTV -> 巡航監視 -> 搜尋 -> 改變模式).
+                HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 8) {
+                        UnifiedSpeedAndCameraClusterView(nav: nav, theme: theme)
                         if nav.driveMode == .cruiseRadar {
                             CruiseActiveStatusBadgeView(theme: theme)
                         }
-                        EtaWeatherSlotView(nav: nav, theme: theme)
                     }
-                    Spacer()
+                    Spacer(minLength: 4)
                     EdgeActionIconRailView(
                         nav: nav,
                         theme: theme,
@@ -87,9 +89,9 @@ public struct NavigationHUDView: View {
                 RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
             }
 
-            // New Req #7: Unified Speed + Speed Limit card expanding rightward on camera/tech alerts
+            // Mod 7m1: Destination Weather badge swapped to bottom-left above controls
             HStack(alignment: .bottom) {
-                UnifiedSpeedAndCameraClusterView(nav: nav, theme: theme)
+                EtaWeatherSlotView(nav: nav, theme: theme)
                 Spacer(minLength: 0)
             }
 
@@ -97,7 +99,7 @@ public struct NavigationHUDView: View {
                 BottomNavigationControlBarView(nav: nav, theme: theme)
             }
 
-            // Item #5 Refinement: Tappable bottom road strip -> parallel lane / elevated-surface switcher
+            // Item #5 Refinement: Tappable bottom road strip -> strict existence check + Wheel Picker!
             CurrentRoadFooterStripView(nav: nav, theme: theme)
         }
     }
@@ -110,11 +112,14 @@ public struct NavigationHUDView: View {
                 }
                 if nav.activeJunctionImage != nil {
                     JunctionRealViewCard(nav: nav, theme: theme, isLandscape: true)
-                } else if nav.driveMode == .cruiseRadar {
-                    CruiseActiveStatusBadgeView(theme: theme)
+                } else {
+                    UnifiedSpeedAndCameraClusterView(nav: nav, theme: theme)
+                    if nav.driveMode == .cruiseRadar {
+                        CruiseActiveStatusBadgeView(theme: theme)
+                    }
                 }
                 Spacer(minLength: 8)
-                UnifiedSpeedAndCameraClusterView(nav: nav, theme: theme)
+                EtaWeatherSlotView(nav: nav, theme: theme)
                 CurrentRoadFooterStripView(nav: nav, theme: theme)
             }
             .frame(maxWidth: 400, alignment: .leading)
@@ -122,11 +127,6 @@ public struct NavigationHUDView: View {
             Spacer()
 
             VStack(alignment: .trailing, spacing: 10) {
-                EtaWeatherSlotView(nav: nav, theme: theme)
-                Spacer()
-                if !isFollowingMapCamera {
-                    RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
-                }
                 EdgeActionIconRailView(
                     nav: nav,
                     theme: theme,
@@ -134,6 +134,10 @@ public struct NavigationHUDView: View {
                     onOpenCctvNearMe: onOpenCctvNearMe,
                     onOpenSettings: onOpenSettings
                 )
+                Spacer()
+                if !isFollowingMapCamera {
+                    RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
+                }
                 if nav.driveMode == .activeNavigation {
                     BottomNavigationControlBarView(nav: nav, theme: theme)
                 }
@@ -300,8 +304,11 @@ private struct UnifiedSpeedAndCameraClusterView: View {
         let effectiveLimit = (activeCam?.speedLimitKmh ?? 0) > 0 ? (activeCam?.speedLimitKmh ?? 0) : nav.currentSpeedLimitKmh
         let tol = theme.overspeedToleranceKmh
         let isOverspeed = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > (effectiveLimit + tol)
-        let isCamOverspeed = theme.enableOverspeedWarning && (activeCam != nil) &&
-            ((activeCam!.speedLimitKmh > 0 && roundedSpeed > activeCam!.speedLimitKmh + tol) || activeCam!.isOverspeed)
+        // New Req #9 Fix: Strictly honor user overspeed grace tolerance (default +10 km/h) instead of C++ 0-tolerance flag!
+        let isCamOverspeed = theme.enableOverspeedWarning &&
+            (activeCam != nil) &&
+            activeCam!.speedLimitKmh > 0 &&
+            roundedSpeed > (activeCam!.speedLimitKmh + tol)
 
         HStack(spacing: 12) {
             // Left: Speedometer
@@ -399,9 +406,8 @@ private struct RecenterCameraButtonView: View {
     }
 }
 
-/// New Reqs #3, #4, #5, #6: Compact trailing-edge Liquid Glass icon rail.
-/// Houses Search, Vehicle Switcher (`car.fill` / `motorcycle.fill` / `moped.fill`),
-/// Minimized Cruise Radar toggle, CCTV, and Categorized Settings Hub.
+/// Mod 5m1: Trailing-edge Liquid Glass icon rail in exact user-requested order:
+/// 1. 設定  2. CCTV  3. 巡航監視  4. 搜尋  5. 改變模式 (smoothly expands other vehicle modes downward on tap!)
 private struct EdgeActionIconRailView: View {
     let nav: NavSessionController
     let theme: ThemeManager
@@ -409,48 +415,42 @@ private struct EdgeActionIconRailView: View {
     let onOpenCctvNearMe: () -> Void
     let onOpenSettings: () -> Void
 
+    @State private var isVehicleDrawerExpanded: Bool = false
+
     private var btnScale: CGFloat { theme.isGloveLargeButtonMode ? 1.20 : 1.0 }
     private var iconFrameSize: CGFloat { 46 * btnScale }
 
+    private var otherVehicleModes: [NKVehicleMode] {
+        NKVehicleMode.allCases.filter { $0 != nav.preferences.vehicle }
+    }
+
     var body: some View {
-        VStack(spacing: 10) {
-            // New Req #4: Compact Search icon button on edge
+        VStack(alignment: .trailing, spacing: 10) {
+            // 1. 設定
             hudIconButton(
-                symbol: "magnifyingglass",
-                label: "搜尋",
-                tint: theme.routeGlowColor,
+                symbol: "gearshape.fill",
+                label: "設定",
+                tint: .primary,
                 highlighted: false,
-                action: onOpenSearch
+                action: {
+                    collapseVehicleDrawerIfNeeded()
+                    onOpenSettings()
+                }
             )
 
-            // New Req #5: Compact current-vehicle icon button (`moped.fill` for Scooter!)
-            Menu {
-                ForEach(NKVehicleMode.allCases) { mode in
-                    Button {
-                        nav.setVehicleMode(mode)
-                    } label: {
-                        Label(
-                            nav.preferences.vehicle == mode ? "\(mode.displayName)（使用中）" : mode.displayName,
-                            systemImage: mode.sfSymbolName
-                        )
-                    }
+            // 2. CCTV
+            hudIconButton(
+                symbol: "video.fill",
+                label: "路況",
+                tint: .primary,
+                highlighted: false,
+                action: {
+                    collapseVehicleDrawerIfNeeded()
+                    onOpenCctvNearMe()
                 }
-            } label: {
-                VStack(spacing: 2) {
-                    Image(systemName: nav.preferences.vehicle.sfSymbolName)
-                        .font(.system(size: 18 * btnScale, weight: .bold))
-                        .foregroundStyle(theme.routeGlowColor)
-                    if theme.isGloveLargeButtonMode {
-                        Text(nav.preferences.vehicle.displayName)
-                            .font(.system(size: 8, weight: .bold))
-                    }
-                }
-                .frame(width: iconFrameSize, height: iconFrameSize)
-                .nkLiquidGlass(theme, cornerRadius: 16)
-            }
-            .accessibilityLabel("切換車種：目前 \(nav.preferences.vehicle.displayName)")
+            )
 
-            // New Req #6: Minimized Cruise Radar icon button (hidden during active route navigation)
+            // 3. 巡航監視 (hidden during active route navigation)
             if nav.driveMode != .activeNavigation {
                 let cruising = (nav.driveMode == .cruiseRadar)
                 hudIconButton(
@@ -459,6 +459,7 @@ private struct EdgeActionIconRailView: View {
                     tint: cruising ? .green : .primary,
                     highlighted: cruising,
                     action: {
+                        collapseVehicleDrawerIfNeeded()
                         if cruising {
                             nav.stopSession()
                         } else {
@@ -468,21 +469,98 @@ private struct EdgeActionIconRailView: View {
                 )
             }
 
+            // 4. 搜尋
             hudIconButton(
-                symbol: "video.fill",
-                label: "路況",
-                tint: .primary,
+                symbol: "magnifyingglass",
+                label: "搜尋",
+                tint: theme.routeGlowColor,
                 highlighted: false,
-                action: onOpenCctvNearMe
+                action: {
+                    collapseVehicleDrawerIfNeeded()
+                    onOpenSearch()
+                }
             )
 
-            hudIconButton(
-                symbol: "gearshape.fill",
-                label: "設定",
-                tint: .primary,
-                highlighted: false,
-                action: onOpenSettings
-            )
+            // 5. 改變模式 (shows active vehicle icon; expands remaining modes downward with silky spring physics!)
+            VStack(alignment: .trailing, spacing: 8) {
+                Button {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                        isVehicleDrawerExpanded.toggle()
+                    }
+                } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        VStack(spacing: 2) {
+                            Image(systemName: nav.preferences.vehicle.sfSymbolName)
+                                .font(.system(size: 18 * btnScale, weight: .bold))
+                                .foregroundStyle(theme.routeGlowColor)
+                                .contentTransition(.symbolEffect(.replace))
+                            if theme.isGloveLargeButtonMode {
+                                Text(nav.preferences.vehicle.displayName)
+                                    .font(.system(size: 8, weight: .bold))
+                            }
+                        }
+                        .frame(width: iconFrameSize, height: iconFrameSize)
+
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .black))
+                            .foregroundStyle(Color.secondary)
+                            .rotationEffect(.degrees(isVehicleDrawerExpanded ? 180 : 0))
+                            .padding(5)
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(isVehicleDrawerExpanded ? theme.routeGlowColor.opacity(0.85) : Color.clear, lineWidth: 1.8)
+                    )
+                    .nkLiquidGlass(theme, cornerRadius: 16, prominent: isVehicleDrawerExpanded)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("改變模式：目前 \(nav.preferences.vehicle.displayName)")
+
+                if isVehicleDrawerExpanded {
+                    VStack(alignment: .trailing, spacing: 8) {
+                        ForEach(otherVehicleModes) { mode in
+                            Button {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.80)) {
+                                    nav.setVehicleMode(mode)
+                                    isVehicleDrawerExpanded = false
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Text(mode.displayName)
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.primary)
+                                        .fixedSize()
+                                    Image(systemName: mode.sfSymbolName)
+                                        .font(.system(size: 17 * btnScale, weight: .bold))
+                                        .foregroundStyle(theme.routeGlowColor)
+                                        .frame(width: 24 * btnScale)
+                                }
+                                .padding(.horizontal, 12)
+                                .frame(height: 42 * btnScale)
+                                .nkLiquidGlass(theme, cornerRadius: 15, prominent: true)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("切換至 \(mode.displayName) 模式")
+                        }
+                    }
+                    .transition(.asymmetric(
+                        insertion: .move(edge: .top)
+                            .combined(with: .scale(scale: 0.78, anchor: .topTrailing))
+                            .combined(with: .opacity),
+                        removal: .move(edge: .top)
+                            .combined(with: .scale(scale: 0.85, anchor: .topTrailing))
+                            .combined(with: .opacity)
+                    ))
+                }
+            }
+        }
+    }
+
+    private func collapseVehicleDrawerIfNeeded() {
+        if isVehicleDrawerExpanded {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                isVehicleDrawerExpanded = false
+            }
         }
     }
 
@@ -530,14 +608,32 @@ private struct BottomNavigationControlBarView: View {
                     .lineLimit(1)
             }
             Spacer()
-            Button(nav.isSimulating ? "停止模擬" : "模擬 2x") {
-                if nav.isSimulating { nav.stopSimulation() }
-                else { nav.startSimulation(multiplier: 2.0) }
+            if nav.isSimulating {
+                Button(nav.simulationSpeedMultiplier >= 1.8 ? "2x" : "1x") {
+                    let nextMul: Double = (nav.simulationSpeedMultiplier >= 1.8) ? 1.0 : 2.0
+                    nav.setSimulationSpeedMultiplier(nextMul)
+                }
+                .font(.caption.bold().monospacedDigit())
+                .padding(.horizontal, 9)
+                .padding(.vertical, 8)
+                .background(theme.routeGlowColor.opacity(0.28), in: Capsule())
+
+                Button("停止模擬") {
+                    nav.stopSimulation(restoreRealLocation: true, playEndPrompt: true)
+                }
+                .font(.caption.bold())
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color.white.opacity(0.16), in: Capsule())
+            } else {
+                Button("模擬 1x") {
+                    nav.startSimulation(multiplier: 1.0)
+                }
+                .font(.caption.bold())
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color.white.opacity(0.16), in: Capsule())
             }
-            .font(.caption.bold())
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(Color.white.opacity(0.16), in: Capsule())
 
             Button("結束") { nav.stopSession() }
                 .font(.subheadline.bold())
@@ -554,12 +650,16 @@ private struct BottomNavigationControlBarView: View {
 
 /// Item #5 Refinement: Tappable bottom road-status strip showing Current Road Name,
 /// Fast/Slow/Elevated lane badge, and Nearest Doorplate (`鄰近 XX 號`).
-/// Tapping opens a parallel lane / elevated-surface selector to lock onto the user's actual carriageway!
+/// Strictly verifies whether parallel fast/slow lanes or elevated/surface layers actually exist at the current location,
+/// and opens a smooth inline Liquid Glass Wheel Picker when switchable lanes exist!
 private struct CurrentRoadFooterStripView: View {
     let nav: NavSessionController
     let theme: ThemeManager
 
-    @State private var showingRoadSwitcher: Bool = false
+    @State private var showingWheelPicker: Bool = false
+    @State private var pickerSelection: NKRoadLayerLock = .automatic
+    @State private var showNoParallelToast: Bool = false
+    @State private var toastDismissTask: Task<Void, Never>?
 
     private var laneBadgeColor: Color {
         switch nav.currentLaneLabel {
@@ -571,88 +671,182 @@ private struct CurrentRoadFooterStripView: View {
         }
     }
 
-    var body: some View {
-        Button {
-            Task {
-                await nav.refreshParallelRoadOptions()
-                showingRoadSwitcher = true
+    private struct LaneWheelEntry: Identifiable, Hashable {
+        let lock: NKRoadLayerLock
+        let displayTitle: String
+        var id: NKRoadLayerLock { lock }
+    }
+
+    private var wheelEntries: [LaneWheelEntry] {
+        var list: [LaneWheelEntry] = []
+        var seenLocks: Set<NKRoadLayerLock> = []
+        for opt in nav.availableParallelRoadOptions {
+            if seenLocks.insert(opt.targetLock).inserted {
+                let roadPrefix = opt.roadName.isEmpty ? "" : "\(opt.roadName) • "
+                let suffix = opt.isCurrent ? "（目前）" : ""
+                list.append(LaneWheelEntry(lock: opt.targetLock, displayTitle: "\(roadPrefix)\(opt.label)\(suffix)"))
             }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "road.lanes")
-                    .font(.caption.bold())
-                    .foregroundStyle(theme.routeGlowColor)
-
-                Text(nav.currentRoadName.isEmpty ? "定位道路中..." : nav.currentRoadName)
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-
-                if !nav.currentLaneLabel.isEmpty {
-                    Text(nav.currentLaneLabel)
-                        .font(.system(size: 11, weight: .bold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(laneBadgeColor.opacity(0.24), in: Capsule())
-                        .foregroundStyle(laneBadgeColor)
-                        .fixedSize()
-                }
-
-                if nav.preferences.startLayer != .automatic {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.yellow)
-                }
-
-                if !nav.currentNearbyDoorplate.isEmpty {
-                    Text("•")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text("鄰近 \(nav.currentNearbyDoorplate)")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .nkLiquidGlass(theme, cornerRadius: 18)
         }
-        .buttonStyle(.plain)
-        .confirmationDialog("切換目前行駛道路／車道", isPresented: $showingRoadSwitcher, titleVisibility: .visible) {
-            if nav.availableParallelRoadOptions.isEmpty {
-                Button("切換至高架道路") {
-                    Task { await nav.selectRoadLayerLock(.elevatedOnly) }
+        if nav.preferences.startLayer != .automatic || !list.isEmpty {
+            list.append(LaneWheelEntry(lock: .automatic, displayTitle: "智慧自動判別"))
+        }
+        return list
+    }
+
+    private var hasSwitchableParallelRoad: Bool {
+        nav.availableParallelRoadOptions.count >= 2 || nav.preferences.startLayer != .automatic
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if showNoParallelToast {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.yellow)
+                    Text("此路段無平行高架或快慢車道可切換")
+                        .font(.caption.weight(.semibold))
                 }
-                Button("切換至平面道路") {
-                    Task { await nav.selectRoadLayerLock(.surfaceOnly) }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .nkLiquidGlass(theme, cornerRadius: 16, prominent: true)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            if showingWheelPicker && !wheelEntries.isEmpty {
+                VStack(spacing: 6) {
+                    HStack {
+                        Button("取消") {
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                                showingWheelPicker = false
+                            }
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+
+                        Spacer()
+
+                        Text("滾動切換行駛車道")
+                            .font(.subheadline.weight(.bold))
+
+                        Spacer()
+
+                        Button("套用") {
+                            let chosen = pickerSelection
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                                showingWheelPicker = false
+                            }
+                            Task { await nav.selectRoadLayerLock(chosen) }
+                        }
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(theme.routeGlowColor)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+
+                    Picker("切換目標車道", selection: $pickerSelection) {
+                        ForEach(wheelEntries) { entry in
+                            Text(entry.displayTitle)
+                                .font(.callout.weight(.semibold))
+                                .tag(entry.lock)
+                        }
+                    }
+                    .pickerStyle(.wheel)
+                    .frame(height: 118)
+                    .clipped()
                 }
-                Button("切換至快車道") {
-                    Task { await nav.selectRoadLayerLock(.fastLaneOnly) }
+                .padding(.bottom, 6)
+                .nkLiquidGlass(theme, cornerRadius: 22, prominent: true)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            Button {
+                if showingWheelPicker {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                        showingWheelPicker = false
+                    }
+                    return
                 }
-                Button("切換至慢車道") {
-                    Task { await nav.selectRoadLayerLock(.slowLaneOnly) }
-                }
-            } else {
-                ForEach(nav.availableParallelRoadOptions) { opt in
-                    let roadPrefix = opt.roadName.isEmpty ? "" : "\(opt.roadName) • "
-                    let suffix = opt.isCurrent ? "（目前）" : ""
-                    Button("\(roadPrefix)\(opt.label)\(suffix)") {
-                        Task { await nav.selectRoadLayerLock(opt.targetLock) }
+                Task {
+                    await nav.refreshParallelRoadOptions()
+                    if nav.availableParallelRoadOptions.count >= 2 || nav.preferences.startLayer != .automatic {
+                        if let currentOpt = nav.availableParallelRoadOptions.first(where: { $0.isCurrent }) {
+                            pickerSelection = currentOpt.targetLock
+                        } else if let firstOpt = nav.availableParallelRoadOptions.first {
+                            pickerSelection = firstOpt.targetLock
+                        } else {
+                            pickerSelection = .automatic
+                        }
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                            showNoParallelToast = false
+                            showingWheelPicker = true
+                        }
+                    } else {
+                        triggerNoParallelToast()
                     }
                 }
-            }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "road.lanes")
+                        .font(.caption.bold())
+                        .foregroundStyle(theme.routeGlowColor)
 
-            Button("恢復智慧自動判別") {
-                Task { await nav.selectRoadLayerLock(.automatic) }
+                    Text(nav.currentRoadName.isEmpty ? "定位道路中..." : nav.currentRoadName)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    if !nav.currentLaneLabel.isEmpty {
+                        Text(nav.currentLaneLabel)
+                            .font(.system(size: 11, weight: .bold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(laneBadgeColor.opacity(0.24), in: Capsule())
+                            .foregroundStyle(laneBadgeColor)
+                            .fixedSize()
+                    }
+
+                    if nav.preferences.startLayer != .automatic {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.yellow)
+                    }
+
+                    if !nav.currentNearbyDoorplate.isEmpty {
+                        Text("•")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text("鄰近 \(nav.currentNearbyDoorplate)")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+
+                    if hasSwitchableParallelRoad {
+                        Image(systemName: showingWheelPicker ? "chevron.down" : "chevron.up.chevron.down")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(theme.routeGlowColor)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .nkLiquidGlass(theme, cornerRadius: 18)
             }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("目前狀態：\(nav.preferences.startLayer.displayBadge)（選擇目標車道後將立即鎖定並重算路線）")
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func triggerNoParallelToast() {
+        toastDismissTask?.cancel()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+            showNoParallelToast = true
+        }
+        toastDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                showNoParallelToast = false
+            }
         }
     }
 }

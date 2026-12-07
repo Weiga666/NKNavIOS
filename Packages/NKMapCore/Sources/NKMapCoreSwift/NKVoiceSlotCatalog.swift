@@ -39,6 +39,7 @@ public enum NKVoiceSlotCatalog {
         .init(id: 400200, slotNumber: 14, category: .turnAndLane, title: "請靠左側車道",     teleprompterLine: "請靠左側車道", fallbackVawFile: nil),
         .init(id: 400100, slotNumber: 15, category: .turnAndLane, title: "請靠右側車道",     teleprompterLine: "請靠右側車道", fallbackVawFile: nil),
         .init(id: 900050, slotNumber: 16, category: .turnAndLane, title: "請兩段式左轉",     teleprompterLine: "請兩段式左轉", fallbackVawFile: nil),
+        .init(id: 800111, slotNumber: 41, category: .turnAndLane, title: "在下一個紅綠燈",   teleprompterLine: "在下一個紅綠燈", fallbackVawFile: nil),
 
         // 2. 高架、匝道與圓環 (10 句)
         .init(id: 500101, slotNumber: 17, category: .rampAndTunnel, title: "請進入高架道路", teleprompterLine: "請進入高架道路", fallbackVawFile: nil),

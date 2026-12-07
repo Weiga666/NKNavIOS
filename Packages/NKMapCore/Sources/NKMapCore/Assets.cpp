@@ -13,7 +13,7 @@ namespace nkmap {
 
 bool UibArchive::open(const std::filesystem::path& uib_path) {
     close();
-    if (!file_.open(uib_path) || file_.size() < 32) {
+    if (!file_.open(uib_path) || file_.size() < 28) {
         return false;
     }
 
@@ -23,6 +23,12 @@ bool UibArchive::open(const std::filesystem::path& uib_path) {
         return false;
     }
 
+    // Bug #2 Fix (verified via libKwEngine.so UIB_FILE::open @ 0x609b98 & UIB_FILE::getName @ 0x609e24):
+    //   UIB_1.2 header is 28 bytes (0x00..0x1B): "UIB_1.2\0" (8B) + date (4B) + time (4B) +
+    //   count (4B @ 0x10) + str_off (4B @ 0x14) + str_sz (4B @ 0x18).
+    //   Starting at offset 28 (0x1C), each 16-byte TAG_RES_HDR stores:
+    //   (uint32 name_rel, uint32 type, uint32 img_off, uint32 img_sz).
+    //   Verified: 28 + 8473*16 == 0x211AC == rec[0].img_off, and last_end == str_off (8473/8473 PNGs).
     uint32_t count = 0;
     uint32_t str_off = 0;
     uint32_t str_sz = 0;
@@ -30,7 +36,7 @@ bool UibArchive::open(const std::filesystem::path& uib_path) {
     std::memcpy(&str_off, base + 0x14, sizeof(uint32_t));
     std::memcpy(&str_sz, base + 0x18, sizeof(uint32_t));
 
-    if (32ull + static_cast<uint64_t>(count) * 16ull > file_.size() ||
+    if (28ull + static_cast<uint64_t>(count) * 16ull > file_.size() ||
         static_cast<uint64_t>(str_off) + static_cast<uint64_t>(str_sz) > file_.size()) {
         close();
         return false;
@@ -38,12 +44,12 @@ bool UibArchive::open(const std::filesystem::path& uib_path) {
 
     entries_.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
-        const uint8_t* rec = base + 32 + static_cast<size_t>(i) * 16;
-        uint32_t type = 0, img_off = 0, img_sz = 0, name_rel = 0;
-        std::memcpy(&type, rec + 0, 4);
-        std::memcpy(&img_off, rec + 4, 4);
-        std::memcpy(&img_sz, rec + 8, 4);
-        std::memcpy(&name_rel, rec + 12, 4);
+        const uint8_t* rec = base + 28 + static_cast<size_t>(i) * 16;
+        uint32_t name_rel = 0, type = 0, img_off = 0, img_sz = 0;
+        std::memcpy(&name_rel, rec + 0, 4);
+        std::memcpy(&type, rec + 4, 4);
+        std::memcpy(&img_off, rec + 8, 4);
+        std::memcpy(&img_sz, rec + 12, 4);
 
         UibImageEntry entry;
         entry.type = type;

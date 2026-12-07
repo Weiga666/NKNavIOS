@@ -47,6 +47,10 @@ public final class NavSessionController {
     private var pendingSwitchLinkID: UInt32?
     private var pendingSwitchCount: Int = 0
     private var rawGPSCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
+    /// Bug #21 Fix: Independent last real hardware GPS sample (never overwritten by simulation!)
+    private var lastRealHardwareSample: NKFusedTelemetrySample?
+    private var lastParallelOptionsRefreshTimestamp: TimeInterval = 0
+    private var lastParallelOptionsLinkID: UInt32?
 
     // Active Route & Turn-by-Turn Guidance
     public private(set) var destinationName: String = ""
@@ -54,6 +58,7 @@ public final class NavSessionController {
     public private(set) var activeRoute: NKCalculatedRoute?
     public private(set) var currentStepIndex: Int = 0
     public private(set) var activePolylineSegmentIndex: Int = 0
+    public private(set) var activePolylineSegmentFraction: Double = 0.0
     private var activeRouteLinkIndex: Int = 0
     public private(set) var distanceToNextManeuverMeters: Double = 0.0
     public private(set) var remainingDistanceMeters: Double = 0.0
@@ -72,15 +77,16 @@ public final class NavSessionController {
     private var isRerouting: Bool = false
     private var lastRerouteTimestamp: TimeInterval = 0
 
-    // Simulation Mode (1x / 2x / 4x)
+    // Simulation Mode (realistic 1x / 2x arc-length speed)
     public private(set) var isSimulating: Bool = false
     public var simulationSpeedMultiplier: Double = 1.0
     private var simTask: Task<Void, Never>?
-    private var simCoordIndex: Int = 0
+    private var simDistanceAlongRouteMeters: Double = 0.0
+    private var simTotalPolylineLengthMeters: Double = 0.0
 
-    // Dedup & Cooldown for spoken prompts (DEF-08)
-    private var lastSpokenStepKey: String = ""
-    private var lastSpokenCameraID: Int32 = -1
+    // Dedup & Cooldown for spoken prompts (DEF-08, Bug #19, Bug #22, New Req #10)
+    private var lastSpokenStepStage: [Int: Int] = [:]
+    private var spokenCameraStages: [Int32: Int] = [:]
     private var lastOverspeedVoiceTimestamp: TimeInterval = 0
     private var previousSample: NKFusedTelemetrySample?
 
@@ -109,7 +115,11 @@ public final class NavSessionController {
 
         self.sensorFusion.onTelemetryUpdate = { [weak self] sample in
             Task { @MainActor [weak self] in
-                await self?.processTelemetrySample(sample)
+                guard let self else { return }
+                self.lastRealHardwareSample = sample
+                // Bug #21 Fix: Never let hardware GPS fight an active route simulation
+                guard !self.isSimulating else { return }
+                await self.processTelemetrySample(sample)
             }
         }
     }
@@ -225,9 +235,11 @@ public final class NavSessionController {
         activeRoute = route
         currentStepIndex = (route.steps.count > 1 && route.steps[0].maneuver == .depart) ? 1 : 0
         activePolylineSegmentIndex = 0
+        activePolylineSegmentFraction = 0.0
         activeRouteLinkIndex = 0
         consecutiveOffRouteSamples = 0
-        lastSpokenStepKey = ""
+        lastSpokenStepStage.removeAll()
+        spokenCameraStages.removeAll()
         loadedJunctionImageName = nil
         dismissedJunctionImageName = nil
         activeJunctionImage = nil
@@ -235,15 +247,19 @@ public final class NavSessionController {
         remainingDistanceMeters = route.totalDistanceMeters
         remainingDurationSeconds = route.expectedTravelTimeSeconds
         if currentStepIndex < route.steps.count {
-            let vtx = min(route.steps[currentStepIndex].polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
-            distanceToNextManeuverMeters = max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vtx])
+            let step = route.steps[currentStepIndex]
+            let vtx = min(step.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+            let rawDist = max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vtx])
+            let stopLineOffset: Double = (step.roadFRC <= 1) ? 0.0 : 14.0
+            distanceToNextManeuverMeters = max(0.0, rawDist - stopLineOffset)
         } else {
             distanceToNextManeuverMeters = route.steps.first?.distanceMeters ?? 0
         }
     }
 
     public func stopSession() {
-        stopSimulation()
+        stopSimulation(restoreRealLocation: false, playEndPrompt: false)
+        audioManager.stopAllPlayback()
         UIApplication.shared.isIdleTimerDisabled = false
         sensorFusion.stop()
         sensorFusion.clearManualLayerLock()
@@ -253,7 +269,11 @@ public final class NavSessionController {
         activeRoute = nil
         destinationCoordinate = nil
         destinationName = ""
+        activePolylineSegmentIndex = 0
+        activePolylineSegmentFraction = 0.0
         cumulativeRemainingMeters = []
+        lastSpokenStepStage.removeAll()
+        spokenCameraStages.removeAll()
         loadedJunctionImageName = nil
         dismissedJunctionImageName = nil
         activeJunctionImage = nil
@@ -262,6 +282,19 @@ public final class NavSessionController {
         showParallelLayerSwitchButton = false
         preferences.startLayer = .automatic
         themeManager.setTunnelEnvironment(false)
+        // Bug #21 Fix: Immediately clear hysteresis & snap back to real hardware GPS location!
+        lastSnappedLinkID = nil
+        lastCommittedSnap = nil
+        pendingSwitchLinkID = nil
+        pendingSwitchCount = 0
+        if let realSample = lastRealHardwareSample {
+            rawGPSCoordinate = realSample.coordinate
+            currentCoordinate = realSample.coordinate
+            currentSpeedKmh = realSample.speedKmh
+            Task { @MainActor [weak self] in
+                await self?.processTelemetrySample(realSample)
+            }
+        }
         // Resume lightweight foreground GPS tracking in browse mode so the location puck stays live!
         sensorFusion.startBrowseLocation()
     }
@@ -340,46 +373,107 @@ public final class NavSessionController {
         themeManager.setTunnelEnvironment(snap.isTunnel)
     }
 
-    // MARK: - Structured Concurrency Simulation Mode (1x / 2x / 4x)
+    // MARK: - Realistic Arc-Length Simulation Mode (Bug #21 Fix: 1x / 2x Real-World Speed + GPS Snap-Back)
 
-    public func startSimulation(multiplier: Double = 2.0) {
+    public func startSimulation(multiplier: Double = 1.0) {
         guard let route = activeRoute, route.coordinates.count >= 2 else { return }
-        simulationSpeedMultiplier = multiplier
+        simulationSpeedMultiplier = max(0.5, min(3.0, multiplier))
         isSimulating = true
-        simCoordIndex = 0
+        simDistanceAlongRouteMeters = 0.0
+        if cumulativeRemainingMeters.isEmpty {
+            cumulativeRemainingMeters = Self.buildCumulativeRemainingTable(for: route.coordinates)
+        }
+        simTotalPolylineLengthMeters = cumulativeRemainingMeters.first ?? route.totalDistanceMeters
+        currentStepIndex = (route.steps.count > 1 && route.steps[0].maneuver == .depart) ? 1 : 0
+        activePolylineSegmentIndex = 0
+        activePolylineSegmentFraction = 0.0
+        activeRouteLinkIndex = 0
+        lastSpokenStepStage.removeAll()
+        spokenCameraStages.removeAll()
+        lastSnappedLinkID = nil
+        lastCommittedSnap = nil
+        pendingSwitchLinkID = nil
+        pendingSwitchCount = 0
+
         if themeManager.enableVoiceGuidance {
             audioManager.enqueuePrompt(slotID: 900070) // 「導航模擬開始」
         }
         simTask?.cancel()
         simTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(400))
+                try? await Task.sleep(for: .milliseconds(100))
                 guard let self, !Task.isCancelled, self.isSimulating else { break }
-                await self.stepSimulation()
+                await self.stepSimulation(dtSeconds: 0.1)
             }
         }
     }
 
-    public func stopSimulation() {
+    public func setSimulationSpeedMultiplier(_ multiplier: Double) {
+        simulationSpeedMultiplier = max(0.5, min(3.0, multiplier))
+    }
+
+    public func stopSimulation(restoreRealLocation: Bool = true, playEndPrompt: Bool = true) {
+        let wasSimulating = isSimulating
         isSimulating = false
         simTask?.cancel()
         simTask = nil
+        if wasSimulating {
+            audioManager.stopAllPlayback()
+            if playEndPrompt && themeManager.enableVoiceGuidance {
+                audioManager.enqueuePrompt(slotID: 900071) // 「導航模擬結束」
+            }
+            if restoreRealLocation {
+                lastSnappedLinkID = nil
+                lastCommittedSnap = nil
+                pendingSwitchLinkID = nil
+                pendingSwitchCount = 0
+                if let realSample = lastRealHardwareSample {
+                    rawGPSCoordinate = realSample.coordinate
+                    currentCoordinate = realSample.coordinate
+                    currentSpeedKmh = realSample.speedKmh
+                    Task { @MainActor [weak self] in
+                        await self?.processTelemetrySample(realSample)
+                    }
+                }
+            }
+        }
     }
 
-    private func stepSimulation() async {
-        guard let route = activeRoute else { stopSimulation(); return }
-        let stepStride = max(1, Int(simulationSpeedMultiplier))
-        guard simCoordIndex < route.coordinates.count else {
-            stopSimulation()
-            if themeManager.enableVoiceGuidance {
-                audioManager.enqueuePrompt(slotID: 900016)
-            }
+    private func stepSimulation(dtSeconds: Double) async {
+        guard let route = activeRoute,
+              route.coordinates.count >= 2,
+              cumulativeRemainingMeters.count == route.coordinates.count else {
+            stopSimulation(restoreRealLocation: true, playEndPrompt: false)
             return
         }
-        let coord = route.coordinates[simCoordIndex]
-        let nextIdx = min(simCoordIndex + 1, route.coordinates.count - 1)
-        let nextCoord = route.coordinates[nextIdx]
-        let brg = Self.bearingDegrees(from: coord, to: nextCoord)
+
+        if simDistanceAlongRouteMeters >= simTotalPolylineLengthMeters {
+            if themeManager.enableVoiceGuidance {
+                audioManager.enqueuePrompt(slotID: 900016, urgent: true) // 「已到達目的地」
+            }
+            stopSimulation(restoreRealLocation: true, playEndPrompt: false)
+            return
+        }
+
+        // Realistic Taiwan road speed profile: urban ~48 km/h, expressway/freeway ~85 km/h, slowing to 28 km/h into turns!
+        let nextStep = (currentStepIndex < route.steps.count) ? route.steps[currentStepIndex] : nil
+        let isHighway = (nextStep?.roadFRC ?? 5) <= 1 || isOnElevatedRoad
+        var cruiseKmh: Double = isHighway ? 85.0 : Double(max(38, min(55, currentSpeedLimitKmh > 0 ? currentSpeedLimitKmh : 48)))
+        if let st = nextStep,
+           st.maneuver != .straight && st.maneuver != .depart && st.maneuver != .arrive,
+           distanceToNextManeuverMeters < 45.0 {
+            cruiseKmh = min(cruiseKmh, 28.0)
+        }
+
+        let stepMeters = (cruiseKmh / 3.6) * dtSeconds * simulationSpeedMultiplier
+        simDistanceAlongRouteMeters = min(simTotalPolylineLengthMeters, simDistanceAlongRouteMeters + stepMeters)
+
+        let targetRemaining = max(0.0, simTotalPolylineLengthMeters - simDistanceAlongRouteMeters)
+        let (coord, brg) = Self.sampleAlongRoute(
+            coordinates: route.coordinates,
+            cumulativeRemaining: cumulativeRemainingMeters,
+            targetRemainingMeters: targetRemaining
+        )
 
         let fakeSample = NKFusedTelemetrySample(
             timestamp: Date().timeIntervalSince1970,
@@ -387,14 +481,46 @@ public final class NavSessionController {
             altitudeMeters: 15.0,
             relativeClimb8sMeters: 0.0,
             deltaPitchDegrees: 0.0,
-            speedKmh: 58.0 * simulationSpeedMultiplier,
+            speedKmh: cruiseKmh,
             headingDegrees: brg,
             hasReliableMovementHeading: true,
             isDeadReckoningInTunnel: false,
             inferredLayerLock: preferences.startLayer
         )
-        simCoordIndex += stepStride
         await processTelemetrySample(fakeSample)
+    }
+
+    private static func sampleAlongRoute(
+        coordinates: [CLLocationCoordinate2D],
+        cumulativeRemaining: [Double],
+        targetRemainingMeters: Double
+    ) -> (CLLocationCoordinate2D, Double) {
+        guard coordinates.count >= 2 else {
+            return (coordinates.first ?? CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468), 0.0)
+        }
+        // cumulativeRemaining is monotonically decreasing from index 0 to count-1 (0.0)
+        var lo = 0
+        var hi = coordinates.count - 2
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if cumulativeRemaining[mid + 1] > targetRemainingMeters {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        let segStartRem = cumulativeRemaining[lo]
+        let segEndRem = cumulativeRemaining[lo + 1]
+        let segLen = max(1e-4, segStartRem - segEndRem)
+        let frac = max(0.0, min(1.0, (segStartRem - targetRemainingMeters) / segLen))
+        let a = coordinates[lo]
+        let b = coordinates[lo + 1]
+        let coord = CLLocationCoordinate2D(
+            latitude: a.latitude + (b.latitude - a.latitude) * frac,
+            longitude: a.longitude + (b.longitude - a.longitude) * frac
+        )
+        let brg = bearingDegrees(from: a, to: b)
+        return (coord, brg)
     }
 
     // MARK: - Core 1Hz-10Hz Telemetry & Guidance Pipeline
@@ -470,6 +596,18 @@ public final class NavSessionController {
 
         if let snap = effectiveSnap {
             applyCommittedSnap(snap, isDeadReckoningInTunnel: sample.isDeadReckoningInTunnel, speedKmh: sample.speedKmh)
+            // Item #5 Refinement: Keep parallel-lane availability lightly refreshed when switching links or every 2.5s
+            if lastParallelOptionsLinkID != snap.globalLinkID || (sample.timestamp - lastParallelOptionsRefreshTimestamp) >= 2.5 {
+                lastParallelOptionsLinkID = snap.globalLinkID
+                lastParallelOptionsRefreshTimestamp = sample.timestamp
+                availableParallelRoadOptions = await routingClient.parallelRoadOptions(
+                    at: sample.coordinate,
+                    headingDegrees: sample.hasReliableMovementHeading ? sample.headingDegrees : nil,
+                    vehicle: preferences.vehicle,
+                    unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
+                    currentLinkID: snap.globalLinkID
+                )
+            }
         } else {
             currentCoordinate = sample.coordinate
             if sample.hasReliableMovementHeading {
@@ -547,8 +685,20 @@ public final class NavSessionController {
             let exceedsWithTol = nearestCam.speedLimitKmh > 0 &&
                 currentSpeedKmh > (Double(nearestCam.speedLimitKmh) + tol)
 
-            if nearestCam.id != lastSpokenCameraID {
-                lastSpokenCameraID = nearestCam.id
+            // Prune passed camera IDs so re-approaching later on a loop still alerts
+            let activeIDs = Set(cams.map(\.id))
+            if spokenCameraStages.count > activeIDs.count {
+                spokenCameraStages = spokenCameraStages.filter { activeIDs.contains($0.key) }
+            }
+
+            let prevCamStage = spokenCameraStages[nearestCam.id] ?? 0
+            // Bug #22 Fix: Speak distance prefix + camera/enforcement type + speed limit!
+            // Stage 1: Initial announcement on entering alert window; Stage 2: Close ~200m reminder if initial alert was >= 420m.
+            let shouldAnnounceFar = (prevCamStage == 0)
+            let shouldAnnounceClose = (prevCamStage == 1 && nearestCam.distanceMeters <= 230.0 && nearestCam.distanceMeters >= 80.0)
+
+            if shouldAnnounceFar || shouldAnnounceClose {
+                spokenCameraStages[nearestCam.id] = shouldAnnounceClose ? 2 : (nearestCam.distanceMeters >= 420.0 ? 1 : 2)
                 let camSlot: UInt32
                 if nearestCam.category == 2 {
                     camSlot = 700804 // 有區間測速
@@ -559,15 +709,20 @@ public final class NavSessionController {
                 } else {
                     camSlot = 700800 // 有固定測速照相
                 }
-                if let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh) {
-                    audioManager.enqueuePromptSequence([camSlot, limitSlot])
-                } else {
-                    audioManager.enqueuePrompt(slotID: camSlot)
+
+                var seq: [UInt32] = []
+                if let distSlot = Self.distanceVoiceSlot(forMeters: nearestCam.distanceMeters) {
+                    seq.append(distSlot)
                 }
+                seq.append(camSlot)
+                if let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh) {
+                    seq.append(limitSlot)
+                }
+                audioManager.enqueuePromptSequence(seq)
             } else if themeManager.enableOverspeedWarning && exceedsWithTol {
                 if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
                     lastOverspeedVoiceTimestamp = sample.timestamp
-                    audioManager.enqueuePrompt(slotID: 700006) // 請放慢速度
+                    audioManager.enqueuePrompt(slotID: 700006, urgent: true) // 請放慢速度
                 }
             }
         }
@@ -616,6 +771,7 @@ public final class NavSessionController {
             hintIndex: activePolylineSegmentIndex
         )
         activePolylineSegmentIndex = proj.segmentIndex
+        activePolylineSegmentFraction = proj.segmentFraction
 
         if !isSimulating && !isInTunnel && sample.speedKmh > 8.0 && proj.perpendicularDistanceMeters > 48.0 {
             consecutiveOffRouteSamples += 1
@@ -679,40 +835,84 @@ public final class NavSessionController {
 
         let step = route.steps[min(currentStepIndex, route.steps.count - 1)]
         let stepVtx = min(step.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
-        let distToTurn: Double
+        let rawDistToTurn: Double
         if stepVtx < cumulativeRemainingMeters.count {
-            distToTurn = max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[stepVtx])
+            rawDistToTurn = max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[stepVtx])
         } else {
-            distToTurn = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
+            rawDistToTurn = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
         }
-        distanceToNextManeuverMeters = distToTurn
+        // Bug #19 Fix: Compensate for urban intersection box half-width (~14m) so HUD & voice reflect stop-line distance!
+        let stopLineOffset: Double = (step.roadFRC <= 1 || step.maneuver == .arrive) ? 0.0 : 14.0
+        let distToStopLine = max(0.0, rawDistToTurn - stopLineOffset)
+        distanceToNextManeuverMeters = distToStopLine
 
-        // Bug #1 Fix: Speak verified distance prefix + verified maneuver code cleanly as an atomic sequence
-        // (skipping redundant "請直行" 900003 prompts and Depart index 0!)
+        // Bug #19 & New Req #10 Fix: Speed-compensated voice timing aligned with Naviking distance.ini + CShortestResult::playSound!
+        // Lead distance accounts for 1Hz GPS lag + Bluetooth wake + prompt duration (~1.8s) so prompt finishes BEFORE turn!
+        let speedMps = max(0.0, currentSpeedKmh / 3.6)
+        let voiceDist = max(0.0, distToStopLine - speedMps * 1.8)
+        let isHighwayStep = (step.roadFRC <= 1)
+
         let shouldSpeakStep = themeManager.enableVoiceGuidance && currentStepIndex > 0 && step.voiceSemanticCode != 900003
         if shouldSpeakStep {
-            if distToTurn <= 350 && distToTurn > 220 {
-                let key = "\(currentStepIndex)-300"
-                if lastSpokenStepKey != key {
-                    lastSpokenStepKey = key
+            let prevStage = lastSpokenStepStage[currentStepIndex] ?? 0
+            let immediateThreshold: Double = isHighwayStep ? 95.0 : 65.0
+
+            // Count signalized traffic-light vertices between current position and this maneuver vertex
+            let tlCountAhead = route.trafficLightVertexIndices.reduce(0) { acc, vIdx in
+                (vIdx > proj.segmentIndex && vIdx <= step.polylineVertexIndex + 1) ? (acc + 1) : acc
+            }
+            let isNextTrafficLightTurn = step.hasTrafficLight &&
+                tlCountAhead <= 1 &&
+                !isHighwayStep &&
+                step.maneuver != .arrive &&
+                step.maneuver != .enterRamp &&
+                step.maneuver != .enterTunnel
+
+            if voiceDist <= immediateThreshold && distToStopLine > 6.0 {
+                // Stage 5: Immediate execution prompt (preempts any stale preview!)
+                if prevStage < 5 {
+                    lastSpokenStepStage[currentStepIndex] = 5
+                    audioManager.enqueuePromptSequence([step.voiceSemanticCode], urgent: true)
+                }
+            } else if voiceDist > immediateThreshold && voiceDist <= 225.0 {
+                // Stage 4: Mid-range guidance — traffic-light turns speak 「在下一個紅綠燈，右轉／左轉…」 (New Req #10);
+                // non-traffic-light turns speak exact 「200 / 150 / 100 公尺後，右轉／…」 (Bug #19)!
+                if prevStage < 4 {
+                    lastSpokenStepStage[currentStepIndex] = 4
+                    if isNextTrafficLightTurn {
+                        audioManager.enqueueTrafficLightTurnPrompt(
+                            turnSlotID: step.voiceSemanticCode,
+                            turnSpeechText: Self.turnActionSpeechText(for: step)
+                        )
+                    } else if let distSlot = Self.midTurnDistanceVoiceSlot(forMeters: voiceDist) {
+                        audioManager.enqueuePromptSequence([distSlot, step.voiceSemanticCode])
+                    } else {
+                        audioManager.enqueuePromptSequence([step.voiceSemanticCode])
+                    }
+                }
+            } else if !isHighwayStep && voiceDist > 250.0 && voiceDist <= 340.0 {
+                // Stage 3: Local road 300m advance preview (distance.ini: localway_voice_2_dist = 250..350)
+                if prevStage < 3 {
+                    lastSpokenStepStage[currentStepIndex] = 3
                     audioManager.enqueuePromptSequence([300300, step.voiceSemanticCode])
                 }
-            } else if distToTurn <= 135 && distToTurn > 55 {
-                let key = "\(currentStepIndex)-100"
-                if lastSpokenStepKey != key {
-                    lastSpokenStepKey = key
-                    audioManager.enqueuePromptSequence([300210, step.voiceSemanticCode])
+            } else if isHighwayStep && voiceDist > 380.0 && voiceDist <= 540.0 {
+                // Stage 2: Highway 500m preview
+                if prevStage < 2 {
+                    lastSpokenStepStage[currentStepIndex] = 2
+                    audioManager.enqueuePromptSequence([300500, step.voiceSemanticCode])
                 }
-            } else if distToTurn <= 55 && distToTurn > 10 {
-                let key = "\(currentStepIndex)-now"
-                if lastSpokenStepKey != key {
-                    lastSpokenStepKey = key
-                    audioManager.enqueuePrompt(slotID: step.voiceSemanticCode)
+            } else if isHighwayStep && voiceDist > 780.0 && voiceDist <= 1050.0 {
+                // Stage 1: Highway 1km preview
+                if prevStage < 1 {
+                    lastSpokenStepStage[currentStepIndex] = 1
+                    audioManager.enqueuePromptSequence([301000, step.voiceSemanticCode])
                 }
             }
         }
 
-        // Bug #2, SWUI-01 & New Req #3 Fix: Only display Entryinfo.dat junction real-view popup when user setting is ON!
+        // Bug #2B, SWUI-01 & New Req #3 Fix: Compound Entryinfo.dat popup triggers 420m before FIRST fork
+        // and stays displayed until passing the FINAL exit fork (`junctionEndVertexIndex`)!
         if !themeManager.enableJunctionRealViewPopup {
             if activeJunctionImage != nil {
                 loadedJunctionImageName = nil
@@ -720,16 +920,21 @@ public final class NavSessionController {
             }
         } else {
             var candidateJunctionImg: String?
+            let peekStart = max(0, currentStepIndex - 1)
             let peekEnd = min(route.steps.count - 1, currentStepIndex + 2)
-            if currentStepIndex <= peekEnd {
-                for sIdx in currentStepIndex...peekEnd {
+            if peekStart <= peekEnd {
+                for sIdx in peekStart...peekEnd {
                     let s = route.steps[sIdx]
                     guard let img = s.junctionImageName else { continue }
-                    let svtx = min(s.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
-                    let sDist = (svtx < cumulativeRemainingMeters.count)
-                        ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[svtx])
+                    let startVtx = min(s.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                    let endVtx = min(max(s.polylineVertexIndex, s.junctionEndVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
+                    let distToFirstFork = (startVtx < cumulativeRemainingMeters.count)
+                        ? (remainingDistanceMeters - cumulativeRemainingMeters[startVtx])
                         : Self.planarApproxDistanceMeters(currentCoordinate, s.coordinate)
-                    if sDist <= 420 && sDist >= 15 {
+                    let distToFinalFork = (endVtx < cumulativeRemainingMeters.count)
+                        ? (remainingDistanceMeters - cumulativeRemainingMeters[endVtx])
+                        : distToFirstFork
+                    if distToFirstFork <= 420.0 && distToFinalFork >= 12.0 {
                         candidateJunctionImg = img
                         break
                     }
@@ -759,12 +964,70 @@ public final class NavSessionController {
             modeLabel: "導航中",
             nextRoad: step.roadName,
             maneuverSymbol: step.maneuver.sfSymbolName,
-            distanceMeters: Int(distToTurn),
+            distanceMeters: Int(distToStopLine),
             etaMinutes: max(1, Int(remainingDurationSeconds / 60)),
             speedKmh: Int(currentSpeedKmh.rounded()),
             speedLimitKmh: currentSpeedLimitKmh,
             cameraAlertText: camBadge
         )
+    }
+
+    private static func distanceVoiceSlot(forMeters meters: Double) -> UInt32? {
+        switch meters {
+        case 1750...: return 302000 // 兩公里後
+        case 1250...: return 301500 // 一點五公里後
+        case 950...:  return 301000 // 一公里後
+        case 850...:  return 300900 // 九百公尺後
+        case 750...:  return 300800 // 八百公尺後
+        case 650...:  return 300700 // 七百公尺後
+        case 550...:  return 300600 // 六百公尺後
+        case 450...:  return 300500 // 五百公尺後
+        case 350...:  return 300400 // 四百公尺後
+        case 250...:  return 300300 // 三百公尺後
+        case 175...:  return 300220 // 兩百公尺後
+        case 125...:  return 300215 // 一百五十公尺後
+        case 70...:   return 300210 // 一百公尺後
+        default:      return nil
+        }
+    }
+
+    private static func midTurnDistanceVoiceSlot(forMeters meters: Double) -> UInt32? {
+        if meters >= 175.0 { return 300220 }       // 兩百公尺後
+        if meters >= 125.0 { return 300215 }       // 一百五十公尺後
+        if meters >= 75.0  { return 300210 }       // 一百公尺後
+        return nil
+    }
+
+    private static func turnActionSpeechText(for step: NKRouteStep) -> String {
+        switch step.voiceSemanticCode {
+        case 900001: return "請右轉"
+        case 900002: return "請左轉"
+        case 900004: return "請往右前方行駛"
+        case 900006: return "請轉右後方行駛"
+        case 900007: return "請往左前方行駛"
+        case 900009: return "請轉左後方行駛"
+        case 400300: return "請迴轉"
+        case 900050: return "請兩段式左轉"
+        case 200009: return "請進入圓環"
+        case 500504: return "請進入快車道"
+        case 500505: return "請進入慢車道"
+        case 500511: return "請靠右進匝道"
+        case 500522: return "請靠左進匝道"
+        case 500525: return "請左轉進匝道"
+        case 500526: return "請右轉進匝道"
+        default:
+            switch step.maneuver {
+            case .turnRight: return "請右轉"
+            case .turnLeft: return "請左轉"
+            case .slightRight: return "請往右前方行駛"
+            case .slightLeft: return "請往左前方行駛"
+            case .sharpRight: return "請轉右後方行駛"
+            case .sharpLeft: return "請轉左後方行駛"
+            case .uTurn: return "請迴轉"
+            case .twoStageLeftTurn: return "請兩段式左轉"
+            default: return "請繼續行駛"
+            }
+        }
     }
 
     private static func speedLimitVoiceSlot(forKmh kmh: Int) -> UInt32? {

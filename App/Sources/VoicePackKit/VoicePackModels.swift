@@ -15,10 +15,16 @@ public struct NKCustomVoicePackManifest: Identifiable, Codable, Sendable, Equata
 }
 
 /// Manages custom `.nvpack` voice packs, automatic per-slot fallback to `MAP/SND/SOUND.GSD`,
+/// native `zh-TW` TTS for signalized traffic-light turn guidance (`800111`), urgent turn preemption,
 /// background music ducking (`.duckOthers`), and helmet Bluetooth intercom anti-clipping lead-in silence (`0~500ms`).
 @MainActor
 @Observable
-public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate {
+public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate {
+    private enum NKQueuedAudioItem: Equatable {
+        case slot(UInt32)
+        case speech(String)
+    }
+
     public private(set) var installedPacks: [NKCustomVoicePackManifest] = []
     public var activePackID: UUID? {
         didSet { UserDefaults.standard.set(activePackID?.uuidString, forKey: "nknav.voice.activePackID") }
@@ -29,10 +35,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate {
     }
     public var isMuted: Bool = false
 
-    private var promptQueue: [UInt32] = []
+    private var promptQueue: [NKQueuedAudioItem] = []
     private var isPlayingQueue: Bool = false
     private var activePlayer: AVAudioPlayer?
     private var leadInPlayer: AVAudioPlayer?
+    private let speechSynthesizer = AVSpeechSynthesizer()
 
     public static var voicePacksRootDirectory: URL {
         let dir = BackupManager.userDataDirectory.appendingPathComponent("VoicePacks", isDirectory: true)
@@ -47,6 +54,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate {
             self.activePackID = UUID(uuidString: savedStr)
         }
         super.init()
+        speechSynthesizer.delegate = self
         reloadInstalledPacks()
     }
 
@@ -162,35 +170,84 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    // MARK: - Playback Queue with Bluetooth Lead-In Guardian & SOUND.GSD Fallback
+    // MARK: - Playback Queue with Bluetooth Lead-In Guardian, Traffic-Light TTS, & SOUND.GSD Fallback
 
-    public func enqueuePrompt(slotID: UInt32) {
-        enqueuePromptSequence([slotID])
+    public func enqueuePrompt(slotID: UInt32, urgent: Bool = false) {
+        enqueuePromptSequence([slotID], urgent: urgent)
     }
 
-    /// Bug #1 Fix: Atomically enqueues a composite prompt phrase (e.g. `[300300, 900001]` = "300公尺後，請右轉")
-    /// without truncating mid-sentence or interleaving another alert between distance and maneuver!
-    public func enqueuePromptSequence(_ slotIDs: [UInt32]) {
+    /// Bug #1 & #19 Fix: Atomically enqueues a composite prompt phrase (e.g. `[300300, 900001]` = "300公尺後，請右轉").
+    /// When `urgent == true` (imminent turn or arrival), clears stale queued prompts so the driver is never warned late!
+    public func enqueuePromptSequence(_ slotIDs: [UInt32], urgent: Bool = false) {
         guard !isMuted, !slotIDs.isEmpty else { return }
-        // Prevent duplicate consecutive phrase flooding
-        if promptQueue.count >= slotIDs.count && Array(promptQueue.suffix(slotIDs.count)) == slotIDs {
+        enqueueItems(slotIDs.map { .slot($0) }, urgent: urgent)
+    }
+
+    /// New Req #10: Speaks 「在下一個紅綠燈，右轉／左轉／…」 for signalized turn intersections.
+    /// Uses custom voice pack recording for slot `800111` when present; otherwise uses crisp native zh-TW TTS.
+    public func enqueueTrafficLightTurnPrompt(turnSlotID: UInt32, turnSpeechText: String, urgent: Bool = false) {
+        guard !isMuted else { return }
+        if let packID = activePackID,
+           let pack = installedPacks.first(where: { $0.id == packID }),
+           pack.slotFiles[800111] != nil {
+            enqueueItems([.slot(800111), .slot(turnSlotID)], urgent: urgent)
             return
         }
-        // Keep queue fresh: if backlog is already deep, drop stale queued items before adding the newest phrase
-        if promptQueue.count + slotIDs.count > 6 {
+        let cleanAction = turnSpeechText.isEmpty ? "轉彎" : turnSpeechText
+        enqueueItems([.speech("在下一個紅綠燈，\(cleanAction)")], urgent: urgent)
+    }
+
+    public func enqueueSpokenText(_ text: String, urgent: Bool = false) {
+        guard !isMuted, !text.isEmpty else { return }
+        enqueueItems([.speech(text)], urgent: urgent)
+    }
+
+    public func stopAllPlayback() {
+        promptQueue.removeAll()
+        isPlayingQueue = false
+        leadInPlayer?.stop()
+        leadInPlayer = nil
+        activePlayer?.delegate = nil
+        activePlayer?.stop()
+        activePlayer = nil
+        if speechSynthesizer.isSpeaking {
+            speechSynthesizer.stopSpeaking(at: .immediate)
+        }
+        deactivateDuckingAudioSession()
+    }
+
+    private func enqueueItems(_ items: [NKQueuedAudioItem], urgent: Bool) {
+        guard !items.isEmpty else { return }
+        if !urgent && promptQueue.count >= items.count && Array(promptQueue.suffix(items.count)) == items {
+            return
+        }
+        if urgent {
+            promptQueue.removeAll()
+            // Interrupt stale long preview if currently playing so urgent turn guidance fires immediately
+            if isPlayingQueue {
+                activePlayer?.delegate = nil
+                activePlayer?.stop()
+                activePlayer = nil
+                if speechSynthesizer.isSpeaking {
+                    speechSynthesizer.stopSpeaking(at: .immediate)
+                }
+                isPlayingQueue = false
+            }
+        } else if promptQueue.count + items.count > 6 {
             promptQueue.removeAll()
         }
-        promptQueue.append(contentsOf: slotIDs)
+        promptQueue.append(contentsOf: items)
         if !isPlayingQueue {
             Task { await playNextInQueue(needsBluetoothWakeLeadIn: true) }
         }
     }
 
     public func previewDefaultGsdSlot(_ slotID: UInt32) async {
-        promptQueue.removeAll()
-        isPlayingQueue = false
-        activePlayer?.delegate = nil
-        activePlayer?.stop()
+        stopAllPlayback()
+        if slotID == 800111 {
+            enqueueSpokenText("在下一個紅綠燈，請右轉")
+            return
+        }
         guard let wavData = await NKMapEngine.shared.defaultVoiceWavData(semanticCode: slotID) else { return }
         activateDuckingAudioSession()
         activePlayer = try? AVAudioPlayer(data: wavData)
@@ -198,10 +255,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate {
     }
 
     public func previewCustomSlot(_ slotID: UInt32, in packID: UUID) {
-        promptQueue.removeAll()
-        isPlayingQueue = false
-        activePlayer?.delegate = nil
-        activePlayer?.stop()
+        stopAllPlayback()
         guard let pack = installedPacks.first(where: { $0.id == packID }),
               let rel = pack.slotFiles[slotID] else { return }
         let fileURL = folderURL(for: packID).appendingPathComponent(rel)
@@ -217,7 +271,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate {
             return
         }
         isPlayingQueue = true
-        let slotID = promptQueue.removeFirst()
+        let nextItem = promptQueue.removeFirst()
         activateDuckingAudioSession()
 
         // Wake sleeping helmet Bluetooth headset with configurable silent PCM lead-in (0~500ms)
@@ -228,34 +282,59 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate {
             try? await Task.sleep(nanoseconds: UInt64(bluetoothLeadInSilenceMs) * 1_000_000)
         }
 
-        // 1. Check active custom voice pack override first
-        if let packID = activePackID,
-           let pack = installedPacks.first(where: { $0.id == packID }),
-           let relFile = pack.slotFiles[slotID] {
-            let customURL = folderURL(for: packID).appendingPathComponent(relFile)
-            if let player = try? AVAudioPlayer(contentsOf: customURL) {
+        switch nextItem {
+        case .speech(let phrase):
+            let utterance = AVSpeechUtterance(string: phrase)
+            utterance.voice = AVSpeechSynthesisVoice(language: "zh-TW")
+            utterance.rate = 0.52
+            utterance.pitchMultiplier = 1.0
+            speechSynthesizer.speak(utterance)
+            return
+
+        case .slot(let slotID):
+            // 1. Check active custom voice pack override first
+            if let packID = activePackID,
+               let pack = installedPacks.first(where: { $0.id == packID }),
+               let relFile = pack.slotFiles[slotID] {
+                let customURL = folderURL(for: packID).appendingPathComponent(relFile)
+                if let player = try? AVAudioPlayer(contentsOf: customURL) {
+                    player.delegate = self
+                    activePlayer = player
+                    player.play()
+                    return
+                }
+            }
+
+            // 2. Automatic fallback to default MAP/SND/SOUND.GSD clip!
+            if let defaultWav = await NKMapEngine.shared.defaultVoiceWavData(semanticCode: slotID),
+               let player = try? AVAudioPlayer(data: defaultWav) {
                 player.delegate = self
                 activePlayer = player
                 player.play()
                 return
             }
-        }
 
-        // 2. Automatic fallback to default MAP/SND/SOUND.GSD clip!
-        if let defaultWav = await NKMapEngine.shared.defaultVoiceWavData(semanticCode: slotID),
-           let player = try? AVAudioPlayer(data: defaultWav) {
-            player.delegate = self
-            activePlayer = player
-            player.play()
-            return
+            await playNextInQueue(needsBluetoothWakeLeadIn: false)
         }
-
-        await playNextInQueue(needsBluetoothWakeLeadIn: false)
     }
 
     nonisolated public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor in
             await self.playNextInQueue(needsBluetoothWakeLeadIn: false)
+        }
+    }
+
+    nonisolated public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in
+            await self.playNextInQueue(needsBluetoothWakeLeadIn: false)
+        }
+    }
+
+    nonisolated public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in
+            if !self.promptQueue.isEmpty && !self.isPlayingQueue {
+                await self.playNextInQueue(needsBluetoothWakeLeadIn: false)
+            }
         }
     }
 

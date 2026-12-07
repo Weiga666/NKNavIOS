@@ -1,6 +1,7 @@
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
+import QuartzCore
 #endif
 import CoreLocation
 import NKMapCoreSwift
@@ -31,6 +32,8 @@ public struct NKMapLibreView: View {
     public let autoRecenterAfterPan: Bool
     public let activeRouteID: UUID?
     public let activeRouteCoordinates: [CLLocationCoordinate2D]
+    public let activeRouteSegmentIndex: Int
+    public let activeRouteSegmentFraction: Double
     public let destinationCoordinate: CLLocationCoordinate2D?
     public let destinationTitle: String?
     public let approachingCameras: [NKSpeedCameraAlert]
@@ -46,6 +49,8 @@ public struct NKMapLibreView: View {
         autoRecenterAfterPan: Bool = true,
         activeRouteID: UUID? = nil,
         activeRouteCoordinates: [CLLocationCoordinate2D] = [],
+        activeRouteSegmentIndex: Int = 0,
+        activeRouteSegmentFraction: Double = 0.0,
         destinationCoordinate: CLLocationCoordinate2D? = nil,
         destinationTitle: String? = nil,
         approachingCameras: [NKSpeedCameraAlert] = [],
@@ -60,6 +65,8 @@ public struct NKMapLibreView: View {
         self.autoRecenterAfterPan = autoRecenterAfterPan
         self.activeRouteID = activeRouteID
         self.activeRouteCoordinates = activeRouteCoordinates
+        self.activeRouteSegmentIndex = activeRouteSegmentIndex
+        self.activeRouteSegmentFraction = activeRouteSegmentFraction
         self.destinationCoordinate = destinationCoordinate
         self.destinationTitle = destinationTitle
         self.approachingCameras = approachingCameras
@@ -78,6 +85,8 @@ public struct NKMapLibreView: View {
             autoRecenterAfterPan: autoRecenterAfterPan,
             activeRouteID: activeRouteID,
             activeRouteCoordinates: activeRouteCoordinates,
+            activeRouteSegmentIndex: activeRouteSegmentIndex,
+            activeRouteSegmentFraction: activeRouteSegmentFraction,
             destinationCoordinate: destinationCoordinate,
             destinationTitle: destinationTitle,
             approachingCameras: approachingCameras,
@@ -126,6 +135,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
     let autoRecenterAfterPan: Bool
     let activeRouteID: UUID?
     let activeRouteCoordinates: [CLLocationCoordinate2D]
+    let activeRouteSegmentIndex: Int
+    let activeRouteSegmentFraction: Double
     let destinationCoordinate: CLLocationCoordinate2D?
     let destinationTitle: String?
     let approachingCameras: [NKSpeedCameraAlert]
@@ -149,6 +160,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         let mapView = MLNMapView(frame: initialBounds, styleURL: styleURL)
         mapView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         mapView.delegate = context.coordinator
+        context.coordinator.attachMapView(mapView)
         context.coordinator.applyThermalAwareFrameRate(to: mapView)
         context.coordinator.observeSystemLifecycle(for: mapView)
 
@@ -161,9 +173,14 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
         if CLLocationCoordinate2DIsValid(userCoordinate) {
             let (acrossDist, targetZoom, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: speedKmh)
-            mapView.setCenter(userCoordinate, zoomLevel: targetZoom, direction: userHeading, animated: false)
+            let shiftedCenter = Coordinator.forwardOffsetCameraCenter(
+                from: userCoordinate,
+                acrossDistance: acrossDist,
+                headingDegrees: userHeading
+            )
+            mapView.setCenter(shiftedCenter, zoomLevel: targetZoom, direction: userHeading, animated: false)
             let cam = MLNMapCamera(
-                lookingAtCenter: userCoordinate,
+                lookingAtCenter: shiftedCenter,
                 acrossDistance: acrossDist,
                 pitch: targetPitch,
                 heading: userHeading
@@ -178,6 +195,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
     func updateUIView(_ mapView: MLNMapView, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.attachMapView(mapView)
 
         // Bug #7 Fix: NEVER submit Metal GPU camera animations or style mutations while app is backgrounded/inactive!
         guard isSceneActive,
@@ -200,17 +218,14 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             context.coordinator.syncOverlaysIfNeeded(on: mapView)
         }
 
-        // DEF-10a Fix: Only drive 3D camera automatically when `isFollowingUser == true` and bounds are non-zero!
-        if isFollowingUser && mapView.bounds.width > 10 && CLLocationCoordinate2DIsValid(userCoordinate) {
-            let (acrossDist, _, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: speedKmh)
-            let cam = MLNMapCamera(
-                lookingAtCenter: userCoordinate,
-                acrossDistance: acrossDist,
-                pitch: targetPitch,
-                heading: userHeading
-            )
-            mapView.setCamera(cam, withDuration: 0.35, animationTimingFunction: nil)
-        }
+        // New Req #8 & Mod 7m1: Feed smooth CADisplayLink vehicle & lowered-viewport camera interpolator!
+        context.coordinator.updateTargetTelemetry(
+            coordinate: userCoordinate,
+            heading: userHeading,
+            speedKmh: speedKmh,
+            isFollowing: isFollowingUser,
+            on: mapView
+        )
     }
 
     static func dismantleUIView(_ uiView: MLNMapView, coordinator: Coordinator) {
@@ -225,7 +240,24 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         var lastHC: Bool?
         var isPausedForBackground: Bool = false
 
+        private weak var mapViewRef: MLNMapView?
+        private var displayLink: CADisplayLink?
+        private var hasInitialPosition: Bool = false
+        private var startCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
+        private var targetCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
+        private var displayedCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
+        private var startHeading: Double = 0.0
+        private var targetHeading: Double = 0.0
+        private var displayedHeading: Double = 0.0
+        private var interpStartTime: CFTimeInterval = 0
+        private var interpDuration: CFTimeInterval = 0.95
+        private var lastTargetUpdateTime: CFTimeInterval = 0
+        private var lastWasFollowingUser: Bool = true
+        private var recenterAnimationUntil: CFTimeInterval = 0
+
         private var renderedRouteID: UUID?
+        private var lastTrimmedSegmentIndex: Int = -1
+        private var lastTrimmedRouteCoord = CLLocationCoordinate2D(latitude: 0, longitude: 0)
         private var renderedDestinationLat: Double?
         private var renderedDestinationLon: Double?
         private var renderedCameraIDs: [Int32] = []
@@ -236,7 +268,13 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             self.parent = parent
         }
 
+        func attachMapView(_ mapView: MLNMapView) {
+            mapViewRef = mapView
+        }
+
         func teardown() {
+            displayLink?.invalidate()
+            displayLink = nil
             recenterTask?.cancel()
             recenterTask = nil
             for obs in observers {
@@ -247,9 +285,184 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
         func invalidateOverlayCache() {
             renderedRouteID = nil
+            lastTrimmedSegmentIndex = -1
+            lastTrimmedRouteCoord = CLLocationCoordinate2D(latitude: 0, longitude: 0)
             renderedDestinationLat = nil
             renderedDestinationLon = nil
             renderedCameraIDs = []
+        }
+
+        // Mod 7m1 Fix: Shifts camera look-at target forward along travel heading so the user's puck
+        // sits comfortably in the lower-middle (~68% screen height), leaving full forward visibility
+        // without being obscured by the top-left speed/camera card!
+        static func forwardOffsetCameraCenter(
+            from coord: CLLocationCoordinate2D,
+            acrossDistance: CLLocationDistance,
+            headingDegrees: Double
+        ) -> CLLocationCoordinate2D {
+            let offsetMeters = acrossDistance * 0.16
+            let rad = headingDegrees * .pi / 180.0
+            let dNorth = cos(rad) * offsetMeters
+            let dEast = sin(rad) * offsetMeters
+            let cosLat = max(0.2, cos(coord.latitude * .pi / 180.0))
+            return CLLocationCoordinate2D(
+                latitude: coord.latitude + dNorth / 111_132.0,
+                longitude: coord.longitude + dEast / (111_320.0 * cosLat)
+            )
+        }
+
+        private static func planarDistanceMeters(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
+            let cosLat = cos(a.latitude * .pi / 180.0)
+            let dx = (b.longitude - a.longitude) * 111_320.0 * cosLat
+            let dy = (b.latitude - a.latitude) * 111_132.0
+            return hypot(dx, dy)
+        }
+
+        private static func shortestAngleDelta(from startDeg: Double, to endDeg: Double) -> Double {
+            var d = fmod(endDeg - startDeg + 540.0, 360.0) - 180.0
+            if d < -180.0 { d += 360.0 }
+            return d
+        }
+
+        private func ensureDisplayLinkRunning() {
+            if displayLink == nil {
+                let link = CADisplayLink(target: self, selector: #selector(handleDisplayLinkTick(_:)))
+                applyThermalFrameRateRange(to: link)
+                link.add(to: .main, forMode: .common)
+                displayLink = link
+            }
+            displayLink?.isPaused = isPausedForBackground
+        }
+
+        private func applyThermalFrameRateRange(to link: CADisplayLink) {
+            switch ProcessInfo.processInfo.thermalState {
+            case .nominal, .fair:
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            case .serious:
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            case .critical:
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+            @unknown default:
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            }
+        }
+
+        func updateTargetTelemetry(
+            coordinate: CLLocationCoordinate2D,
+            heading: Double,
+            speedKmh: Double,
+            isFollowing: Bool,
+            on mapView: MLNMapView
+        ) {
+            guard CLLocationCoordinate2DIsValid(coordinate) else { return }
+            let now = CACurrentMediaTime()
+            let jumpedBackToFollow = isFollowing && !lastWasFollowingUser
+            lastWasFollowingUser = isFollowing
+
+            let jumpDist = hasInitialPosition ? Self.planarDistanceMeters(displayedCoordinate, coordinate) : .greatestFiniteMagnitude
+            if !hasInitialPosition || jumpDist > 85.0 {
+                // Initial fix or large jump (e.g. ending simulation and snapping back to real GPS): teleport cleanly!
+                hasInitialPosition = true
+                startCoordinate = coordinate
+                targetCoordinate = coordinate
+                displayedCoordinate = coordinate
+                startHeading = heading
+                targetHeading = heading
+                displayedHeading = heading
+                interpStartTime = now
+                interpDuration = 0.2
+                lastTargetUpdateTime = now
+
+                updatePuckOverlay(on: mapView, coordinate: displayedCoordinate)
+                updateRouteOverlay(on: mapView, puckCoordinate: displayedCoordinate, force: true)
+                if isFollowing && mapView.bounds.width > 10 {
+                    applyFollowingCamera(on: mapView, coordinate: displayedCoordinate, heading: displayedHeading, speedKmh: speedKmh, duration: jumpedBackToFollow ? 0.35 : 0.0)
+                    if jumpedBackToFollow { recenterAnimationUntil = now + 0.38 }
+                }
+                return
+            }
+
+            let targetDeltaM = Self.planarDistanceMeters(targetCoordinate, coordinate)
+            let headingDeltaDeg = abs(Self.shortestAngleDelta(from: targetHeading, to: heading))
+            if targetDeltaM >= 0.08 || headingDeltaDeg >= 0.35 {
+                let elapsed = (lastTargetUpdateTime > 0) ? (now - lastTargetUpdateTime) : 0.95
+                interpDuration = min(1.08, max(0.11, elapsed * 1.05))
+                startCoordinate = displayedCoordinate
+                targetCoordinate = coordinate
+                startHeading = displayedHeading
+                targetHeading = heading
+                interpStartTime = now
+                lastTargetUpdateTime = now
+                ensureDisplayLinkRunning()
+            }
+
+            if jumpedBackToFollow && mapView.bounds.width > 10 {
+                applyFollowingCamera(on: mapView, coordinate: displayedCoordinate, heading: displayedHeading, speedKmh: speedKmh, duration: 0.35)
+                recenterAnimationUntil = now + 0.38
+            }
+        }
+
+        private func applyFollowingCamera(
+            on mapView: MLNMapView,
+            coordinate: CLLocationCoordinate2D,
+            heading: Double,
+            speedKmh: Double,
+            duration: TimeInterval
+        ) {
+            let (acrossDist, _, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: speedKmh)
+            let camCenter = Self.forwardOffsetCameraCenter(
+                from: coordinate,
+                acrossDistance: acrossDist,
+                headingDegrees: heading
+            )
+            let cam = MLNMapCamera(
+                lookingAtCenter: camCenter,
+                acrossDistance: acrossDist,
+                pitch: targetPitch,
+                heading: heading
+            )
+            if duration > 0.01 {
+                mapView.setCamera(cam, withDuration: duration, animationTimingFunction: nil)
+            } else {
+                mapView.setCamera(cam, animated: false)
+            }
+        }
+
+        @objc private func handleDisplayLinkTick(_ link: CADisplayLink) {
+            guard !isPausedForBackground,
+                  parent.isSceneActive,
+                  UIApplication.shared.applicationState == .active,
+                  let mapView = mapViewRef else {
+                displayLink?.isPaused = true
+                return
+            }
+
+            let now = CACurrentMediaTime()
+            let t = min(1.0, max(0.0, (now - interpStartTime) / max(0.05, interpDuration)))
+
+            displayedCoordinate = CLLocationCoordinate2D(
+                latitude: startCoordinate.latitude + (targetCoordinate.latitude - startCoordinate.latitude) * t,
+                longitude: startCoordinate.longitude + (targetCoordinate.longitude - startCoordinate.longitude) * t
+            )
+            let dHdg = Self.shortestAngleDelta(from: startHeading, to: targetHeading)
+            displayedHeading = fmod(startHeading + dHdg * t + 360.0, 360.0)
+
+            updatePuckOverlay(on: mapView, coordinate: displayedCoordinate)
+            updateRouteOverlay(on: mapView, puckCoordinate: displayedCoordinate, force: false)
+
+            if parent.isFollowingUser && mapView.bounds.width > 10 && now >= recenterAnimationUntil {
+                applyFollowingCamera(
+                    on: mapView,
+                    coordinate: displayedCoordinate,
+                    heading: displayedHeading,
+                    speedKmh: parent.speedKmh,
+                    duration: 0.0
+                )
+            }
+
+            if t >= 1.0 {
+                displayLink?.isPaused = true
+            }
         }
 
         // DEF-12b + Bug #7 Fix: Observe Thermal state AND App background/foreground lifecycle cleanly off ObjC blocks!
@@ -279,6 +492,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 Task { @MainActor [weak self, weak mapView] in
                     guard let self, let mapView else { return }
                     self.isPausedForBackground = true
+                    self.displayLink?.isPaused = true
                     mapView.layer.removeAllAnimations()
                     mapView.preferredFramesPerSecond = .lowPower
                 }
@@ -292,6 +506,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 Task { @MainActor [weak self, weak mapView] in
                     guard let self, let mapView else { return }
                     self.isPausedForBackground = true
+                    self.displayLink?.isPaused = true
                     mapView.layer.removeAllAnimations()
                 }
             })
@@ -305,12 +520,18 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                     guard let self, let mapView else { return }
                     self.isPausedForBackground = false
                     self.applyThermalAwareFrameRate(to: mapView)
+                    if let dl = self.displayLink {
+                        self.applyThermalFrameRateRange(to: dl)
+                    }
                     self.syncOverlaysIfNeeded(on: mapView, force: false)
                 }
             })
         }
 
         func applyThermalAwareFrameRate(to mapView: MLNMapView) {
+            if let dl = displayLink {
+                applyThermalFrameRateRange(to: dl)
+            }
             switch ProcessInfo.processInfo.thermalState {
             case .nominal, .fair:
                 mapView.preferredFramesPerSecond = .maximum // 120Hz ProMotion
@@ -345,14 +566,9 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 invalidateOverlayCache()
                 syncOverlaysIfNeeded(on: mapView, force: true)
                 if parent.isFollowingUser && !isPausedForBackground && CLLocationCoordinate2DIsValid(parent.userCoordinate) {
-                    let (acrossDist, _, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: parent.speedKmh)
-                    let cam = MLNMapCamera(
-                        lookingAtCenter: parent.userCoordinate,
-                        acrossDistance: acrossDist,
-                        pitch: targetPitch,
-                        heading: parent.userHeading
-                    )
-                    mapView.setCamera(cam, animated: false)
+                    let coord = hasInitialPosition ? displayedCoordinate : parent.userCoordinate
+                    let hdg = hasInitialPosition ? displayedHeading : parent.userHeading
+                    applyFollowingCamera(on: mapView, coordinate: coord, heading: hdg, speedKmh: parent.speedKmh, duration: 0.0)
                 }
             }
         }
@@ -476,42 +692,97 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             }
         }
 
-        // DEF-10b Fix: Update MLNShapeSource.shape in-place ONLY when route UUID or camera IDs change!
-        func syncOverlaysIfNeeded(on mapView: MLNMapView, force: Bool = false) {
+        // Bug #18 Fix: Dynamically trims traveled polyline behind the moving vehicle puck!
+        func updateRouteOverlay(on mapView: MLNMapView, puckCoordinate: CLLocationCoordinate2D, force: Bool) {
             guard let style = mapView.style else { return }
+            let routeChanged = (renderedRouteID != parent.activeRouteID)
+            let segChanged = (lastTrimmedSegmentIndex != parent.activeRouteSegmentIndex)
+            let movedEnough = !CLLocationCoordinate2DIsValid(lastTrimmedRouteCoord) ||
+                Self.planarDistanceMeters(lastTrimmedRouteCoord, puckCoordinate) >= 0.8
 
-            // 1. Active Route Polyline Source & Dual-Layer Glow
-            if force || renderedRouteID != parent.activeRouteID {
-                renderedRouteID = parent.activeRouteID
-                let polyShape: MLNShape?
-                if parent.activeRouteCoordinates.count >= 2 {
-                    var coords = parent.activeRouteCoordinates
-                    polyShape = MLNPolylineFeature(coordinates: &coords, count: UInt(coords.count))
+            guard force || routeChanged || (parent.activeRouteID != nil && (segChanged || movedEnough)) else {
+                return
+            }
+
+            renderedRouteID = parent.activeRouteID
+            lastTrimmedSegmentIndex = parent.activeRouteSegmentIndex
+            lastTrimmedRouteCoord = puckCoordinate
+
+            let polyShape: MLNShape?
+            let fullCoords = parent.activeRouteCoordinates
+            if fullCoords.count >= 2 {
+                let tailStart = min(max(0, parent.activeRouteSegmentIndex + 1), fullCoords.count - 1)
+                var remaining: [CLLocationCoordinate2D] = []
+                remaining.reserveCapacity(fullCoords.count - tailStart + 1)
+                if CLLocationCoordinate2DIsValid(puckCoordinate) && parent.activeRouteSegmentIndex < fullCoords.count - 1 {
+                    remaining.append(puckCoordinate)
+                    remaining.append(contentsOf: fullCoords[tailStart...])
+                } else {
+                    remaining = Array(fullCoords[max(0, fullCoords.count - 2)...])
+                }
+                if remaining.count >= 2 {
+                    polyShape = MLNPolylineFeature(coordinates: &remaining, count: UInt(remaining.count))
                 } else {
                     polyShape = nil
                 }
-
-                if let existingSrc = style.source(withIdentifier: "nk-route-src") as? MLNShapeSource {
-                    existingSrc.shape = polyShape
-                } else if let shape = polyShape {
-                    let src = MLNShapeSource(identifier: "nk-route-src", shape: shape, options: nil)
-                    style.addSource(src)
-
-                    let glow = MLNLineStyleLayer(identifier: "nk-route-glow", source: src)
-                    glow.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)).withAlphaComponent(0.38))
-                    glow.lineWidth = NSExpression(forConstantValue: 15)
-                    glow.lineCap = NSExpression(forConstantValue: "round")
-                    glow.lineJoin = NSExpression(forConstantValue: "round")
-                    style.addLayer(glow)
-
-                    let core = MLNLineStyleLayer(identifier: "nk-route-core", source: src)
-                    core.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)))
-                    core.lineWidth = NSExpression(forConstantValue: 7.5)
-                    core.lineCap = NSExpression(forConstantValue: "round")
-                    core.lineJoin = NSExpression(forConstantValue: "round")
-                    style.addLayer(core)
-                }
+            } else {
+                polyShape = nil
             }
+
+            if let existingSrc = style.source(withIdentifier: "nk-route-src") as? MLNShapeSource {
+                existingSrc.shape = polyShape
+            } else if let shape = polyShape {
+                let src = MLNShapeSource(identifier: "nk-route-src", shape: shape, options: nil)
+                style.addSource(src)
+
+                let glow = MLNLineStyleLayer(identifier: "nk-route-glow", source: src)
+                glow.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)).withAlphaComponent(0.38))
+                glow.lineWidth = NSExpression(forConstantValue: 15)
+                glow.lineCap = NSExpression(forConstantValue: "round")
+                glow.lineJoin = NSExpression(forConstantValue: "round")
+                style.addLayer(glow)
+
+                let core = MLNLineStyleLayer(identifier: "nk-route-core", source: src)
+                core.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)))
+                core.lineWidth = NSExpression(forConstantValue: 7.5)
+                core.lineCap = NSExpression(forConstantValue: "round")
+                core.lineJoin = NSExpression(forConstantValue: "round")
+                style.addLayer(core)
+            }
+        }
+
+        func updatePuckOverlay(on mapView: MLNMapView, coordinate: CLLocationCoordinate2D) {
+            guard let style = mapView.style, CLLocationCoordinate2DIsValid(coordinate) else { return }
+            let puckFeature = MLNPointFeature()
+            puckFeature.coordinate = coordinate
+
+            if let existingPuckSrc = style.source(withIdentifier: "nk-user-puck-src") as? MLNShapeSource {
+                existingPuckSrc.shape = puckFeature
+            } else {
+                let puckSrc = MLNShapeSource(identifier: "nk-user-puck-src", shape: puckFeature, options: nil)
+                style.addSource(puckSrc)
+
+                let halo = MLNCircleStyleLayer(identifier: "nk-user-puck-halo", source: puckSrc)
+                halo.circleRadius = NSExpression(forConstantValue: 18)
+                halo.circleColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)).withAlphaComponent(0.28))
+                style.addLayer(halo)
+
+                let dot = MLNCircleStyleLayer(identifier: "nk-user-puck-dot", source: puckSrc)
+                dot.circleRadius = NSExpression(forConstantValue: 9.5)
+                dot.circleColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)))
+                dot.circleStrokeWidth = NSExpression(forConstantValue: 3.0)
+                dot.circleStrokeColor = NSExpression(forConstantValue: UIColor.white)
+                style.addLayer(dot)
+            }
+        }
+
+        // DEF-10b + Bug #18 + New Req #8 Fix: Sync route, destination pin, cameras, & smooth vehicle puck!
+        func syncOverlaysIfNeeded(on mapView: MLNMapView, force: Bool = false) {
+            guard let style = mapView.style else { return }
+
+            let activePuckCoord = hasInitialPosition ? displayedCoordinate : parent.userCoordinate
+            // 1. Live Trimmed Active Route Polyline
+            updateRouteOverlay(on: mapView, puckCoordinate: activePuckCoord, force: force)
 
             // 1b. New Req #2: Navigation Destination Pin Icon on MapLibre
             let effectiveDest: CLLocationCoordinate2D? = {
@@ -577,29 +848,9 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 }
             }
 
-            // 3. Snapped Vehicle Location Puck (always visible in Browse, Real GPS Navigation, AND 2x Simulation!)
-            if CLLocationCoordinate2DIsValid(parent.userCoordinate) {
-                let puckFeature = MLNPointFeature()
-                puckFeature.coordinate = parent.userCoordinate
-
-                if let existingPuckSrc = style.source(withIdentifier: "nk-user-puck-src") as? MLNShapeSource {
-                    existingPuckSrc.shape = puckFeature
-                } else {
-                    let puckSrc = MLNShapeSource(identifier: "nk-user-puck-src", shape: puckFeature, options: nil)
-                    style.addSource(puckSrc)
-
-                    let halo = MLNCircleStyleLayer(identifier: "nk-user-puck-halo", source: puckSrc)
-                    halo.circleRadius = NSExpression(forConstantValue: 18)
-                    halo.circleColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)).withAlphaComponent(0.28))
-                    style.addLayer(halo)
-
-                    let dot = MLNCircleStyleLayer(identifier: "nk-user-puck-dot", source: puckSrc)
-                    dot.circleRadius = NSExpression(forConstantValue: 9.5)
-                    dot.circleColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)))
-                    dot.circleStrokeWidth = NSExpression(forConstantValue: 3.0)
-                    dot.circleStrokeColor = NSExpression(forConstantValue: UIColor.white)
-                    style.addLayer(dot)
-                }
+            // 3. Snapped Smooth Vehicle Location Puck
+            if force || !hasInitialPosition {
+                updatePuckOverlay(on: mapView, coordinate: activePuckCoord)
             }
         }
 

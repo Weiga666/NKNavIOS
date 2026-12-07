@@ -670,6 +670,73 @@ int main(int argc, char** argv) {
                   << r17stats.road_features << ", labels=" << r17stats.label_features << "\n";
     }
 
+    // ------------------------------------------------------------------------
+    // 12. v1.0.7 Field-Test Regression Verification (Bug #2 UIB_1.2, Bug #20, New Req #10)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[12] v1.0.7 Field-Test Regression Suite:\n";
+
+        // Bug #2: Verify UIB_1.2 28-byte header alignment across ALL 8,473 EntryImg + 40 underpass PNGs
+        const auto& entry_uib = ctx.entryJunctionImages();
+        const auto& under_uib = ctx.underpassImages();
+        CHECK_MSG(entry_uib.count() == 8473, "EntryImg800_480.uib expected 8473 entries");
+        CHECK_MSG(under_uib.count() == 40, "underpass.uib expected 40 entries");
+
+        size_t valid_entry_pngs = 0;
+        for (size_t i = 0; i < entry_uib.count(); ++i) {
+            const auto png = entry_uib.getPngByIndex(i);
+            if (png.size() >= 8 && png[0] == 0x89 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G') {
+                ++valid_entry_pngs;
+            }
+        }
+        size_t valid_under_pngs = 0;
+        for (size_t i = 0; i < under_uib.count(); ++i) {
+            const auto png = under_uib.getPngByIndex(i);
+            if (png.size() >= 8 && png[0] == 0x89 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G') {
+                ++valid_under_pngs;
+            }
+        }
+        CHECK_MSG(valid_entry_pngs == 8473, "Not all 8,473 EntryImg800_480.uib PNGs had valid headers!");
+        CHECK_MSG(valid_under_pngs == 40, "Not all 40 underpass.uib PNGs had valid headers!");
+        // Exact empirically verified fork-pair byte sizes (zero off-by-one shift!)
+        CHECK_MSG(entry_uib.getPngByName("1143101").size() == 28353, "1143101 missing or shifted!");
+        CHECK_MSG(entry_uib.getPngByName("3067701").size() == 28016, "3067701 shifted!");
+        CHECK_MSG(entry_uib.getPngByName("3067702").size() == 28737, "3067702 shifted!");
+        CHECK_MSG(entry_uib.getPngByName("3068201").size() == 30457, "3068201 shifted!");
+        CHECK_MSG(under_uib.getPngByName("O_O04_01").size() > 100000, "O_O04_01 missing from underpass.uib!");
+        std::cout << "    - [Bug #2] UIB_1.2 28B header verified: EntryImg=" << valid_entry_pngs << "/" << entry_uib.count()
+                  << ", Underpass=" << valid_under_pngs << "/" << under_uib.count()
+                  << " | 3067701=" << entry_uib.getPngByName("3067701").size()
+                  << "B, 3068201=" << entry_uib.getPngByName("3068201").size() << "B\n";
+
+        // Bug #20: Straight multi-section corridor (Zhongxiao E Rd Sec 1 -> Sec 4) must NOT emit bogus SlightLeft/SlightRight!
+        const auto r_straight = ctx.calculateRoute({121.5245, 25.0448}, {121.5555, 25.0415}, {VehicleType::Car});
+        CHECK_MSG(r_straight.success, "Zhongxiao E Rd straight corridor route failed");
+        size_t bogus_slight_turns = 0;
+        for (const auto& st : r_straight.steps) {
+            if (st.maneuver == ManeuverType::SlightLeft || st.maneuver == ManeuverType::SlightRight) {
+                ++bogus_slight_turns;
+            }
+        }
+        CHECK_MSG(bogus_slight_turns == 0, "Straight Zhongxiao E Rd corridor emitted bogus SlightLeft/SlightRight!");
+        std::cout << "    - [Bug #20] Zhongxiao E Rd straight corridor: steps=" << r_straight.steps.size()
+                  << ", bogus_slight_turns=" << bogus_slight_turns << "\n";
+
+        // New Req #10: Urban route populates traffic_light_vertex_indices & marks signalized turn steps
+        const auto r_tl = ctx.calculateRoute({121.5170, 25.0462}, {121.5645, 25.0337}, {VehicleType::Car});
+        CHECK(r_tl.success);
+        CHECK_MSG(!r_tl.traffic_light_vertex_indices.empty(), "Urban route missing traffic_light_vertex_indices!");
+        size_t signalized_turn_steps = 0;
+        for (const auto& st : r_tl.steps) {
+            if (st.has_traffic_light && st.voice_semantic_code != 900003u) {
+                ++signalized_turn_steps;
+            }
+        }
+        CHECK_MSG(signalized_turn_steps > 0, "Urban Taipei route had 0 signalized turn steps!");
+        std::cout << "    - [New Req #10] Taipei Main->101: traffic_light_vertices=" << r_tl.traffic_light_vertex_indices.size()
+                  << ", signalized_turn_steps=" << signalized_turn_steps << "\n";
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";
