@@ -30,7 +30,9 @@ public struct NKMapLibreView: View {
     public let speedKmh: Double
     public let isSceneActive: Bool
     @Binding public var isFollowingUser: Bool
+    @Binding public var isNorthUp: Bool
     public let autoRecenterAfterPan: Bool
+    public let distanceToNextManeuverMeters: Double?
     public let activeRouteID: UUID?
     public let activeRouteCoordinates: [CLLocationCoordinate2D]
     public let activeRouteSegmentIndex: Int
@@ -47,7 +49,9 @@ public struct NKMapLibreView: View {
         speedKmh: Double,
         isSceneActive: Bool = true,
         isFollowingUser: Binding<Bool>,
+        isNorthUp: Binding<Bool> = .constant(false),
         autoRecenterAfterPan: Bool = true,
+        distanceToNextManeuverMeters: Double? = nil,
         activeRouteID: UUID? = nil,
         activeRouteCoordinates: [CLLocationCoordinate2D] = [],
         activeRouteSegmentIndex: Int = 0,
@@ -63,7 +67,9 @@ public struct NKMapLibreView: View {
         self.speedKmh = speedKmh
         self.isSceneActive = isSceneActive
         self._isFollowingUser = isFollowingUser
+        self._isNorthUp = isNorthUp
         self.autoRecenterAfterPan = autoRecenterAfterPan
+        self.distanceToNextManeuverMeters = distanceToNextManeuverMeters
         self.activeRouteID = activeRouteID
         self.activeRouteCoordinates = activeRouteCoordinates
         self.activeRouteSegmentIndex = activeRouteSegmentIndex
@@ -83,7 +89,9 @@ public struct NKMapLibreView: View {
             speedKmh: speedKmh,
             isSceneActive: isSceneActive,
             isFollowingUser: $isFollowingUser,
+            isNorthUp: $isNorthUp,
             autoRecenterAfterPan: autoRecenterAfterPan,
+            distanceToNextManeuverMeters: distanceToNextManeuverMeters,
             activeRouteID: activeRouteID,
             activeRouteCoordinates: activeRouteCoordinates,
             activeRouteSegmentIndex: activeRouteSegmentIndex,
@@ -115,14 +123,29 @@ public struct NKMapLibreView: View {
         #endif
     }
 
-    public static func adaptiveCamera(forSpeedKmh speed: Double) -> (acrossDistance: CLLocationDistance, zoom: Double, pitch: CGFloat) {
-        if speed < 35 {
-            return (680.0, 15.8, 45)
-        } else if speed < 80 {
-            return (1150.0, 15.0, 52)
-        } else {
-            return (2100.0, 14.1, 58)
+    // Bug #26 Fix: Smooth, steady C^1 continuous altitude curve with flat urban baseline [0..48 km/h]
+    // so stop-and-go city speeds never cause random zoom-in/zoom-out jitter!
+    public static func adaptiveCamera(
+        forSpeedKmh speed: Double,
+        maneuverDistanceMeters: Double? = nil
+    ) -> (acrossDistance: CLLocationDistance, zoom: Double, pitch: CGFloat) {
+        let clampedSpeed = max(0.0, speed)
+        // Flat baseline 760m up to 50 km/h; continuous smoothstep transition from 52 -> 105 km/h
+        let speedT = min(1.0, max(0.0, (clampedSpeed - 52.0) / 53.0))
+        let smoothSpeedT = speedT * speedT * (3.0 - 2.0 * speedT)
+        var across = 760.0 + smoothSpeedT * 740.0 // 760m urban -> 1500m freeway
+        var pitch: CGFloat = 46.0 + CGFloat(smoothSpeedT) * 8.0
+        var zoom = 15.65 - smoothSpeedT * 1.15
+
+        // Gentle close-in framing only when actively approaching an upcoming urban maneuver (< 140m)
+        if let mDist = maneuverDistanceMeters, mDist >= 0.0, mDist <= 140.0, clampedSpeed < 62.0 {
+            let turnT = min(1.0, max(0.0, (140.0 - mDist) / 100.0))
+            let smoothTurnT = turnT * turnT * (3.0 - 2.0 * turnT)
+            across = max(630.0, across - smoothTurnT * 130.0)
+            pitch = max(43.0, pitch - CGFloat(smoothTurnT) * 2.5)
+            zoom += smoothTurnT * 0.20
         }
+        return (across, zoom, pitch)
     }
 }
 
@@ -133,7 +156,9 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
     let speedKmh: Double
     let isSceneActive: Bool
     @Binding var isFollowingUser: Bool
+    @Binding var isNorthUp: Bool
     let autoRecenterAfterPan: Bool
+    let distanceToNextManeuverMeters: Double?
     let activeRouteID: UUID?
     let activeRouteCoordinates: [CLLocationCoordinate2D]
     let activeRouteSegmentIndex: Int
@@ -173,18 +198,25 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         mapView.showsUserHeadingIndicator = false
 
         if CLLocationCoordinate2DIsValid(userCoordinate) {
-            let (acrossDist, targetZoom, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: speedKmh)
-            let shiftedCenter = Coordinator.forwardOffsetCameraCenter(
-                from: userCoordinate,
-                acrossDistance: acrossDist,
-                headingDegrees: userHeading
+            let (acrossDist, targetZoom, targetPitch) = NKMapLibreView.adaptiveCamera(
+                forSpeedKmh: speedKmh,
+                maneuverDistanceMeters: distanceToNextManeuverMeters
             )
-            mapView.setCenter(shiftedCenter, zoomLevel: targetZoom, direction: userHeading, animated: false)
+            let effectiveHeading = isNorthUp ? 0.0 : userHeading
+            let effectivePitch: CGFloat = isNorthUp ? 0.0 : targetPitch
+            let camCenter = isNorthUp
+                ? userCoordinate
+                : Coordinator.forwardOffsetCameraCenter(
+                    from: userCoordinate,
+                    acrossDistance: acrossDist,
+                    headingDegrees: userHeading
+                )
+            mapView.setCenter(camCenter, zoomLevel: targetZoom, direction: effectiveHeading, animated: false)
             let cam = MLNMapCamera(
-                lookingAtCenter: shiftedCenter,
+                lookingAtCenter: camCenter,
                 acrossDistance: acrossDist,
-                pitch: targetPitch,
-                heading: userHeading
+                pitch: effectivePitch,
+                heading: effectiveHeading
             )
             mapView.setCamera(cam, animated: false)
         }
@@ -219,12 +251,14 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             context.coordinator.syncOverlaysIfNeeded(on: mapView)
         }
 
-        // New Req #8 & Mod 7m1: Feed smooth CADisplayLink vehicle & lowered-viewport camera interpolator!
+        // New Req #8 & Mod 7m1 & Req #13 & Bug #26: Feed smooth CADisplayLink vehicle & stabilized camera interpolator!
         context.coordinator.updateTargetTelemetry(
             coordinate: userCoordinate,
             heading: userHeading,
             speedKmh: speedKmh,
+            maneuverDistanceMeters: distanceToNextManeuverMeters,
             isFollowing: isFollowingUser,
+            isNorthUp: isNorthUp,
             on: mapView
         )
     }
@@ -253,7 +287,11 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         private var interpStartTime: CFTimeInterval = 0
         private var interpDuration: CFTimeInterval = 0.95
         private var lastTargetUpdateTime: CFTimeInterval = 0
+        private var lastCameraTickTime: CFTimeInterval = 0
         private var lastWasFollowingUser: Bool = true
+        private var lastIsNorthUp: Bool = false
+        private var smoothedAcrossDistance: CLLocationDistance = 760.0
+        private var smoothedPitch: CGFloat = 46.0
         private var recenterAnimationUntil: CFTimeInterval = 0
 
         private var renderedRouteID: UUID?
@@ -352,13 +390,22 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             coordinate: CLLocationCoordinate2D,
             heading: Double,
             speedKmh: Double,
+            maneuverDistanceMeters: Double?,
             isFollowing: Bool,
+            isNorthUp: Bool,
             on mapView: MLNMapView
         ) {
             guard CLLocationCoordinate2DIsValid(coordinate) else { return }
             let now = CACurrentMediaTime()
             let jumpedBackToFollow = isFollowing && !lastWasFollowingUser
+            let northUpChanged = (isNorthUp != lastIsNorthUp)
             lastWasFollowingUser = isFollowing
+            lastIsNorthUp = isNorthUp
+
+            let targetCam = NKMapLibreView.adaptiveCamera(
+                forSpeedKmh: speedKmh,
+                maneuverDistanceMeters: maneuverDistanceMeters
+            )
 
             let jumpDist: Double = hasInitialPosition
                 ? Self.planarDistanceMeters(displayedCoordinate, coordinate)
@@ -372,22 +419,35 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 startHeading = heading
                 targetHeading = heading
                 displayedHeading = heading
+                smoothedAcrossDistance = targetCam.acrossDistance
+                smoothedPitch = targetCam.pitch
                 interpStartTime = now
                 interpDuration = 0.2
                 lastTargetUpdateTime = now
+                lastCameraTickTime = now
 
-                updatePuckOverlay(on: mapView, coordinate: displayedCoordinate)
+                updatePuckOverlay(on: mapView, coordinate: displayedCoordinate, heading: displayedHeading)
                 updateRouteOverlay(on: mapView, puckCoordinate: displayedCoordinate, force: true)
                 if isFollowing && mapView.bounds.width > 10 {
-                    applyFollowingCamera(on: mapView, coordinate: displayedCoordinate, heading: displayedHeading, speedKmh: speedKmh, duration: jumpedBackToFollow ? 0.35 : 0.0)
-                    if jumpedBackToFollow { recenterAnimationUntil = now + 0.38 }
+                    let dur: TimeInterval = (jumpedBackToFollow || northUpChanged) ? 0.35 : 0.0
+                    applyFollowingCamera(
+                        on: mapView,
+                        coordinate: displayedCoordinate,
+                        heading: displayedHeading,
+                        acrossDistance: smoothedAcrossDistance,
+                        pitch: smoothedPitch,
+                        isNorthUp: isNorthUp,
+                        duration: dur
+                    )
+                    if dur > 0 { recenterAnimationUntil = now + dur + 0.03 }
                 }
                 return
             }
 
             let targetDeltaM = Self.planarDistanceMeters(targetCoordinate, coordinate)
             let headingDeltaDeg = Swift.abs(Self.shortestAngleDelta(from: targetHeading, to: heading))
-            if targetDeltaM >= 0.08 || headingDeltaDeg >= 0.35 {
+            let zoomDeltaM = Swift.abs(targetCam.acrossDistance - smoothedAcrossDistance)
+            if targetDeltaM >= 0.08 || headingDeltaDeg >= 0.35 || zoomDeltaM > 25.0 {
                 let elapsed = (lastTargetUpdateTime > 0) ? (now - lastTargetUpdateTime) : 0.95
                 interpDuration = min(1.08, max(0.11, elapsed * 1.05))
                 startCoordinate = displayedCoordinate
@@ -399,9 +459,17 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 ensureDisplayLinkRunning()
             }
 
-            if jumpedBackToFollow && mapView.bounds.width > 10 {
-                applyFollowingCamera(on: mapView, coordinate: displayedCoordinate, heading: displayedHeading, speedKmh: speedKmh, duration: 0.35)
-                recenterAnimationUntil = now + 0.38
+            if (jumpedBackToFollow || (northUpChanged && isFollowing)) && mapView.bounds.width > 10 {
+                applyFollowingCamera(
+                    on: mapView,
+                    coordinate: displayedCoordinate,
+                    heading: displayedHeading,
+                    acrossDistance: smoothedAcrossDistance,
+                    pitch: smoothedPitch,
+                    isNorthUp: isNorthUp,
+                    duration: 0.36
+                )
+                recenterAnimationUntil = now + 0.39
             }
         }
 
@@ -409,20 +477,25 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             on mapView: MLNMapView,
             coordinate: CLLocationCoordinate2D,
             heading: Double,
-            speedKmh: Double,
+            acrossDistance: CLLocationDistance,
+            pitch: CGFloat,
+            isNorthUp: Bool,
             duration: TimeInterval
         ) {
-            let (acrossDist, _, targetPitch) = NKMapLibreView.adaptiveCamera(forSpeedKmh: speedKmh)
-            let camCenter = Self.forwardOffsetCameraCenter(
-                from: coordinate,
-                acrossDistance: acrossDist,
-                headingDegrees: heading
-            )
+            let effectiveHeading = isNorthUp ? 0.0 : heading
+            let effectivePitch: CGFloat = isNorthUp ? 0.0 : pitch
+            let camCenter = isNorthUp
+                ? coordinate
+                : Self.forwardOffsetCameraCenter(
+                    from: coordinate,
+                    acrossDistance: acrossDistance,
+                    headingDegrees: heading
+                )
             let cam = MLNMapCamera(
                 lookingAtCenter: camCenter,
-                acrossDistance: acrossDist,
-                pitch: targetPitch,
-                heading: heading
+                acrossDistance: acrossDistance,
+                pitch: effectivePitch,
+                heading: effectiveHeading
             )
             if duration > 0.01 {
                 mapView.setCamera(cam, withDuration: duration, animationTimingFunction: nil)
@@ -441,6 +514,9 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             }
 
             let now = CACurrentMediaTime()
+            let dt = (lastCameraTickTime > 0) ? min(0.05, max(0.004, now - lastCameraTickTime)) : 0.016
+            lastCameraTickTime = now
+
             let t = min(1.0, max(0.0, (now - interpStartTime) / max(0.05, interpDuration)))
 
             displayedCoordinate = CLLocationCoordinate2D(
@@ -450,20 +526,41 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             let dHdg = Self.shortestAngleDelta(from: startHeading, to: targetHeading)
             displayedHeading = fmod(startHeading + dHdg * t + 360.0, 360.0)
 
-            updatePuckOverlay(on: mapView, coordinate: displayedCoordinate)
+            updatePuckOverlay(on: mapView, coordinate: displayedCoordinate, heading: displayedHeading)
             updateRouteOverlay(on: mapView, puckCoordinate: displayedCoordinate, force: false)
+
+            // Bug #26 Fix: Slew-rate & hysteresis-damped camera height so city driving never jumps zoom abruptly
+            let desiredCam = NKMapLibreView.adaptiveCamera(
+                forSpeedKmh: parent.speedKmh,
+                maneuverDistanceMeters: parent.distanceToNextManeuverMeters
+            )
+            let acrossDiff = desiredCam.acrossDistance - smoothedAcrossDistance
+            var isZoomSettling = false
+            if Swift.abs(acrossDiff) > 25.0 {
+                let maxStepM = 95.0 * dt
+                let stepM = max(-maxStepM, min(maxStepM, acrossDiff))
+                smoothedAcrossDistance += stepM
+                isZoomSettling = Swift.abs(desiredCam.acrossDistance - smoothedAcrossDistance) > 25.0
+            }
+            let pitchDiff = desiredCam.pitch - smoothedPitch
+            if Swift.abs(pitchDiff) > 0.4 {
+                let maxPitchStep = CGFloat(4.0 * dt)
+                smoothedPitch += max(-maxPitchStep, min(maxPitchStep, pitchDiff))
+            }
 
             if parent.isFollowingUser && mapView.bounds.width > 10 && now >= recenterAnimationUntil {
                 applyFollowingCamera(
                     on: mapView,
                     coordinate: displayedCoordinate,
                     heading: displayedHeading,
-                    speedKmh: parent.speedKmh,
+                    acrossDistance: smoothedAcrossDistance,
+                    pitch: smoothedPitch,
+                    isNorthUp: parent.isNorthUp,
                     duration: 0.0
                 )
             }
 
-            if t >= 1.0 {
+            if t >= 1.0 && !isZoomSettling {
                 displayLink?.isPaused = true
             }
         }
@@ -571,7 +668,15 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 if parent.isFollowingUser && !isPausedForBackground && CLLocationCoordinate2DIsValid(parent.userCoordinate) {
                     let coord = hasInitialPosition ? displayedCoordinate : parent.userCoordinate
                     let hdg = hasInitialPosition ? displayedHeading : parent.userHeading
-                    applyFollowingCamera(on: mapView, coordinate: coord, heading: hdg, speedKmh: parent.speedKmh, duration: 0.0)
+                    applyFollowingCamera(
+                        on: mapView,
+                        coordinate: coord,
+                        heading: hdg,
+                        acrossDistance: smoothedAcrossDistance,
+                        pitch: smoothedPitch,
+                        isNorthUp: parent.isNorthUp,
+                        duration: 0.0
+                    )
                 }
             }
         }
@@ -584,6 +689,46 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemPurple, glyph: "gauge.with.dots.needle.67percent"), forName: "nk-icon-camera-section")
             style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemOrange, glyph: "exclamationmark.triangle.fill"), forName: "nk-icon-camera-redlight")
             style.setImage(Self.makeDestinationPinIcon(), forName: "nk-icon-destination")
+            style.setImage(Self.makeDirectionalPuckIcon(accentColor: UIColor(Color(hex: parent.routeGlowHex))), forName: "nk-icon-user-puck")
+        }
+
+        /// New Req #14: Crisp Retina directional navigation delta/chevron icon rotated by travel heading (`0 deg = North`).
+        private static func makeDirectionalPuckIcon(accentColor: UIColor) -> UIImage {
+            let size = CGSize(width: 52, height: 52)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            return renderer.image { _ in
+                let cx: CGFloat = size.width * 0.5
+                let cy: CGFloat = size.height * 0.5
+
+                // Subtle white outer base disc for clear legibility against dark/light roads
+                let shadowDisc = UIBezierPath(ovalIn: CGRect(x: cx - 18, y: cy - 17, width: 36, height: 36))
+                UIColor.black.withAlphaComponent(0.24).setFill()
+                shadowDisc.fill()
+
+                // Sculpted directional chevron / navigation arrowhead pointing straight Up (0 deg)
+                let arrow = UIBezierPath()
+                arrow.move(to: CGPoint(x: cx, y: 6.0))                 // Sharp forward nose tip
+                arrow.addLine(to: CGPoint(x: cx + 15.5, y: 40.5))     // Right wing tip
+                arrow.addLine(to: CGPoint(x: cx, y: 32.5))            // Rear center notch
+                arrow.addLine(to: CGPoint(x: cx - 15.5, y: 40.5))     // Left wing tip
+                arrow.close()
+
+                accentColor.setFill()
+                arrow.fill()
+                UIColor.white.setStroke()
+                arrow.lineWidth = 3.2
+                arrow.lineJoinStyle = .round
+                arrow.stroke()
+
+                // Inner bright highlight ridge along forward heading axis
+                let ridge = UIBezierPath()
+                ridge.move(to: CGPoint(x: cx, y: 12.5))
+                ridge.addLine(to: CGPoint(x: cx, y: 29.0))
+                UIColor.white.withAlphaComponent(0.65).setStroke()
+                ridge.lineWidth = 2.0
+                ridge.lineCapStyle = .round
+                ridge.stroke()
+            }
         }
 
         /// New Req #2: Crisp Retina destination teardrop pin + checkered flag icon for active navigation!
@@ -754,10 +899,11 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             }
         }
 
-        func updatePuckOverlay(on mapView: MLNMapView, coordinate: CLLocationCoordinate2D) {
+        func updatePuckOverlay(on mapView: MLNMapView, coordinate: CLLocationCoordinate2D, heading: Double) {
             guard let style = mapView.style, CLLocationCoordinate2DIsValid(coordinate) else { return }
             let puckFeature = MLNPointFeature()
             puckFeature.coordinate = coordinate
+            puckFeature.attributes = ["heading": heading]
 
             if let existingPuckSrc = style.source(withIdentifier: "nk-user-puck-src") as? MLNShapeSource {
                 existingPuckSrc.shape = puckFeature
@@ -766,16 +912,20 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 style.addSource(puckSrc)
 
                 let halo = MLNCircleStyleLayer(identifier: "nk-user-puck-halo", source: puckSrc)
-                halo.circleRadius = NSExpression(forConstantValue: 18)
-                halo.circleColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)).withAlphaComponent(0.28))
+                halo.circleRadius = NSExpression(forConstantValue: 20)
+                halo.circleColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)).withAlphaComponent(0.24))
                 style.addLayer(halo)
 
-                let dot = MLNCircleStyleLayer(identifier: "nk-user-puck-dot", source: puckSrc)
-                dot.circleRadius = NSExpression(forConstantValue: 9.5)
-                dot.circleColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)))
-                dot.circleStrokeWidth = NSExpression(forConstantValue: 3.0)
-                dot.circleStrokeColor = NSExpression(forConstantValue: UIColor.white)
-                style.addLayer(dot)
+                // New Req #14: Directional navigation arrowhead aligned strictly on geographic map plane
+                let arrowLayer = MLNSymbolStyleLayer(identifier: "nk-user-puck-arrow", source: puckSrc)
+                arrowLayer.iconImageName = NSExpression(forConstantValue: "nk-icon-user-puck")
+                arrowLayer.iconRotation = NSExpression(forKeyPath: "heading")
+                arrowLayer.iconRotationAlignment = NSExpression(forConstantValue: "map")
+                arrowLayer.iconPitchAlignment = NSExpression(forConstantValue: "map")
+                arrowLayer.iconAllowsOverlap = NSExpression(forConstantValue: true)
+                arrowLayer.iconIgnoresPlacement = NSExpression(forConstantValue: true)
+                arrowLayer.iconScale = NSExpression(forConstantValue: 0.92)
+                style.addLayer(arrowLayer)
             }
         }
 
@@ -851,9 +1001,10 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 }
             }
 
-            // 3. Snapped Smooth Vehicle Location Puck
+            // 3. Snapped Smooth Directional Vehicle Location Puck
             if force || !hasInitialPosition {
-                updatePuckOverlay(on: mapView, coordinate: activePuckCoord)
+                let activePuckHdg = hasInitialPosition ? displayedHeading : parent.userHeading
+                updatePuckOverlay(on: mapView, coordinate: activePuckCoord, heading: activePuckHdg)
             }
         }
 

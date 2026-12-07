@@ -605,7 +605,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         ? GeoProjection::planarBearingDeg(s_poly.front().x, s_poly.front().y, s_poly.back().x, s_poly.back().y)
         : 0.0;
 
-    const float reverse_start_pen = opts.is_reroute ? 140.0f : 45.0f;
+    const float reverse_start_pen = opts.is_reroute ? 140.0f : 95.0f;
     if (s_link.allowSE()) {
         const uint32_t st_se = (s_gl << 1) | 0u;
         float init_cost = static_cast<float>((1.0 - s_snap->fraction_along_link) * edgeCostSeconds(s_link, true, opts));

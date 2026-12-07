@@ -182,6 +182,7 @@ struct RoadSnapResult {
     bool is_elevated = false;
     bool is_tunnel = false;
     bool has_parallel_elevated_or_surface = false; // Triggers Smart Liquid Glass [高架 ⇅ 平面] capsule!
+    bool is_wrong_way = false; // Bug #25: True only if fallback snapped to an opposite-direction one-way carriageway
 };
 
 class RoadNetwork {

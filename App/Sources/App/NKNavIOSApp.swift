@@ -130,6 +130,7 @@ public struct RootNavigationShellView: View {
 
     @State private var activeSheet: ActiveSheet?
     @State private var isFollowingMapCamera: Bool = true
+    @State private var isNorthUpCamera: Bool = false
     @State private var dismissedMapNoticeBanner: Bool = false
     @State private var clipboardResolvedLink: NKResolvedSharedDestination?
     @State private var lastCheckedClipboardChangeCount: Int = -1
@@ -232,7 +233,9 @@ public struct RootNavigationShellView: View {
                 speedKmh: nav.currentSpeedKmh,
                 isSceneActive: scenePhase == .active,
                 isFollowingUser: $isFollowingMapCamera,
+                isNorthUp: $isNorthUpCamera,
                 autoRecenterAfterPan: theme.autoRecenterMapAfterPan,
+                distanceToNextManeuverMeters: nav.driveMode == .activeNavigation ? nav.distanceToNextManeuverMeters : nil,
                 activeRouteID: nav.activeRoute?.id,
                 activeRouteCoordinates: nav.activeRoute?.coordinates ?? [],
                 activeRouteSegmentIndex: nav.activePolylineSegmentIndex,
@@ -256,6 +259,7 @@ public struct RootNavigationShellView: View {
                 nav: nav,
                 theme: theme,
                 isFollowingMapCamera: $isFollowingMapCamera,
+                isNorthUpCamera: $isNorthUpCamera,
                 onOpenSearch: { activeSheet = .search },
                 onOpenCctvNearMe: { activeSheet = .cctvNearMe },
                 onOpenSettings: { activeSheet = .settings }

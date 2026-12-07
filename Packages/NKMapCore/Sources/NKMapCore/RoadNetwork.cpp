@@ -1405,11 +1405,18 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
         return std::abs(std::fmod(a - b + 540.0, 360.0) - 180.0);
     };
 
-    // Bug #17 & Item #5: Support FastLaneOnly / SlowLaneOnly filtering cleanly (falling back if strict class absent nearby)
+    // Bug #17, Item #5 & Bug #25: Support layer filtering + strict wrong-way prevention!
+    // Pass separates legally forward-aligned lanes (`min_err <= 100 deg` in vehicle's allowed direction)
+    // from opposite-direction fallback so 4-wheel vehicles never snap/turn contraflow onto opposite or 2-wheel-only two-way lanes.
     auto runPass = [&](RoadLayerFilter active_filter) -> std::optional<RoadSnapResult> {
-        double best_score = max_search_radius_m + 200.0;
-        RoadSnapResult best{};
-        bool found = false;
+        double best_fwd_score = max_search_radius_m + 200.0;
+        RoadSnapResult best_fwd{};
+        bool found_fwd = false;
+
+        double best_any_score = max_search_radius_m + 400.0;
+        RoadSnapResult best_any{};
+        bool found_any = false;
+
         bool seen_elevated_near = false;
         bool seen_surface_near = false;
         std::unordered_set<uint32_t> visited_links;
@@ -1492,13 +1499,14 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
                     bool chosen_se = cl.allowSE();
                     double chosen_hdg = chosen_se ? best_seg_brg_se : std::fmod(best_seg_brg_se + 180.0, 360.0);
                     double heading_penalty_m = 0.0;
+                    bool is_opposite_wrong_way = false;
 
                     if (heading_deg.has_value()) {
                         const double hdg = *heading_deg;
                         const double brg_se = best_seg_brg_se;
                         const double brg_es = std::fmod(best_seg_brg_se + 180.0, 360.0);
-                        double err_se = cl.allowSE() ? angleDiff(hdg, brg_se) : 999.0;
-                        double err_es = cl.allowES() ? angleDiff(hdg, brg_es) : 999.0;
+                        const double err_se = cl.allowSE() ? angleDiff(hdg, brg_se) : 999.0;
+                        const double err_es = cl.allowES() ? angleDiff(hdg, brg_es) : 999.0;
 
                         if (err_es < err_se) {
                             chosen_se = false;
@@ -1508,8 +1516,9 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
                             chosen_hdg = brg_se;
                         }
                         const double min_err = std::min(err_se, err_es);
-                        if (min_err > 95.0) {
-                            heading_penalty_m = 85.0;
+                        if (min_err > 100.0) {
+                            is_opposite_wrong_way = true;
+                            heading_penalty_m = 160.0;
                         } else {
                             heading_penalty_m = (min_err / 90.0) * 14.0;
                         }
@@ -1518,42 +1527,60 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
                     const double raw_score = dist + heading_penalty_m;
                     double effective_score = raw_score;
 
-                    // Bug #17 Fix: HMM-style topological continuity & active-route affinity hysteresis
-                    // prevents 1Hz flip-flopping when GPS sits near the midline between two parallel roads!
-                    if (previous_link_id.has_value() && dist <= 28.0) {
-                        if (gl_id == *previous_link_id) {
-                            effective_score -= 7.0;
-                        } else if (areLinksTopologicallyConnected(*previous_link_id, gl_id)) {
-                            effective_score -= 5.5;
+                    // Bug #17 & Bug #25: ONLY grant HMM continuity & active-route affinity to heading-compatible links!
+                    // Wrong-way links NEVER receive continuity bonuses that could hold a vehicle in contraflow.
+                    if (!is_opposite_wrong_way) {
+                        if (previous_link_id.has_value() && dist <= 28.0) {
+                            if (gl_id == *previous_link_id) {
+                                effective_score -= 7.0;
+                            } else if (areLinksTopologicallyConnected(*previous_link_id, gl_id)) {
+                                effective_score -= 5.5;
+                            }
+                        }
+                        if (active_route_links != nullptr && dist <= 22.0 &&
+                            active_route_links->count(gl_id) > 0) {
+                            effective_score -= 4.5;
                         }
                     }
-                    if (active_route_links != nullptr && dist <= 22.0 &&
-                        active_route_links->count(gl_id) > 0) {
-                        effective_score -= 4.5;
-                    }
 
-                    if (effective_score < best_score) {
-                        best_score = effective_score;
-                        best.global_link_id = gl_id;
-                        best.mesh_id = cl.mesh_id;
-                        best.local_link_id = cl.local_link_id;
-                        best.link_length_m = cl.length_m;
-                        best.projected_pt = best_pt;
-                        best.distance_m = dist;
-                        best.match_score = raw_score;
-                        best.fraction_along_link = (total_poly_len > 1e-3)
-                                                       ? std::clamp(best_arc_before / total_poly_len, 0.0, 1.0)
-                                                       : 0.0;
-                        best.snapped_forward_se = chosen_se;
-                        best.road_heading_deg = chosen_hdg;
-                        found = true;
+                    RoadSnapResult cand{};
+                    cand.global_link_id = gl_id;
+                    cand.mesh_id = cl.mesh_id;
+                    cand.local_link_id = cl.local_link_id;
+                    cand.link_length_m = cl.length_m;
+                    cand.projected_pt = best_pt;
+                    cand.distance_m = dist;
+                    cand.match_score = raw_score;
+                    cand.fraction_along_link = (total_poly_len > 1e-3)
+                                                   ? std::clamp(best_arc_before / total_poly_len, 0.0, 1.0)
+                                                   : 0.0;
+                    cand.snapped_forward_se = chosen_se;
+                    cand.road_heading_deg = chosen_hdg;
+                    cand.is_wrong_way = is_opposite_wrong_way;
+
+                    if (!is_opposite_wrong_way && effective_score < best_fwd_score) {
+                        best_fwd_score = effective_score;
+                        best_fwd = cand;
+                        found_fwd = true;
+                    }
+                    if (effective_score < best_any_score) {
+                        best_any_score = effective_score;
+                        best_any = std::move(cand);
+                        found_any = true;
                     }
                 }
             }
         }
-        if (!found) return std::nullopt;
-        best.has_parallel_elevated_or_surface = (seen_elevated_near && seen_surface_near);
-        return best;
+        // Prefer any legal same-direction carriageway within 115m before EVER falling back to an opposite link
+        if (found_fwd && (!found_any || best_fwd.distance_m <= 115.0 || best_fwd.distance_m <= best_any.distance_m + 35.0)) {
+            best_fwd.has_parallel_elevated_or_surface = (seen_elevated_near && seen_surface_near);
+            return best_fwd;
+        }
+        if (found_any) {
+            best_any.has_parallel_elevated_or_surface = (seen_elevated_near && seen_surface_near);
+            return best_any;
+        }
+        return std::nullopt;
     };
 
     auto res = runPass(layer_filter);

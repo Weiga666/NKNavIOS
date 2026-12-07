@@ -276,6 +276,7 @@ public struct NKRoadSnapInfo: Sendable {
     public let isElevated: Bool
     public let isTunnel: Bool
     public let hasParallelElevatedOrSurface: Bool
+    public let isWrongWay: Bool
 
     public init(
         globalLinkID: UInt32,
@@ -291,7 +292,8 @@ public struct NKRoadSnapInfo: Sendable {
         speedLimitKmh: Int,
         isElevated: Bool,
         isTunnel: Bool,
-        hasParallelElevatedOrSurface: Bool
+        hasParallelElevatedOrSurface: Bool,
+        isWrongWay: Bool = false
     ) {
         self.globalLinkID = globalLinkID
         self.snappedCoordinate = snappedCoordinate
@@ -307,6 +309,7 @@ public struct NKRoadSnapInfo: Sendable {
         self.isElevated = isElevated
         self.isTunnel = isTunnel
         self.hasParallelElevatedOrSurface = hasParallelElevatedOrSurface
+        self.isWrongWay = isWrongWay
     }
 }
 
@@ -1075,7 +1078,8 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                 speedLimitKmh: Int(snap.speed_limit_kmh),
                 isElevated: snap.is_elevated,
                 isTunnel: snap.is_tunnel,
-                hasParallelElevatedOrSurface: snap.has_parallel_elevated_or_surface
+                hasParallelElevatedOrSurface: snap.has_parallel_elevated_or_surface,
+                isWrongWay: snap.is_wrong_way
             )
         }
     }

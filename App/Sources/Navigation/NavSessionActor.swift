@@ -46,6 +46,7 @@ public final class NavSessionController {
     private var lastCommittedSnap: NKRoadSnapInfo?
     private var pendingSwitchLinkID: UInt32?
     private var pendingSwitchCount: Int = 0
+    private var lastReliableTravelHeadingDeg: Double?
     private var rawGPSCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
     /// Bug #21 Fix: Independent last real hardware GPS sample (never overwritten by simulation!)
     private var lastRealHardwareSample: NKFusedTelemetrySample?
@@ -192,6 +193,9 @@ public final class NavSessionController {
         destinationName = title
         destinationCoordinate = destination
 
+        let effectiveStartHeading: Double? = (currentSpeedKmh >= 4.5)
+            ? currentHeading
+            : lastReliableTravelHeadingDeg
         let route: NKCalculatedRoute?
         if let pre = precomputedRoute {
             route = pre
@@ -199,7 +203,7 @@ public final class NavSessionController {
             route = await routingClient.calculateRoute(
                 from: currentCoordinate,
                 to: destination,
-                originHeadingDegrees: currentSpeedKmh > 5.0 ? currentHeading : nil,
+                originHeadingDegrees: effectiveStartHeading,
                 preferences: preferences,
                 strategyLabel: "推薦路線"
             )
@@ -287,6 +291,7 @@ public final class NavSessionController {
         lastCommittedSnap = nil
         pendingSwitchLinkID = nil
         pendingSwitchCount = 0
+        lastReliableTravelHeadingDeg = nil
         if let realSample = lastRealHardwareSample {
             rawGPSCoordinate = realSample.coordinate
             currentCoordinate = realSample.coordinate
@@ -353,11 +358,20 @@ public final class NavSessionController {
         await selectRoadLayerLock(locked)
     }
 
-    private func applyCommittedSnap(_ snap: NKRoadSnapInfo, isDeadReckoningInTunnel: Bool, speedKmh: Double) {
+    private func applyCommittedSnap(
+        _ snap: NKRoadSnapInfo,
+        isDeadReckoningInTunnel: Bool,
+        speedKmh: Double,
+        travelHeadingFallback: Double? = nil
+    ) {
         lastSnappedLinkID = snap.globalLinkID
         lastCommittedSnap = snap
         currentCoordinate = snap.snappedCoordinate
-        if isDeadReckoningInTunnel || speedKmh > 6.0 {
+        if snap.isWrongWay {
+            if let fallback = travelHeadingFallback {
+                currentHeading = fallback
+            }
+        } else if isDeadReckoningInTunnel || speedKmh >= 4.5 {
             currentHeading = snap.roadHeadingDegrees
         }
         if !snap.roadName.isEmpty { currentRoadName = snap.roadName }
@@ -394,6 +408,7 @@ public final class NavSessionController {
         lastCommittedSnap = nil
         pendingSwitchLinkID = nil
         pendingSwitchCount = 0
+        lastReliableTravelHeadingDeg = nil
 
         if themeManager.enableVoiceGuidance {
             audioManager.enqueuePrompt(slotID: 900070) // 「導航模擬開始」
@@ -427,6 +442,7 @@ public final class NavSessionController {
                 lastCommittedSnap = nil
                 pendingSwitchLinkID = nil
                 pendingSwitchCount = 0
+                lastReliableTravelHeadingDeg = nil
                 if let realSample = lastRealHardwareSample {
                     rawGPSCoordinate = realSample.coordinate
                     currentCoordinate = realSample.coordinate
@@ -530,21 +546,55 @@ public final class NavSessionController {
         currentSpeedKmh = sample.speedKmh
         isDeadReckoningInTunnel = sample.isDeadReckoningInTunnel
 
-        // 1. Curve, Heading, & Bug #17 HMM-Hysteresis Map-Matching (DEF-01, DEF-03, Item #5, Bug #16, Bug #17)
+        if sample.hasReliableMovementHeading && sample.speedKmh >= 4.5 {
+            lastReliableTravelHeadingDeg = sample.headingDegrees
+        } else if isSimulating {
+            lastReliableTravelHeadingDeg = sample.headingDegrees
+        }
+        let effectiveHeadingHint: Double? = sample.hasReliableMovementHeading
+            ? sample.headingDegrees
+            : lastReliableTravelHeadingDeg
+
+        // 1. Curve, Heading, Bug #17 HMM-Hysteresis & Bug #25 Strict Wrong-Way Guard
         let routeLinksForAffinity: [UInt32] = (driveMode == .activeNavigation) ? (activeRoute?.linkIDs ?? []) : []
-        let rawMatchedSnap = await routingClient.snapLocation(
+        var rawMatchedSnap = await routingClient.snapLocation(
             sample.coordinate,
-            headingDegrees: sample.hasReliableMovementHeading ? sample.headingDegrees : nil,
+            headingDegrees: effectiveHeadingHint,
             vehicle: preferences.vehicle,
             layerLock: sample.inferredLayerLock,
             unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
             previousLinkID: lastSnappedLinkID,
             activeRouteLinkIDs: routeLinksForAffinity
         )
+        // If previous-link/route affinity accidentally contributed to a wrong-way snap, re-snap fresh without history
+        if rawMatchedSnap?.isWrongWay == true && lastSnappedLinkID != nil {
+            if let freshLegalSnap = await routingClient.snapLocation(
+                sample.coordinate,
+                headingDegrees: effectiveHeadingHint,
+                vehicle: preferences.vehicle,
+                layerLock: sample.inferredLayerLock,
+                unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
+                previousLinkID: nil,
+                activeRouteLinkIDs: []
+            ), !freshLegalSnap.isWrongWay {
+                rawMatchedSnap = freshLegalSnap
+            }
+        }
 
         var effectiveSnap: NKRoadSnapInfo? = rawMatchedSnap
         if let candidate = rawMatchedSnap, let prevSnap = lastCommittedSnap, let prevID = lastSnappedLinkID {
-            if candidate.globalLinkID == prevID {
+            let prevConflictedWithHeading: Bool = {
+                if prevSnap.isWrongWay { return true }
+                guard let hdg = effectiveHeadingHint else { return false }
+                return Self.angleDifferenceDegrees(hdg, prevSnap.roadHeadingDegrees) > 100.0
+            }()
+
+            if !candidate.isWrongWay && prevConflictedWithHeading {
+                // Bug #25 Fix: Immediately escape wrong-way lane onto legal matching lane, bypassing lock & debounce!
+                pendingSwitchLinkID = nil
+                pendingSwitchCount = 0
+                effectiveSnap = candidate
+            } else if candidate.globalLinkID == prevID {
                 pendingSwitchLinkID = nil
                 pendingSwitchCount = 0
                 effectiveSnap = candidate
@@ -595,14 +645,19 @@ public final class NavSessionController {
         }
 
         if let snap = effectiveSnap {
-            applyCommittedSnap(snap, isDeadReckoningInTunnel: sample.isDeadReckoningInTunnel, speedKmh: sample.speedKmh)
+            applyCommittedSnap(
+                snap,
+                isDeadReckoningInTunnel: sample.isDeadReckoningInTunnel,
+                speedKmh: sample.speedKmh,
+                travelHeadingFallback: effectiveHeadingHint
+            )
             // Item #5 Refinement: Keep parallel-lane availability lightly refreshed when switching links or every 2.5s
             if lastParallelOptionsLinkID != snap.globalLinkID || (sample.timestamp - lastParallelOptionsRefreshTimestamp) >= 2.5 {
                 lastParallelOptionsLinkID = snap.globalLinkID
                 lastParallelOptionsRefreshTimestamp = sample.timestamp
                 availableParallelRoadOptions = await routingClient.parallelRoadOptions(
                     at: sample.coordinate,
-                    headingDegrees: sample.hasReliableMovementHeading ? sample.headingDegrees : nil,
+                    headingDegrees: effectiveHeadingHint,
                     vehicle: preferences.vehicle,
                     unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
                     currentLinkID: snap.globalLinkID
@@ -610,8 +665,8 @@ public final class NavSessionController {
             }
         } else {
             currentCoordinate = sample.coordinate
-            if sample.hasReliableMovementHeading {
-                currentHeading = sample.headingDegrees
+            if let fallback = effectiveHeadingHint {
+                currentHeading = fallback
             }
         }
 
@@ -1237,5 +1292,10 @@ public final class NavSessionController {
         let y = sin(dLon) * cos(lat2)
         let x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon)
         return fmod(atan2(y, x) * 180 / .pi + 360, 360)
+    }
+
+    private static func angleDifferenceDegrees(_ a: Double, _ b: Double) -> Double {
+        let d = fmod(a - b + 540.0, 360.0) - 180.0
+        return Swift.abs(d)
     }
 }
