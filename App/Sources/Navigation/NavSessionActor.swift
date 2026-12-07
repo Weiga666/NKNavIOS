@@ -785,12 +785,16 @@ public final class NavSessionController {
                 if themeManager.enableVoiceGuidance {
                     audioManager.enqueuePrompt(slotID: 900013) // Verified: 「偏離行程，重新規劃路線」
                 }
+                // Bug #23 Fix: Provide reaction runway buffer (`>= 45m` or `3.0s` of travel) & strongly deter U-turns!
+                let rerouteBufferM = max(45.0, (currentSpeedKmh / 3.6) * 3.0)
                 if let rerouted = await routingClient.calculateRoute(
                     from: currentCoordinate,
                     to: dest,
                     originHeadingDegrees: currentHeading,
                     preferences: preferences,
-                    strategyLabel: "偏航重算"
+                    strategyLabel: "偏航重算",
+                    isReroute: true,
+                    rerouteBufferMeters: rerouteBufferM
                 ) {
                     applyNewActiveRoute(rerouted)
                 }
@@ -841,21 +845,22 @@ public final class NavSessionController {
         } else {
             rawDistToTurn = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
         }
-        // Bug #19 Fix: Compensate for urban intersection box half-width (~14m) so HUD & voice reflect stop-line distance!
-        let stopLineOffset: Double = (step.roadFRC <= 1 || step.maneuver == .arrive) ? 0.0 : 14.0
-        let distToStopLine = max(0.0, rawDistToTurn - stopLineOffset)
+        // Bug #19 Fix: Compensate for urban intersection stop-line (~14m) + GPS filter lag (~0.85s) so HUD & voice never read high!
+        let speedMps = max(0.0, currentSpeedKmh / 3.6)
+        let isHighwayStep = (step.roadFRC <= 1)
+        let stopLineOffset: Double = (isHighwayStep || step.maneuver == .arrive) ? 0.0 : 14.0
+        let gpsLagPredictM: Double = (currentSpeedKmh >= 10.0 && !isSimulating) ? (speedMps * 0.85) : 0.0
+        let distToStopLine = max(0.0, rawDistToTurn - stopLineOffset - gpsLagPredictM)
         distanceToNextManeuverMeters = distToStopLine
 
-        // Bug #19 & New Req #10 Fix: Speed-compensated voice timing aligned with Naviking distance.ini + CShortestResult::playSound!
-        // Lead distance accounts for 1Hz GPS lag + Bluetooth wake + prompt duration (~1.8s) so prompt finishes BEFORE turn!
-        let speedMps = max(0.0, currentSpeedKmh / 3.6)
-        let voiceDist = max(0.0, distToStopLine - speedMps * 1.8)
-        let isHighwayStep = (step.roadFRC <= 1)
+        // Bug #19, Mod 10m1, Req #11 & Req #12: Predictive voice timing compensating for GPS lag + Bluetooth wake + prompt duration!
+        let voiceLeadSeconds: Double = isHighwayStep ? 3.2 : 2.8
+        let voiceDist = max(0.0, distToStopLine - speedMps * voiceLeadSeconds)
 
         let shouldSpeakStep = themeManager.enableVoiceGuidance && currentStepIndex > 0 && step.voiceSemanticCode != 900003
         if shouldSpeakStep {
             let prevStage = lastSpokenStepStage[currentStepIndex] ?? 0
-            let immediateThreshold: Double = isHighwayStep ? 95.0 : 65.0
+            let immediateThreshold: Double = isHighwayStep ? 90.0 : 58.0
 
             // Count signalized traffic-light vertices between current position and this maneuver vertex
             let tlCountAhead = route.trafficLightVertexIndices.reduce(0) { acc, vIdx in
@@ -868,41 +873,96 @@ public final class NavSessionController {
                 step.maneuver != .enterRamp &&
                 step.maneuver != .enterTunnel
 
+            // New Req #11: Lane guidance phrase (e.g. 「行駛左側兩個車道」)
+            let laneText = Self.laneGuidanceText(laneCount: step.laneCount, mask: step.recommendedLaneMask)
+            let action1 = Self.turnActionSpeechText(for: step)
+
+            // New Req #12: Detect close consecutive maneuver to chain with 「然後」 (e.g. 「在前方紅綠燈，請右轉，然後，請靠左進匝道」)
+            let consecutiveNextStep: NKRouteStep? = {
+                let nextIdx = currentStepIndex + 1
+                guard nextIdx < route.steps.count else { return nil }
+                let candidate = route.steps[nextIdx]
+                guard candidate.voiceSemanticCode != 900003,
+                      candidate.maneuver != .depart else { return nil }
+                let nextVtx = min(candidate.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                let gapMeters: Double
+                if stepVtx < cumulativeRemainingMeters.count && nextVtx < cumulativeRemainingMeters.count {
+                    gapMeters = max(0.0, cumulativeRemainingMeters[stepVtx] - cumulativeRemainingMeters[nextVtx])
+                } else {
+                    gapMeters = Self.planarApproxDistanceMeters(step.coordinate, candidate.coordinate)
+                }
+                let maxGap: Double = isHighwayStep ? 260.0 : 180.0
+                return (gapMeters <= maxGap) ? candidate : nil
+            }()
+
             if voiceDist <= immediateThreshold && distToStopLine > 6.0 {
                 // Stage 5: Immediate execution prompt (preempts any stale preview!)
                 if prevStage < 5 {
                     lastSpokenStepStage[currentStepIndex] = 5
-                    audioManager.enqueuePromptSequence([step.voiceSemanticCode], urgent: true)
+                    if let nextSt = consecutiveNextStep {
+                        let action2 = Self.turnActionSpeechText(for: nextSt)
+                        audioManager.enqueueGuidedTurnSpeech("\(action1)，然後，\(action2)", urgent: true)
+                    } else {
+                        audioManager.enqueuePromptSequence([step.voiceSemanticCode], urgent: true)
+                    }
                 }
-            } else if voiceDist > immediateThreshold && voiceDist <= 225.0 {
-                // Stage 4: Mid-range guidance — traffic-light turns speak 「在下一個紅綠燈，右轉／左轉…」 (New Req #10);
-                // non-traffic-light turns speak exact 「200 / 150 / 100 公尺後，右轉／…」 (Bug #19)!
+            } else if voiceDist > immediateThreshold && voiceDist <= 195.0 {
+                // Stage 4: Mid-range guidance — Mod 10m1 (「在前方紅綠燈」) + Req #11 (lane) + Req #12 (「然後」) + Bug #19 floor buckets!
                 if prevStage < 4 {
                     lastSpokenStepStage[currentStepIndex] = 4
+                    let laneClause = laneText.map { "\($0)，" } ?? ""
                     if isNextTrafficLightTurn {
-                        audioManager.enqueueTrafficLightTurnPrompt(
-                            turnSlotID: step.voiceSemanticCode,
-                            turnSpeechText: Self.turnActionSpeechText(for: step)
-                        )
+                        if let nextSt = consecutiveNextStep {
+                            let action2 = Self.turnActionSpeechText(for: nextSt)
+                            audioManager.enqueueGuidedTurnSpeech("在前方紅綠燈，\(laneClause)\(action1)，然後，\(action2)")
+                        } else if let lane = laneText {
+                            audioManager.enqueueGuidedTurnSpeech("在前方紅綠燈，\(lane)，\(action1)")
+                        } else {
+                            audioManager.enqueueTrafficLightTurnPrompt(
+                                turnSlotID: step.voiceSemanticCode,
+                                turnSpeechText: action1
+                            )
+                        }
+                    } else if let nextSt = consecutiveNextStep {
+                        let action2 = Self.turnActionSpeechText(for: nextSt)
+                        if let distSpeech = Self.midTurnDistanceSpeechText(forMeters: voiceDist) {
+                            audioManager.enqueueGuidedTurnSpeech("\(distSpeech)，\(laneClause)\(action1)，然後，\(action2)")
+                        } else {
+                            audioManager.enqueueGuidedTurnSpeech("\(laneClause)\(action1)，然後，\(action2)")
+                        }
+                    } else if let lane = laneText {
+                        if let distSpeech = Self.midTurnDistanceSpeechText(forMeters: voiceDist) {
+                            audioManager.enqueueGuidedTurnSpeech("\(distSpeech)，\(lane)，\(action1)")
+                        } else {
+                            audioManager.enqueueGuidedTurnSpeech("\(lane)，\(action1)")
+                        }
                     } else if let distSlot = Self.midTurnDistanceVoiceSlot(forMeters: voiceDist) {
                         audioManager.enqueuePromptSequence([distSlot, step.voiceSemanticCode])
                     } else {
                         audioManager.enqueuePromptSequence([step.voiceSemanticCode])
                     }
                 }
-            } else if !isHighwayStep && voiceDist > 250.0 && voiceDist <= 340.0 {
-                // Stage 3: Local road 300m advance preview (distance.ini: localway_voice_2_dist = 250..350)
+            } else if !isHighwayStep && voiceDist > 210.0 && voiceDist <= 295.0 {
+                // Stage 3: Local road 300m advance preview (Bug #19 conservative threshold + Req #11 lane guidance)
                 if prevStage < 3 {
                     lastSpokenStepStage[currentStepIndex] = 3
-                    audioManager.enqueuePromptSequence([300300, step.voiceSemanticCode])
+                    if let lane = laneText {
+                        audioManager.enqueueGuidedTurnSpeech("300公尺後，\(lane)，\(action1)")
+                    } else {
+                        audioManager.enqueuePromptSequence([300300, step.voiceSemanticCode])
+                    }
                 }
-            } else if isHighwayStep && voiceDist > 380.0 && voiceDist <= 540.0 {
+            } else if isHighwayStep && voiceDist > 340.0 && voiceDist <= 490.0 {
                 // Stage 2: Highway 500m preview
                 if prevStage < 2 {
                     lastSpokenStepStage[currentStepIndex] = 2
-                    audioManager.enqueuePromptSequence([300500, step.voiceSemanticCode])
+                    if let lane = laneText {
+                        audioManager.enqueueGuidedTurnSpeech("500公尺後，\(lane)，\(action1)")
+                    } else {
+                        audioManager.enqueuePromptSequence([300500, step.voiceSemanticCode])
+                    }
                 }
-            } else if isHighwayStep && voiceDist > 780.0 && voiceDist <= 1050.0 {
+            } else if isHighwayStep && voiceDist > 750.0 && voiceDist <= 980.0 {
                 // Stage 1: Highway 1km preview
                 if prevStage < 1 {
                     lastSpokenStepStage[currentStepIndex] = 1
@@ -990,10 +1050,52 @@ public final class NavSessionController {
     }
 
     private static func midTurnDistanceVoiceSlot(forMeters meters: Double) -> UInt32? {
-        if meters >= 175.0 { return 300220 }       // 兩百公尺後
-        if meters >= 125.0 { return 300215 }       // 一百五十公尺後
-        if meters >= 75.0  { return 300210 }       // 一百公尺後
+        // Bug #19 Fix: Conservative floor thresholds so spoken meters never overestimate true turn distance
+        if meters >= 185.0 { return 300220 }       // 兩百公尺後
+        if meters >= 135.0 { return 300215 }       // 一百五十公尺後
+        if meters >= 85.0  { return 300210 }       // 一百公尺後
         return nil
+    }
+
+    private static func midTurnDistanceSpeechText(forMeters meters: Double) -> String? {
+        if meters >= 185.0 { return "200公尺後" }
+        if meters >= 135.0 { return "150公尺後" }
+        if meters >= 85.0  { return "100公尺後" }
+        return nil
+    }
+
+    /// New Req #11: Generates authentic Naviking lane-guidance phrases (verified against `libKwEngine.so`).
+    public static func laneGuidanceText(laneCount: UInt8, mask: UInt8) -> String? {
+        guard laneCount >= 2, mask != 0 else { return nil }
+        let total = Int(min(laneCount, 6))
+        var activeIndices: [Int] = []
+        for idx in 0..<total {
+            if (mask & UInt8(1 << idx)) != 0 {
+                activeIndices.append(idx)
+            }
+        }
+        guard !activeIndices.isEmpty, activeIndices.count < total else { return nil }
+        let firstIdx = activeIndices.first!
+        let lastIdx = activeIndices.last!
+        let count = activeIndices.count
+
+        if firstIdx == 0 {
+            switch count {
+            case 1: return total >= 3 ? "行駛最左側車道" : "行駛左側車道"
+            case 2: return "行駛左側兩個車道"
+            case 3: return "行駛左側三個車道"
+            default: return "行駛左側車道"
+            }
+        } else if lastIdx == total - 1 {
+            switch count {
+            case 1: return total >= 3 ? "行駛最右側車道" : "行駛右側車道"
+            case 2: return "行駛右側兩個車道"
+            case 3: return "行駛右側三個車道"
+            default: return "行駛右側車道"
+            }
+        } else {
+            return count >= 2 ? "行駛中間兩個車道" : "行駛中間車道"
+        }
     }
 
     private static func turnActionSpeechText(for step: NKRouteStep) -> String {

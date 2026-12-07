@@ -330,7 +330,9 @@ inline float turnTransitionPenaltySec(const RoadNetwork& net,
     float routing_extra = 0.0f;
     if (abs_d >= 135.0) {
         real_turn = 14.0f;
-        routing_extra = 18.0f; // U-turn deterrence
+        // Bug #23 Fix: Strongly deter U-turns during off-route rerouting so the driver stays on the current corridor
+        // unless continuing forward would cost > ~2 minutes extra.
+        routing_extra = opts.is_reroute ? 120.0f : 25.0f;
     } else if (delta <= -55.0) {
         real_turn = 8.0f;  // Left turn across oncoming traffic
         routing_extra = (opts.vehicle == VehicleType::Scooter) ? 8.0f : 5.0f;
@@ -353,6 +355,85 @@ inline float turnTransitionPenaltySec(const RoadNetwork& net,
 
     if (out_real_turn_sec) *out_real_turn_sec = real_turn;
     return real_turn + routing_extra;
+}
+
+// New Req #11: Compute Naviking-style multi-lane guidance bitmask (bit 0 = leftmost .. bit N-1 = rightmost)
+// strictly respecting Taiwan scooter outer-lane rules (never guiding white-plate scooters into car-only inner lanes).
+inline std::pair<uint8_t, uint8_t> computeStepLaneGuidance(
+    const CompactLink& prev_cl,
+    const CompactLink& cur_cl,
+    ManeuverType mtype,
+    uint32_t vcode,
+    bool is_hook,
+    bool has_fork,
+    VehicleType vt) noexcept {
+    uint8_t lanes = 0;
+    if (prev_cl.frc <= 1 || prev_cl.width_dm >= 5) {
+        lanes = (prev_cl.width_dm == 4 && prev_cl.frc > 1) ? 3u : 4u;
+    } else if (prev_cl.frc <= 4 && prev_cl.width_dm >= 3) {
+        lanes = 3u;
+    } else if (prev_cl.frc <= 4 && prev_cl.width_dm == 2) {
+        lanes = 2u;
+    } else if (prev_cl.frc <= 6 && prev_cl.width_dm >= 3) {
+        lanes = 2u;
+    }
+    if (lanes < 2u) return {0u, 0u};
+
+    const uint8_t rightmost_bit = static_cast<uint8_t>(1u << (lanes - 1u));
+    const uint8_t rightmost_two = static_cast<uint8_t>(rightmost_bit | (1u << (lanes - 2u)));
+    const uint8_t leftmost_bit = 0x01u;
+    const uint8_t leftmost_two = 0x03u;
+
+    if (is_hook || mtype == ManeuverType::TwoStageLeftTurn) {
+        return {lanes, rightmost_bit};
+    }
+
+    const bool is_left_ramp = (vcode == 500522u || vcode == 500525u || vcode == 500529u || vcode == 500533u || vcode == 500518u);
+    const bool is_right_ramp = (vcode == 500511u || vcode == 500526u || vcode == 500530u || vcode == 500534u || vcode == 500519u);
+
+    if (mtype == ManeuverType::TurnLeft || mtype == ManeuverType::SharpLeft ||
+        mtype == ManeuverType::UTurn || is_left_ramp) {
+        if (vt == VehicleType::Scooter) {
+            // Never direct white-plate scooter into innermost fast lane on 3+ lane boulevards
+            return (lanes >= 3u) ? std::pair<uint8_t, uint8_t>{lanes, rightmost_bit}
+                                 : std::pair<uint8_t, uint8_t>{lanes, leftmost_bit};
+        }
+        if (mtype == ManeuverType::SharpLeft || mtype == ManeuverType::UTurn) {
+            return {lanes, leftmost_bit};
+        }
+        if (lanes >= 3u && (cur_cl.width_dm >= 3 || cur_cl.frc <= 2 || is_left_ramp)) {
+            return {lanes, leftmost_two};
+        }
+        return {lanes, leftmost_bit};
+    }
+
+    if (mtype == ManeuverType::TurnRight || mtype == ManeuverType::SharpRight || is_right_ramp) {
+        if (lanes >= 3u && mtype != ManeuverType::SharpRight &&
+            (cur_cl.width_dm >= 3 || cur_cl.frc <= 2 || is_right_ramp)) {
+            return {lanes, rightmost_two};
+        }
+        return {lanes, rightmost_bit};
+    }
+
+    if (mtype == ManeuverType::SlightLeft) {
+        if (vt == VehicleType::Scooter && lanes >= 3u) {
+            return {lanes, static_cast<uint8_t>(1u << (lanes - 2u))};
+        }
+        return (lanes >= 3u) ? std::pair<uint8_t, uint8_t>{lanes, leftmost_two}
+                             : std::pair<uint8_t, uint8_t>{lanes, leftmost_bit};
+    }
+
+    if (mtype == ManeuverType::SlightRight) {
+        return (lanes >= 3u) ? std::pair<uint8_t, uint8_t>{lanes, rightmost_two}
+                             : std::pair<uint8_t, uint8_t>{lanes, rightmost_bit};
+    }
+
+    if (mtype == ManeuverType::Continue && has_fork && lanes >= 3u) {
+        const uint8_t mid_mask = (lanes == 3u) ? 0x02u : 0x06u;
+        return {lanes, mid_mask};
+    }
+
+    return {0u, 0u};
 }
 
 } // namespace
@@ -524,11 +605,12 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         ? GeoProjection::planarBearingDeg(s_poly.front().x, s_poly.front().y, s_poly.back().x, s_poly.back().y)
         : 0.0;
 
+    const float reverse_start_pen = opts.is_reroute ? 140.0f : 45.0f;
     if (s_link.allowSE()) {
         const uint32_t st_se = (s_gl << 1) | 0u;
         float init_cost = static_cast<float>((1.0 - s_snap->fraction_along_link) * edgeCostSeconds(s_link, true, opts));
         if (opts.has_origin_heading && angleDiffDeg(opts.origin_heading_deg, s_brg_se) > 105.0) {
-            init_cost += 45.0f; // U-turn penalty against vehicle heading
+            init_cost += reverse_start_pen; // Bug #23: Strong U-turn deterrence on reroute
         }
         ws.setF(st_se, init_cost, UINT32_MAX);
         pq_f.push({init_cost + h_fwd(s_link.v_node), st_se});
@@ -538,7 +620,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         const double s_brg_es = std::fmod(s_brg_se + 180.0, 360.0);
         float init_cost = static_cast<float>(s_snap->fraction_along_link * edgeCostSeconds(s_link, false, opts));
         if (opts.has_origin_heading && angleDiffDeg(opts.origin_heading_deg, s_brg_es) > 105.0) {
-            init_cost += 45.0f;
+            init_cost += reverse_start_pen;
         }
         ws.setF(st_es, init_cost, UINT32_MAX);
         pq_f.push({init_cost + h_fwd(s_link.u_node), st_es});
@@ -650,6 +732,32 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     rev_prev[prev_cnt++] = cur;
                 }
 
+                // Bug #23 Fix: On reroute, if remaining distance on the starting link is shorter than `reroute_buffer_m`,
+                // check if a straight continuation exists and penalize immediate turns so the driver has reaction runway!
+                bool apply_reroute_first_turn_guard = false;
+                double start_in_brg = 0.0;
+                if (opts.is_reroute && opts.reroute_buffer_m > 1.0 && ws.parent_f[st_u] == UINT32_MAX) {
+                    const double rem_start_m =
+                        (in_se ? (1.0 - s_snap->fraction_along_link) : s_snap->fraction_along_link) *
+                        static_cast<double>(in_cl.length_m);
+                    if (rem_start_m < opts.reroute_buffer_m) {
+                        start_in_brg = linkChordBearingDeg(net_, in_cl, in_se);
+                        for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                            const auto& ed = adj[ei];
+                            if (ed.global_link_id == in_gl) continue;
+                            const auto& cand_cl = net_.link(ed.global_link_id);
+                            if (!(ed.forward_se ? cand_cl.allowSE() : cand_cl.allowES())) continue;
+                            if (!cand_cl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) continue;
+                            if (net_.isTurnProhibited(in_gl, ed.global_link_id, head_node)) continue;
+                            const double out_brg = linkChordBearingDeg(net_, cand_cl, ed.forward_se);
+                            if (std::abs(signedAngleDeltaDeg(start_in_brg, out_brg)) < 35.0) {
+                                apply_reroute_first_turn_guard = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
                 for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
                     const auto& ed = adj[ei];
                     const uint32_t out_gl = ed.global_link_id;
@@ -664,7 +772,13 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                             st_next, rev_prev, prev_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
                         continue;
                     }
-                    const float turn_pen = turnTransitionPenaltySec(net_, in_cl, in_se, out_cl, ed.forward_se, opts);
+                    float turn_pen = turnTransitionPenaltySec(net_, in_cl, in_se, out_cl, ed.forward_se, opts);
+                    if (apply_reroute_first_turn_guard) {
+                        const double out_brg = linkChordBearingDeg(net_, out_cl, ed.forward_se);
+                        if (std::abs(signedAngleDeltaDeg(start_in_brg, out_brg)) >= 35.0) {
+                            turn_pen += 45.0f;
+                        }
+                    }
                     const float cand = base_g + turn_pen + fullStateCost(st_next);
                     if (cand < ws.getGf(st_next)) {
                         ws.setF(st_next, cand, st_u);
@@ -1162,10 +1276,13 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 last_turn_vtx_idx = step_vtx_idx;
             }
             if (!display_rname.empty()) cur_rname = display_rname;
+            const auto [step_lanes, step_lane_mask] = computeStepLaneGuidance(
+                prev_cl, cl, mtype, vcode, is_hook, has_fork, opts.vehicle);
             res.steps.push_back({mtype, display_rname.empty() ? cur_rname : display_rname, junc_img, seg_dist, seg_dur,
                                  GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y),
                                  step_vtx_idx, vcode, cl.isElevated(), cl.isTunnel(),
-                                 junc_end_vtx, approach_has_tl, display_frc});
+                                 junc_end_vtx, approach_has_tl, display_frc,
+                                 step_lanes, step_lane_mask});
         } else {
             if (!rname.empty()) cur_rname = rname;
             res.steps.back().distance_m += seg_dist;

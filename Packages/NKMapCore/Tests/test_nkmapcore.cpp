@@ -735,6 +735,26 @@ int main(int argc, char** argv) {
         CHECK_MSG(signalized_turn_steps > 0, "Urban Taipei route had 0 signalized turn steps!");
         std::cout << "    - [New Req #10] Taipei Main->101: traffic_light_vertices=" << r_tl.traffic_light_vertex_indices.size()
                   << ", signalized_turn_steps=" << signalized_turn_steps << "\n";
+
+        // Bug #23 + New Req #11: Reroute reaction buffer + U-turn deterrence & multi-lane guidance bitmask
+        RouteOptions reroute_opts{};
+        reroute_opts.vehicle = VehicleType::Car;
+        reroute_opts.has_origin_heading = true;
+        reroute_opts.origin_heading_deg = 90.0; // Traveling East on Zhongxiao E Rd
+        reroute_opts.is_reroute = true;
+        reroute_opts.reroute_buffer_m = 60.0;
+        const auto r_reroute = ctx.calculateRoute({121.5435, 25.0416}, {121.5245, 25.0448}, reroute_opts);
+        CHECK_MSG(r_reroute.success, "Reroute test failed to produce valid path");
+        size_t lane_guided_steps = 0;
+        for (const auto& st : r_tl.steps) {
+            if (st.lane_count >= 2 && st.recommended_lane_mask != 0) {
+                ++lane_guided_steps;
+            }
+        }
+        CHECK_MSG(lane_guided_steps > 0, "Urban arterial route emitted 0 multi-lane guidance steps!");
+        std::cout << "    - [Bug #23 & Req #11] Reroute dist=" << r_reroute.total_distance_m
+                  << "m, steps=" << r_reroute.steps.size()
+                  << " | Taipei Main->101 lane_guided_steps=" << lane_guided_steps << "\n";
     }
 
     std::cout << "\n================================================================\n";

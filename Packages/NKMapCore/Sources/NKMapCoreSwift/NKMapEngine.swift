@@ -182,6 +182,8 @@ public struct NKRouteStep: Identifiable, Sendable {
     public let junctionEndVertexIndex: Int
     public let hasTrafficLight: Bool
     public let roadFRC: UInt8
+    public let laneCount: UInt8
+    public let recommendedLaneMask: UInt8
 
     public init(
         maneuver: NKManeuverKind,
@@ -196,7 +198,9 @@ public struct NKRouteStep: Identifiable, Sendable {
         isTunnel: Bool,
         junctionEndVertexIndex: Int? = nil,
         hasTrafficLight: Bool = false,
-        roadFRC: UInt8 = 5
+        roadFRC: UInt8 = 5,
+        laneCount: UInt8 = 0,
+        recommendedLaneMask: UInt8 = 0
     ) {
         self.maneuver = maneuver
         self.roadName = roadName
@@ -211,6 +215,8 @@ public struct NKRouteStep: Identifiable, Sendable {
         self.junctionEndVertexIndex = junctionEndVertexIndex ?? polylineVertexIndex
         self.hasTrafficLight = hasTrafficLight
         self.roadFRC = roadFRC
+        self.laneCount = laneCount
+        self.recommendedLaneMask = recommendedLaneMask
     }
 }
 
@@ -435,7 +441,9 @@ public protocol NKMapRoutingClient: Sendable {
         to destination: CLLocationCoordinate2D,
         originHeadingDegrees: Double?,
         preferences: NKRoutePreferences,
-        strategyLabel: String
+        strategyLabel: String,
+        isReroute: Bool,
+        rerouteBufferMeters: Double
     ) async -> NKCalculatedRoute?
 
     func calculateRouteAlternatives(
@@ -502,6 +510,26 @@ public protocol NKMapRoutingClient: Sendable {
     func junctionImagePngData(named name: String, underpass: Bool) async -> Data?
 }
 
+public extension NKMapRoutingClient {
+    func calculateRoute(
+        from origin: CLLocationCoordinate2D,
+        to destination: CLLocationCoordinate2D,
+        originHeadingDegrees: Double? = nil,
+        preferences: NKRoutePreferences,
+        strategyLabel: String = "推薦路線"
+    ) async -> NKCalculatedRoute? {
+        await calculateRoute(
+            from: origin,
+            to: destination,
+            originHeadingDegrees: originHeadingDegrees,
+            preferences: preferences,
+            strategyLabel: strategyLabel,
+            isReroute: false,
+            rerouteBufferMeters: 0.0
+        )
+    }
+}
+
 /// Deterministic in-memory mock engine for Xcode `#Preview`s and unit tests without mounting a 2.8 GB `MAP` folder.
 public struct NKPreviewMapRoutingClient: NKMapRoutingClient {
     public init() {}
@@ -511,7 +539,9 @@ public struct NKPreviewMapRoutingClient: NKMapRoutingClient {
         to destination: CLLocationCoordinate2D,
         originHeadingDegrees: Double?,
         preferences: NKRoutePreferences,
-        strategyLabel: String
+        strategyLabel: String,
+        isReroute: Bool,
+        rerouteBufferMeters: Double
     ) async -> NKCalculatedRoute? {
         let mid = CLLocationCoordinate2D(
             latitude: (origin.latitude + destination.latitude) * 0.5,
@@ -817,9 +847,11 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
     public func calculateRoute(
         from origin: CLLocationCoordinate2D,
         to destination: CLLocationCoordinate2D,
-        originHeadingDegrees: Double? = nil,
+        originHeadingDegrees: Double?,
         preferences: NKRoutePreferences,
-        strategyLabel: String = "推薦路線"
+        strategyLabel: String,
+        isReroute: Bool,
+        rerouteBufferMeters: Double
     ) async -> NKCalculatedRoute? {
         await runConcurrentRead { [self] () -> NKCalculatedRoute? in
             calculateRouteSync(
@@ -827,7 +859,9 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                 to: destination,
                 originHeadingDegrees: originHeadingDegrees,
                 preferences: preferences,
-                strategyLabel: strategyLabel
+                strategyLabel: strategyLabel,
+                isReroute: isReroute,
+                rerouteBufferMeters: rerouteBufferMeters
             )
         }
     }
@@ -837,7 +871,9 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         to destination: CLLocationCoordinate2D,
         originHeadingDegrees: Double?,
         preferences: NKRoutePreferences,
-        strategyLabel: String
+        strategyLabel: String,
+        isReroute: Bool = false,
+        rerouteBufferMeters: Double = 0.0
     ) -> NKCalculatedRoute? {
         guard ctx.isOpen() else { return nil }
         var opts = nkmap.RouteOptions()
@@ -847,6 +883,8 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         opts.avoid_narrow_alleys = preferences.avoidNarrowAlleys
         opts.unlock_bigbike_freeway = preferences.unlockBigBikeFreeway
         opts.start_layer = preferences.startLayer.cxxValue
+        opts.is_reroute = isReroute
+        opts.reroute_buffer_m = rerouteBufferMeters
         if let hdg = originHeadingDegrees, hdg >= 0 {
             opts.has_origin_heading = true
             opts.origin_heading_deg = hdg
@@ -882,7 +920,9 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                 isTunnel: st.is_tunnel,
                 junctionEndVertexIndex: Int(st.junction_end_vertex_index),
                 hasTrafficLight: st.has_traffic_light,
-                roadFRC: st.road_frc
+                roadFRC: st.road_frc,
+                laneCount: st.lane_count,
+                recommendedLaneMask: st.recommended_lane_mask
             ))
         }
 

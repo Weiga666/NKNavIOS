@@ -59,28 +59,28 @@ public struct NavigationHUDView: View {
                 TopTurnGuidanceCardView(nav: nav, theme: theme)
             }
 
-            // Bug #3 Fix: Dedicated non-overlapping top-docked slot for 800x480 Junction Real View!
+            // Mod 7m1, 5m1 & Bug #24 Fix: ALWAYS keep unified Speed/Limit + Camera card & Edge Action Rail visible!
+            // Stack JunctionRealViewCard cleanly underneath so the junction popup NEVER hides or covers the speedometer!
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
+                    UnifiedSpeedAndCameraClusterView(nav: nav, theme: theme)
+                    if nav.driveMode == .cruiseRadar {
+                        CruiseActiveStatusBadgeView(theme: theme)
+                    }
+                }
+                Spacer(minLength: 4)
+                EdgeActionIconRailView(
+                    nav: nav,
+                    theme: theme,
+                    onOpenSearch: onOpenSearch,
+                    onOpenCctvNearMe: onOpenCctvNearMe,
+                    onOpenSettings: onOpenSettings
+                )
+            }
+
+            // Bug #3 & Bug #24 Fix: Non-overlapping junction real-view popup docked below the speed/camera row!
             if nav.activeJunctionImage != nil {
                 JunctionRealViewCard(nav: nav, theme: theme, isLandscape: false)
-            } else {
-                // Mod 7m1 & 5m1: Top-left hosts unified Speed/Limit + rightward-expanding Camera card;
-                // Top-right hosts reordered icon rail (設定 -> CCTV -> 巡航監視 -> 搜尋 -> 改變模式).
-                HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        UnifiedSpeedAndCameraClusterView(nav: nav, theme: theme)
-                        if nav.driveMode == .cruiseRadar {
-                            CruiseActiveStatusBadgeView(theme: theme)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    EdgeActionIconRailView(
-                        nav: nav,
-                        theme: theme,
-                        onOpenSearch: onOpenSearch,
-                        onOpenCctvNearMe: onOpenCctvNearMe,
-                        onOpenSettings: onOpenSettings
-                    )
-                }
             }
 
             Spacer(minLength: 16)
@@ -110,13 +110,13 @@ public struct NavigationHUDView: View {
                 if nav.driveMode == .activeNavigation {
                     TopTurnGuidanceCardView(nav: nav, theme: theme)
                 }
+                // Bug #24 Fix: Always keep Speed/Limit+Camera visible in landscape, docking junction popup underneath!
+                UnifiedSpeedAndCameraClusterView(nav: nav, theme: theme)
+                if nav.driveMode == .cruiseRadar {
+                    CruiseActiveStatusBadgeView(theme: theme)
+                }
                 if nav.activeJunctionImage != nil {
                     JunctionRealViewCard(nav: nav, theme: theme, isLandscape: true)
-                } else {
-                    UnifiedSpeedAndCameraClusterView(nav: nav, theme: theme)
-                    if nav.driveMode == .cruiseRadar {
-                        CruiseActiveStatusBadgeView(theme: theme)
-                    }
                 }
                 Spacer(minLength: 8)
                 EtaWeatherSlotView(nav: nav, theme: theme)
@@ -184,7 +184,7 @@ private struct JunctionRealViewCard: View {
                     .resizable()
                     .aspectRatio(contentMode: .fill)
                     .frame(maxWidth: .infinity)
-                    .frame(height: isLandscape ? 132 : 168)
+                    .frame(height: isLandscape ? 124 : 142)
                     .clipped()
                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .nkLiquidGlass(theme, cornerRadius: 20, prominent: true)
@@ -245,6 +245,18 @@ private struct TopTurnGuidanceCardView: View {
                     Text(step.roadName.isEmpty ? "繼續行駛" : step.roadName)
                         .font(.title3.bold())
                         .lineLimit(1)
+                    if let laneHint = NavSessionController.laneGuidanceText(
+                        laneCount: step.laneCount,
+                        mask: step.recommendedLaneMask
+                    ) {
+                        Label(laneHint, systemImage: "road.lanes")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(theme.routeGlowColor.opacity(0.24), in: Capsule())
+                            .foregroundStyle(theme.routeGlowColor)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer()
             }
@@ -303,18 +315,27 @@ private struct UnifiedSpeedAndCameraClusterView: View {
         let activeCam = nav.approachingCameras.first
         let effectiveLimit = (activeCam?.speedLimitKmh ?? 0) > 0 ? (activeCam?.speedLimitKmh ?? 0) : nav.currentSpeedLimitKmh
         let tol = theme.overspeedToleranceKmh
-        let isOverspeed = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > (effectiveLimit + tol)
-        // New Req #9 Fix: Strictly honor user overspeed grace tolerance (default +10 km/h) instead of C++ 0-tolerance flag!
+        // Mod 9m1: Exceeds speed limit + grace tolerance -> Red; over speed limit within grace -> Yellow; normal -> Primary
+        let isOverGrace = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > (effectiveLimit + tol)
+        let isWithinGraceOverspeed = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > effectiveLimit && !isOverGrace
+        let speedTextColor: Color = isOverGrace ? Color.red : (isWithinGraceOverspeed ? Color.yellow : Color.primary)
+
         let isCamOverspeed = theme.enableOverspeedWarning && (activeCam.map { cam in
             cam.speedLimitKmh > 0 && roundedSpeed > (cam.speedLimitKmh + tol)
         } ?? false)
+        let isCamWithinGrace = theme.enableOverspeedWarning && !isCamOverspeed && (activeCam.map { cam in
+            cam.speedLimitKmh > 0 && roundedSpeed > cam.speedLimitKmh
+        } ?? false)
+        let cardAlertBackground: Color = isCamOverspeed
+            ? Color.red.opacity(0.76)
+            : (isCamWithinGrace ? Color.yellow.opacity(0.24) : Color.clear)
 
         HStack(spacing: 12) {
             // Left: Speedometer
             VStack(spacing: 0) {
                 Text("\(roundedSpeed)")
                     .font(.system(size: 34 * btnScale, weight: .black, design: .rounded).monospacedDigit())
-                    .foregroundStyle(isOverspeed ? Color.red : Color.primary)
+                    .foregroundStyle(speedTextColor)
                 Text("km/h")
                     .font(.caption2.bold())
                     .foregroundStyle(.secondary)
@@ -375,7 +396,7 @@ private struct UnifiedSpeedAndCameraClusterView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(
-            isCamOverspeed ? Color.red.opacity(0.76) : Color.clear,
+            cardAlertBackground,
             in: RoundedRectangle(cornerRadius: 28, style: .continuous)
         )
         .nkLiquidGlass(theme, cornerRadius: 28, prominent: activeCam != nil)

@@ -187,7 +187,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         enqueueItems(slotIDs.map { .slot($0) }, urgent: urgent)
     }
 
-    /// New Req #10: Speaks 「在下一個紅綠燈，右轉／左轉／…」 for signalized turn intersections.
+    /// Mod 10m1: Speaks 「在前方紅綠燈，右轉／左轉／…」 for signalized turn intersections.
     /// Uses custom voice pack recording for slot `800111` when present; otherwise uses crisp native zh-TW TTS.
     public func enqueueTrafficLightTurnPrompt(turnSlotID: UInt32, turnSpeechText: String, urgent: Bool = false) {
         guard !isMuted else { return }
@@ -198,7 +198,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             return
         }
         let cleanAction = turnSpeechText.isEmpty ? "轉彎" : turnSpeechText
-        enqueueItems([.speech("在下一個紅綠燈，\(cleanAction)")], urgent: urgent)
+        enqueueItems([.speech("在前方紅綠燈，\(cleanAction)")], urgent: urgent)
+    }
+
+    /// Reqs #11 & #12: Speaks atomic multi-part Naviking phrases (lane guidance + consecutive turns with 「然後」).
+    public func enqueueGuidedTurnSpeech(_ phrase: String, urgent: Bool = false) {
+        enqueueSpokenText(phrase, urgent: urgent)
     }
 
     public func enqueueSpokenText(_ text: String, urgent: Bool = false) {
@@ -249,7 +254,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public func previewDefaultGsdSlot(_ slotID: UInt32) async {
         stopAllPlayback()
         if slotID == 800111 {
-            enqueueSpokenText("在下一個紅綠燈，請右轉")
+            enqueueSpokenText("在前方紅綠燈，請右轉")
             return
         }
         guard let wavData = await NKMapEngine.shared.defaultVoiceWavData(semanticCode: slotID) else { return }

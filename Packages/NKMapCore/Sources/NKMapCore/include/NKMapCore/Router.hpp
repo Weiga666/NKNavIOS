@@ -15,6 +15,9 @@ struct RouteOptions {
     RoadLayerFilter start_layer = RoadLayerFilter::Auto;
     bool has_origin_heading = false;      // 若提供車頭方向，避免逆向出發或違規迴轉 (DEF-02)
     double origin_heading_deg = 0.0;
+    // Bug #23 Fix: Reroute mode adds reaction runway buffer and strongly deters U-turns unless detour delta is large
+    bool is_reroute = false;
+    double reroute_buffer_m = 0.0;
     // Optional explicit evaluation time for time-windowed TNetNoTurn / net.td rules (defaults to local wall clock)
     bool has_eval_time = false;
     uint16_t eval_mmdd = 101;
@@ -52,6 +55,8 @@ struct RouteStep {
     uint32_t junction_end_vertex_index = 0; // Bug #2B: Clear compound Entryinfo.dat popup after final fork vertex
     bool has_traffic_light = false;         // New Req #10: True if turn intersection is signalized (TrafficLight.dat)
     uint8_t road_frc = 5;                   // Bug #19: Outgoing road FRC (0=Freeway, 1=Expressway, >=2 local)
+    uint8_t lane_count = 0;                 // New Req #11: Approach lane count (>=2 for multi-lane guidance)
+    uint8_t recommended_lane_mask = 0;      // New Req #11: Bit 0 = leftmost lane .. bit (lane_count-1) = rightmost
 };
 
 struct RouteResult {
