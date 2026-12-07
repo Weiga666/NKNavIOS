@@ -505,7 +505,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             }
         }
 
-        // Req #13 Fix: Escape SwiftUI's layout CATransaction before calling MLNMapView.setCamera(withDuration:)
+        // Req #13 Fix: Escape SwiftUI's layout CATransaction via a yielded @MainActor Task
         // so changing Compass mode or recentering ALWAYS performs a smooth 0.44s camera transition!
         private func scheduleAnimatedCameraTransition(
             on mapView: MLNMapView,
@@ -517,8 +517,10 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             duration: TimeInterval
         ) {
             recenterTask?.cancel()
-            DispatchQueue.main.async { [weak self, weak mapView] in
-                guard let self, let mapView,
+            recenterTask = Task { @MainActor [weak self, weak mapView] in
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled,
+                      let self, let mapView,
                       !self.isPausedForBackground,
                       UIApplication.shared.applicationState == .active,
                       mapView.bounds.width > 10 else { return }

@@ -73,15 +73,6 @@ public final class NKPreviewTelemetryService: NKTelemetryProviding {
     public func stop() {}
     public func setPerformanceMode(_ mode: NKPerformanceMode) {}
 
-    public func setPerformanceMode(_ mode: NKPerformanceMode) {
-        imuUpdateIntervalSeconds = mode.imuUpdateIntervalSeconds
-        #if canImport(CoreMotion)
-        if motionManager.isDeviceMotionActive {
-            motionManager.deviceMotionUpdateInterval = imuUpdateIntervalSeconds
-        }
-        #endif
-    }
-
     public func toggleElevatedSurfaceManualLock(currentlyElevated: Bool) -> NKRoadLayerLock {
         layerOverride = currentlyElevated ? .surfaceOnly : .elevatedOnly
         return layerOverride
