@@ -386,7 +386,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             }
 
             let targetDeltaM = Self.planarDistanceMeters(targetCoordinate, coordinate)
-            let headingDeltaDeg = abs(Self.shortestAngleDelta(from: targetHeading, to: heading))
+            let headingDeltaDeg = Swift.abs(Self.shortestAngleDelta(from: targetHeading, to: heading))
             if targetDeltaM >= 0.08 || headingDeltaDeg >= 0.35 {
                 let elapsed = (lastTargetUpdateTime > 0) ? (now - lastTargetUpdateTime) : 0.95
                 interpDuration = min(1.08, max(0.11, elapsed * 1.05))
