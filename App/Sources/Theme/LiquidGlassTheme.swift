@@ -44,6 +44,64 @@ public enum NKThemePreset: String, CaseIterable, Codable, Sendable, Identifiable
     }
 }
 
+/// New Req #16: Configurable performance & power profiles with explicit behavioral changes.
+public enum NKPerformanceMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case powerSaver = "省電模式"
+    case balanced = "一般模式"
+    case highRefresh = "高幀率模式"
+
+    public var id: String { rawValue }
+
+    public var shortDescription: String {
+        switch self {
+        case .powerSaver:
+            return "地圖 30 FPS • IMU 2Hz • 待機瀏覽允許系統休眠（巡航／導航仍保持常亮）"
+        case .balanced:
+            return "地圖 60 FPS（高溫降頻）• IMU 5Hz • App 開啟時全程維持螢幕常亮"
+        case .highRefresh:
+            return "ProMotion 最高 120 FPS • IMU 10Hz • App 開啟時全程維持螢幕常亮"
+        }
+    }
+
+    public var detailedChangesSummary: [String] {
+        switch self {
+        case .powerSaver:
+            return [
+                "地圖渲染幀率上限：鎖定 30 FPS（顯著降低 GPU 耗電與機身發熱）",
+                "IMU 姿態／高架感測取樣率：2 Hz（每 0.5 秒更新一次）",
+                "螢幕防休眠策略：僅在「純巡航測速」或「導航中」維持常亮；待機瀏覽地圖時允許系統自動休眠省電"
+            ]
+        case .balanced:
+            return [
+                "地圖渲染幀率上限：60 FPS（機身嚴重發熱時自動降至 30 FPS 保護電池）",
+                "IMU 姿態／高架感測取樣率：5 Hz（每 0.2 秒更新一次，兼具順暢與續航）",
+                "螢幕防休眠策略：開啟 App 停留在前景期間全程維持螢幕常亮，待機看地圖也不會休眠"
+            ]
+        case .highRefresh:
+            return [
+                "地圖渲染幀率上限：開啟 ProMotion 最高 120 FPS（極致絲滑，高溫時階梯降頻至 60 / 30 FPS）",
+                "IMU 姿態／高架感測取樣率：10 Hz（每 0.1 秒更新，隧道慣性推算與高架爬升最即時）",
+                "螢幕防休眠策略：開啟 App 停留在前景期間全程維持螢幕常亮，待機看地圖也不會休眠"
+            ]
+        }
+    }
+
+    public var imuUpdateIntervalSeconds: TimeInterval {
+        switch self {
+        case .powerSaver: return 0.5
+        case .balanced: return 0.2
+        case .highRefresh: return 0.1
+        }
+    }
+
+    public var keepsScreenAwakeWhileIdleBrowsing: Bool {
+        switch self {
+        case .powerSaver: return false
+        case .balanced, .highRefresh: return true
+        }
+    }
+}
+
 /// Manages iOS 26 Liquid Glass visual appearance, 3-dimensional custom color wheel
 /// (Glass Tint, Glass Opacity, Route Glow), per-vehicle auto-switching, 0.6s tunnel anti-glare transition,
 /// and noon handlebar sunlight high-contrast mode.
@@ -71,6 +129,8 @@ public final class ThemeManager {
     public var enableOverspeedWarning: Bool { didSet { persist() } }
     public var overspeedToleranceKmh: Int { didSet { persist() } }         // 0, 5, 10 km/h
     public var cameraAlertDistanceMeters: Int { didSet { persist() } }     // 400, 600, 850 m
+    // New Req #16: Selectable Performance Mode (powerSaver / balanced / highRefresh)
+    public var performanceMode: NKPerformanceMode { didSet { persist() } }
 
     /// Automatically driven by `SensorFusionActor` / `NavSessionActor` when entering `isTunnel == true`
     public private(set) var isTunnelDarkActive: Bool = false
@@ -107,6 +167,8 @@ public final class ThemeManager {
         self.overspeedToleranceKmh = tol
         let dist = UserDefaults.standard.object(forKey: "nknav.alert.cameraDistance") as? Int ?? 600
         self.cameraAlertDistanceMeters = dist > 0 ? dist : 600
+        self.performanceMode = UserDefaults.standard.string(forKey: "nknav.perf.mode")
+            .flatMap(NKPerformanceMode.init(rawValue:)) ?? .balanced
     }
 
     public func onVehicleModeChanged(_ vehicle: NKVehicleMode) {
@@ -169,6 +231,7 @@ public final class ThemeManager {
         UserDefaults.standard.set(overspeedToleranceKmh, forKey: "nknav.alert.overspeedTolerance")
         UserDefaults.standard.set(overspeedToleranceKmh, forKey: "nknav.alert.overspeedToleranceV2")
         UserDefaults.standard.set(cameraAlertDistanceMeters, forKey: "nknav.alert.cameraDistance")
+        UserDefaults.standard.set(performanceMode.rawValue, forKey: "nknav.perf.mode")
     }
 }
 

@@ -38,7 +38,9 @@ enum class ManeuverType : uint8_t {
     TwoStageLeftTurn = 9, // 台灣白牌機車兩段式左轉 (HookTurnInfo.dat)
     EnterRamp = 10,
     EnterTunnel = 11,
-    Arrive = 12
+    Arrive = 12,
+    EnterRampLeft = 13,   // Bug #28: 左側匝道 / 左出匯流
+    EnterRoundabout = 14  // Bug #28: 進入圓環
 };
 
 struct RouteStep {

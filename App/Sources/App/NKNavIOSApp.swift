@@ -182,6 +182,7 @@ public struct RootNavigationShellView: View {
             }
         }
         .task {
+            nav.setSceneActive(scenePhase == .active)
             await mapManager.checkAndMountExistingMap()
             if case .ready = mapManager.state {
                 nav.startBrowseLocationUpdates()
@@ -194,9 +195,13 @@ public struct RootNavigationShellView: View {
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
+            nav.setSceneActive(newPhase == .active)
             if newPhase == .active {
                 checkClipboardForSharedMapLink()
             }
+        }
+        .onChange(of: theme.performanceMode) { _, _ in
+            nav.refreshIdleTimerAndPerformanceMode()
         }
         .onOpenURL { url in
             handleIncomingURL(url)
@@ -244,6 +249,7 @@ public struct RootNavigationShellView: View {
                 destinationTitle: nav.destinationName,
                 approachingCameras: nav.approachingCameras,
                 theme: theme,
+                performanceMode: theme.performanceMode,
                 onLongPressCoordinate: { coord in
                     Task {
                         isFollowingMapCamera = true

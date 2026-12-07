@@ -79,6 +79,17 @@ public struct SettingsAndThemeSheetView: View {
                             subtitle: "\(theme.selectedPreset.rawValue) • 調色盤、手套模式與強光高對比"
                         )
                     }
+
+                    NavigationLink {
+                        PerformanceSettingsSubView(theme: theme, nav: nav)
+                    } label: {
+                        settingsCategoryRow(
+                            icon: "bolt.batteryblock.fill",
+                            tint: .orange,
+                            title: "效能與省電模式設定",
+                            subtitle: "\(theme.performanceMode.rawValue) • \(theme.performanceMode.shortDescription)"
+                        )
+                    }
                 }
 
                 Section("離線圖資與資料管理") {
@@ -263,7 +274,73 @@ private struct ThemeAppearanceSubView: View {
     }
 }
 
-// MARK: - Sub-Page 4: Offline Map & Local Backup Center
+// MARK: - Sub-Page 4: Performance & Power Profiles (Req #16)
+
+private struct PerformanceSettingsSubView: View {
+    @Bindable var theme: ThemeManager
+    @Bindable var nav: NavSessionController
+
+    var body: some View {
+        Form {
+            Section("選擇運作效能模式") {
+                Picker("效能模式", selection: $theme.performanceMode) {
+                    ForEach(NKPerformanceMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            Section("各模式實際更動項目說明") {
+                ForEach(NKPerformanceMode.allCases) { mode in
+                    let isSelected = (theme.performanceMode == mode)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(mode.rawValue)
+                                .font(.subheadline.bold())
+                                .foregroundStyle(isSelected ? theme.routeGlowColor : .primary)
+                            if mode == .balanced {
+                                Text("預設")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.secondary.opacity(0.2), in: Capsule())
+                            }
+                            Spacer()
+                            if isSelected {
+                                Label("目前使用中", systemImage: "checkmark.circle.fill")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(theme.routeGlowColor)
+                            }
+                        }
+
+                        ForEach(mode.detailedChangesSummary, id: \.self) { bullet in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text("•")
+                                    .foregroundStyle(isSelected ? theme.routeGlowColor : .secondary)
+                                Text(bullet)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        theme.performanceMode = mode
+                    }
+                }
+            }
+        }
+        .navigationTitle("效能與省電模式")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: theme.performanceMode) { _, _ in
+            nav.refreshIdleTimerAndPerformanceMode()
+        }
+    }
+}
+
+// MARK: - Sub-Page 5: Offline Map & Local Backup Center
 
 private struct MapAndBackupSubView: View {
     let mapManager: MapDataManager

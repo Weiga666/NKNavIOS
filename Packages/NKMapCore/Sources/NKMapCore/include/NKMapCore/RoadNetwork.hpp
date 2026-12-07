@@ -100,6 +100,11 @@ struct RouteJunctionMatch {
     size_t end_link_idx = 0;
 };
 
+struct LaneGuidanceResult {
+    uint8_t lane_count = 0;       // Total approach lanes (>=2 when multi-lane data exists)
+    uint8_t recommended_mask = 0; // Bit 0 = leftmost lane .. bit (lane_count-1) = rightmost lane
+};
+
 // Compact 28-byte in-memory road edge for sub-40ms full-Taiwan Bidirectional A*
 struct CompactLink {
     uint32_t u_node = 0;          // Unified global start node ID
@@ -221,6 +226,11 @@ public:
     std::string findJunctionImageForRoute(const std::vector<uint32_t>& route_links, size_t exit_idx) const;
     std::vector<RouteJunctionMatch> findAllJunctionMatchesForRoute(const std::vector<uint32_t>& route_links) const;
 
+    // Bug #29 Fix: Real LaneCon.dbz lane-connectivity query (returns {0, 0} when road has no multi-lane split)
+    LaneGuidanceResult queryLaneGuidance(uint32_t in_global_link,
+                                         const uint32_t* next_global_links,
+                                         size_t next_count) const;
+
     // Bug #11 Fix: Collect deduplicated traffic-light intersection TWD97 coordinates inside a bounding box
     std::vector<Twd97Coord> collectTrafficLightsInTwd97Box(const Twd97Box& box) const;
 
@@ -303,9 +313,16 @@ private:
     void loadMultiLinkNoTurns();
     void loadNetCameras();
     void buildSectionSpeedCorridors();
+    bool loadLaneCon(const std::filesystem::path& path, uint32_t total_links);
 
     FourKzVfs net_vfs_;
+    FourKzVfs lanecon_vfs_{64};
     uint32_t net_r_vfs_offset_ = 0;
+    std::vector<uint8_t> lc_bitset_;
+    std::vector<uint32_t> lc_midx_;
+    uint32_t lc_rec_cnt_ = 0;
+    uint64_t lc_rec_base_ = 0;
+    uint64_t lc_data_base_ = 0;
     std::vector<MeshMeta> meshes_;
     std::vector<CompactLink> links_;
     std::vector<GlobalNode> nodes_;

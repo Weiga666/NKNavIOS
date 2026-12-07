@@ -59,6 +59,12 @@ void RoadNetwork::close() {
     nodes_.clear();
     links_.clear();
     meshes_.clear();
+    lc_bitset_.clear();
+    lc_midx_.clear();
+    lc_rec_cnt_ = 0;
+    lc_rec_base_ = 0;
+    lc_data_base_ = 0;
+    lanecon_vfs_.close();
     net_vfs_.close();
 }
 
@@ -507,6 +513,8 @@ bool RoadNetwork::open(const std::filesystem::path& map_root_dir) {
 
     // Step 6 (Bug #16 & Item #11 Fix): Load link-bound net.camera & trace true Section Speed corridors
     loadNetCameras();
+    // Bug #29 Fix: Open real MAP/NET/LaneCon.dbz stream (loads ~192 KB header/bitset/index, LRU-caches 4 KB blocks on demand)
+    loadLaneCon(net_dir / "LaneCon.dbz", total_links);
     loaded_ = true;
     buildSectionSpeedCorridors();
     return true;
@@ -787,6 +795,180 @@ void RoadNetwork::buildSectionSpeedCorridors() {
             section_corridors_.push_back(std::move(corr));
         }
     }
+}
+
+bool RoadNetwork::loadLaneCon(const std::filesystem::path& path, uint32_t total_links) {
+    lc_bitset_.clear();
+    lc_midx_.clear();
+    lc_rec_cnt_ = 0;
+    lc_rec_base_ = 0;
+    lc_data_base_ = 0;
+    lanecon_vfs_.close();
+
+    if (!lanecon_vfs_.openRawStream(path)) {
+        return false;
+    }
+
+    uint32_t hdr[6]{};
+    if (!lanecon_vfs_.readBytes(0, hdr, sizeof(hdr))) {
+        lanecon_vfs_.close();
+        return false;
+    }
+    const uint32_t ver = hdr[0];
+    const uint32_t mcnt = hdr[1];
+    const uint32_t bit_bytes = hdr[2];
+    const uint32_t rec_cnt = hdr[3];
+    const uint32_t expected_bit_bytes = (total_links + 7u) >> 3;
+    if (ver < 100 || mcnt == 0 || mcnt != meshes_.size() || bit_bytes != expected_bit_bytes || rec_cnt == 0) {
+        lanecon_vfs_.close();
+        return false;
+    }
+
+    const uint64_t midx_off = (24ull + static_cast<uint64_t>(bit_bytes) + 3ull) & ~3ull;
+    const uint64_t rec_base = midx_off + static_cast<uint64_t>(mcnt + 1u) * 4ull;
+    const uint64_t data_base = rec_base + static_cast<uint64_t>(rec_cnt) * 6ull;
+    if (data_base > lanecon_vfs_.uncompressedSize()) {
+        lanecon_vfs_.close();
+        return false;
+    }
+
+    std::vector<uint8_t> bits(bit_bytes);
+    if (!lanecon_vfs_.readBytes(24, bits.data(), bits.size())) {
+        lanecon_vfs_.close();
+        return false;
+    }
+    std::vector<uint32_t> midx(static_cast<size_t>(mcnt) + 1u);
+    if (!lanecon_vfs_.readBytes(midx_off, midx.data(), midx.size() * 4u)) {
+        lanecon_vfs_.close();
+        return false;
+    }
+    if (midx.back() > rec_cnt) {
+        lanecon_vfs_.close();
+        return false;
+    }
+
+    lc_bitset_ = std::move(bits);
+    lc_midx_ = std::move(midx);
+    lc_rec_cnt_ = rec_cnt;
+    lc_rec_base_ = rec_base;
+    lc_data_base_ = data_base;
+    return true;
+}
+
+LaneGuidanceResult RoadNetwork::queryLaneGuidance(uint32_t in_global_link,
+                                                  const uint32_t* next_global_links,
+                                                  size_t next_count) const {
+    LaneGuidanceResult out{};
+    if (!lanecon_vfs_.isOpen() || next_global_links == nullptr || next_count == 0 ||
+        in_global_link >= links_.size()) {
+        return out;
+    }
+    const uint32_t bit_byte = in_global_link >> 3;
+    if (bit_byte >= lc_bitset_.size() || (lc_bitset_[bit_byte] & (1u << (in_global_link & 7u))) == 0) {
+        return out;
+    }
+
+    const auto& cl = links_[in_global_link];
+    const uint16_t mesh_id = cl.mesh_id;
+    const uint16_t target_lid = cl.local_link_id;
+    if (static_cast<size_t>(mesh_id) + 1u >= lc_midx_.size()) {
+        return out;
+    }
+
+    uint32_t lo = lc_midx_[mesh_id];
+    uint32_t hi = lc_midx_[static_cast<size_t>(mesh_id) + 1u];
+    if (lo >= hi || hi > lc_rec_cnt_) {
+        return out;
+    }
+
+    bool found = false;
+    uint32_t byte_off = 0;
+    uint8_t entry_cnt = 0;
+    while (lo < hi) {
+        const uint32_t mid = lo + ((hi - lo) >> 1);
+        uint8_t rec6[6]{};
+        if (!lanecon_vfs_.readBytes(lc_rec_base_ + static_cast<uint64_t>(mid) * 6ull, rec6, sizeof(rec6))) {
+            return out;
+        }
+        uint16_t lid = 0;
+        std::memcpy(&lid, rec6, 2);
+        if (lid == target_lid) {
+            uint32_t packed = 0;
+            std::memcpy(&packed, rec6 + 2, 4);
+            byte_off = packed >> 4;
+            entry_cnt = static_cast<uint8_t>(packed & 0x0Fu);
+            found = true;
+            break;
+        }
+        if (lid < target_lid) {
+            lo = mid + 1u;
+        } else {
+            hi = mid;
+        }
+    }
+    if (!found || entry_cnt == 0) {
+        return out;
+    }
+
+    uint64_t ptr = lc_data_base_ + static_cast<uint64_t>(byte_off);
+    uint8_t max_lanes = 0;
+    size_t best_match_len = 0;
+    uint8_t best_mask = 0;
+
+    for (uint8_t ei = 0; ei < entry_cnt; ++ei) {
+        uint8_t hdr4[4]{};
+        if (!lanecon_vfs_.readBytes(ptr, hdr4, 4)) break;
+        const uint8_t elen = hdr4[0];
+        if (elen < 4u || elen > 96u) break;
+
+        const uint8_t n_m = hdr4[1] >> 4;
+        const uint8_t start_lane = hdr4[1] & 0x0Fu;
+        const uint8_t n_p = hdr4[2] & 0x0Fu;
+        if (elen != 4u + n_m + n_p * 4u) break;
+
+        uint8_t body[96]{};
+        if (elen > 4u && !lanecon_vfs_.readBytes(ptr + 4ull, body, elen - 4u)) {
+            break;
+        }
+        ptr += static_cast<uint64_t>(elen);
+
+        if (n_m == 0 || start_lane + n_m > 8u) continue;
+        max_lanes = std::max<uint8_t>(max_lanes, static_cast<uint8_t>(start_lane + n_m));
+
+        size_t match_len = 0;
+        const size_t lim = std::min<size_t>(n_p, next_count);
+        for (size_t k = 0; k < lim; ++k) {
+            uint16_t pid_lid = 0, pid_mid = 0;
+            std::memcpy(&pid_lid, body + n_m + k * 4u, 2);
+            std::memcpy(&pid_mid, body + n_m + k * 4u + 2u, 2);
+            if (pid_mid >= meshes_.size() || pid_lid >= meshes_[pid_mid].link_count) {
+                break;
+            }
+            const uint32_t pgl = meshes_[pid_mid].global_link_base + pid_lid;
+            if (pgl != next_global_links[k]) {
+                break;
+            }
+            ++match_len;
+        }
+
+        if (match_len > 0) {
+            const uint8_t sub_mask = static_cast<uint8_t>(((1u << n_m) - 1u) << start_lane);
+            if (match_len > best_match_len) {
+                best_match_len = match_len;
+                best_mask = sub_mask;
+            } else if (match_len == best_match_len) {
+                best_mask |= sub_mask;
+            }
+        }
+    }
+
+    if (max_lanes < 2u || best_match_len == 0 || best_mask == 0u) {
+        return out;
+    }
+    const uint8_t full_mask = static_cast<uint8_t>((1u << max_lanes) - 1u);
+    out.lane_count = max_lanes;
+    out.recommended_mask = best_mask & full_mask;
+    return out;
 }
 
 std::string RoadNetwork::roadName(uint32_t rname_idx) const {

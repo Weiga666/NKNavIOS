@@ -24,6 +24,7 @@ public:
     explicit FourKzVfs(size_t blocks_per_shard = 256);
 
     bool open(const std::filesystem::path& dbz_path);
+    bool openRawStream(const std::filesystem::path& dbz_path);
     void close();
 
     bool isOpen() const noexcept { return file_.isOpen(); }

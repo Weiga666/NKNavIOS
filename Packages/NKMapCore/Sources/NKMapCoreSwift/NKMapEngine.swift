@@ -122,6 +122,8 @@ public enum NKManeuverKind: UInt8, Sendable, Codable {
     case enterRamp = 10
     case enterTunnel = 11
     case arrive = 12
+    case enterRampLeft = 13     // Bug #28: 左側匝道 / 左出匯流
+    case enterRoundabout = 14   // Bug #28: 進入圓環
 
     public var sfSymbolName: String {
         switch self {
@@ -135,7 +137,9 @@ public enum NKManeuverKind: UInt8, Sendable, Codable {
         case .sharpLeft: return "arrow.uturn.left"
         case .uTurn: return "arrow.uturn.down"
         case .twoStageLeftTurn: return "2.square.fill"
-        case .enterRamp: return "arrow.up.right.diamond.fill"
+        case .enterRamp: return "arrow.triangle.turn.up.right.diamond.fill"
+        case .enterRampLeft: return "arrow.turn.up.left"
+        case .enterRoundabout: return "arrow.triangle.2.circlepath"
         case .enterTunnel: return "road.lanes.curved.right"
         case .arrive: return "flag.checkered"
         }

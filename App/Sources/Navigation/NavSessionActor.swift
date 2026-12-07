@@ -52,6 +52,10 @@ public final class NavSessionController {
     private var lastRealHardwareSample: NKFusedTelemetrySample?
     private var lastParallelOptionsRefreshTimestamp: TimeInterval = 0
     private var lastParallelOptionsLinkID: UInt32?
+    // Req #15: Throttle nearby doorplate updates to at most once per 1.0 second
+    private var lastDoorplateUpdateTimestamp: TimeInterval = 0
+    // Bug #30 & Req #16: Track foreground scene state for idle timer vs performance profile
+    private var isAppForegroundActive: Bool = true
 
     // Active Route & Turn-by-Turn Guidance
     public private(set) var destinationName: String = ""
@@ -123,6 +127,21 @@ public final class NavSessionController {
                 await self.processTelemetrySample(sample)
             }
         }
+        refreshIdleTimerAndPerformanceMode()
+    }
+
+    public func setSceneActive(_ active: Bool) {
+        isAppForegroundActive = active
+        refreshIdleTimerAndPerformanceMode()
+    }
+
+    /// Bug #30 & Req #16 Fix: Keeps screen awake when cruising/navigating OR when foreground browsing
+    /// under `一般模式` / `高幀率模式`, while allowing idle sleep under `省電模式`.
+    public func refreshIdleTimerAndPerformanceMode() {
+        sensorFusion.setPerformanceMode(themeManager.performanceMode)
+        let keepAwake = isAppForegroundActive &&
+            (driveMode != .idle || themeManager.performanceMode.keepsScreenAwakeWhileIdleBrowsing)
+        UIApplication.shared.isIdleTimerDisabled = keepAwake
     }
 
     public static func makePreviewController(modelContainer: ModelContainer) -> NavSessionController {
@@ -151,6 +170,7 @@ public final class NavSessionController {
 
     /// Starts foreground GPS & heading updates immediately on map appear so the user's real location & road speed limit show right away.
     public func startBrowseLocationUpdates() {
+        refreshIdleTimerAndPerformanceMode()
         if driveMode == .idle {
             sensorFusion.startBrowseLocation()
         }
@@ -164,7 +184,7 @@ public final class NavSessionController {
     public func startCruiseRadarMode() {
         stopSimulation()
         driveMode = .cruiseRadar
-        UIApplication.shared.isIdleTimerDisabled = true
+        refreshIdleTimerAndPerformanceMode()
         sensorFusion.start()
         tripRecorder.beginTripIfNeeded(modeLabel: "純巡航測速", vehicle: preferences.vehicle, destinationTitle: nil)
         // Verified SOUND.GSD 700007 = 「請小心駕駛」
@@ -212,7 +232,7 @@ public final class NavSessionController {
 
         applyNewActiveRoute(route)
         driveMode = .activeNavigation
-        UIApplication.shared.isIdleTimerDisabled = true
+        refreshIdleTimerAndPerformanceMode()
 
         sensorFusion.start()
         tripRecorder.beginTripIfNeeded(modeLabel: "導航行程", vehicle: preferences.vehicle, destinationTitle: title)
@@ -264,18 +284,19 @@ public final class NavSessionController {
     public func stopSession() {
         stopSimulation(restoreRealLocation: false, playEndPrompt: false)
         audioManager.stopAllPlayback()
-        UIApplication.shared.isIdleTimerDisabled = false
         sensorFusion.stop()
         sensorFusion.clearManualLayerLock()
         tripRecorder.finishActiveTrip()
         NavLiveActivityController.shared.end()
         driveMode = .idle
+        refreshIdleTimerAndPerformanceMode()
         activeRoute = nil
         destinationCoordinate = nil
         destinationName = ""
         activePolylineSegmentIndex = 0
         activePolylineSegmentFraction = 0.0
         cumulativeRemainingMeters = []
+        lastDoorplateUpdateTimestamp = 0
         lastSpokenStepStage.removeAll()
         spokenCameraStages.removeAll()
         loadedJunctionImageName = nil
@@ -324,6 +345,7 @@ public final class NavSessionController {
         lastCommittedSnap = nil
         pendingSwitchLinkID = nil
         pendingSwitchCount = 0
+        lastDoorplateUpdateTimestamp = 0
 
         if let freshSnap = await routingClient.snapLocation(
             rawGPSCoordinate,
@@ -362,7 +384,8 @@ public final class NavSessionController {
         _ snap: NKRoadSnapInfo,
         isDeadReckoningInTunnel: Bool,
         speedKmh: Double,
-        travelHeadingFallback: Double? = nil
+        travelHeadingFallback: Double? = nil,
+        sampleTimestamp: TimeInterval = Date().timeIntervalSince1970
     ) {
         lastSnappedLinkID = snap.globalLinkID
         lastCommittedSnap = snap
@@ -376,7 +399,13 @@ public final class NavSessionController {
         }
         if !snap.roadName.isEmpty { currentRoadName = snap.roadName }
         currentLaneLabel = snap.laneLabel
-        currentNearbyDoorplate = snap.nearbyDoorplate
+        // Req #15 Fix: Update nearby doorplate at most once every 1.0 second to avoid rapid churn
+        if lastDoorplateUpdateTimestamp == 0 || (sampleTimestamp - lastDoorplateUpdateTimestamp) >= 1.0 {
+            if currentNearbyDoorplate != snap.nearbyDoorplate {
+                currentNearbyDoorplate = snap.nearbyDoorplate
+            }
+            lastDoorplateUpdateTimestamp = sampleTimestamp
+        }
         if snap.speedLimitKmh > 0 { currentSpeedLimitKmh = snap.speedLimitKmh }
         isOnElevatedRoad = snap.isElevated
         isInTunnel = snap.isTunnel
@@ -649,7 +678,8 @@ public final class NavSessionController {
                 snap,
                 isDeadReckoningInTunnel: sample.isDeadReckoningInTunnel,
                 speedKmh: sample.speedKmh,
-                travelHeadingFallback: effectiveHeadingHint
+                travelHeadingFallback: effectiveHeadingHint,
+                sampleTimestamp: sample.timestamp
             )
             // Item #5 Refinement: Keep parallel-lane availability lightly refreshed when switching links or every 2.5s
             if lastParallelOptionsLinkID != snap.globalLinkID || (sample.timestamp - lastParallelOptionsRefreshTimestamp) >= 2.5 {
@@ -823,7 +853,8 @@ public final class NavSessionController {
         let proj = Self.projectAlongPolyline(
             point: currentCoordinate,
             polyline: route.coordinates,
-            hintIndex: activePolylineSegmentIndex
+            hintIndex: activePolylineSegmentIndex,
+            headingDegrees: effectiveHeadingHint ?? currentHeading
         )
         activePolylineSegmentIndex = proj.segmentIndex
         activePolylineSegmentFraction = proj.segmentFraction
@@ -876,8 +907,14 @@ public final class NavSessionController {
             let step = route.steps[currentStepIndex]
             let radialDist = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
             let passedAlongPolyline = (proj.segmentIndex > step.polylineVertexIndex) ||
-                                      (proj.segmentIndex == step.polylineVertexIndex && proj.segmentFraction > 0.5)
-            if radialDist < 22.0 || passedAlongPolyline {
+                                      (proj.segmentIndex == step.polylineVertexIndex && proj.segmentFraction > 0.65)
+            // Bug #27 Fix: Never shortcut U-turns or hairpin turns radially before clearing the turn apex along the polyline!
+            let allowRadialShortcut = (step.maneuver != .uTurn &&
+                                       step.maneuver != .sharpLeft &&
+                                       step.maneuver != .sharpRight &&
+                                       proj.segmentIndex + 2 >= step.polylineVertexIndex &&
+                                       radialDist < 16.0)
+            if passedAlongPolyline || allowRadialShortcut {
                 currentStepIndex += 1
                 loadedJunctionImageName = nil
                 dismissedJunctionImageName = nil
@@ -926,10 +963,14 @@ public final class NavSessionController {
                 !isHighwayStep &&
                 step.maneuver != .arrive &&
                 step.maneuver != .enterRamp &&
+                step.maneuver != .enterRampLeft &&
                 step.maneuver != .enterTunnel
 
-            // New Req #11: Lane guidance phrase (e.g. 「行駛左側兩個車道」)
-            let laneText = Self.laneGuidanceText(laneCount: step.laneCount, mask: step.recommendedLaneMask)
+            // Bug #29 + New Req #11: Only speak lane guidance within final approach corridor where lane markings begin
+            let maxLaneVoiceDist: Double = isHighwayStep ? 650.0 : 380.0
+            let laneText = (distToStopLine <= maxLaneVoiceDist)
+                ? Self.laneGuidanceText(laneCount: step.laneCount, mask: step.recommendedLaneMask)
+                : nil
             let action1 = Self.turnActionSpeechText(for: step)
 
             // New Req #12: Detect close consecutive maneuver to chain with 「然後」 (e.g. 「在前方紅綠燈，請右轉，然後，請靠左進匝道」)
@@ -1166,10 +1207,20 @@ public final class NavSessionController {
         case 200009: return "請進入圓環"
         case 500504: return "請進入快車道"
         case 500505: return "請進入慢車道"
+        case 500500: return "請離開高速公路"
+        case 500501: return "請進入高速公路"
+        case 500502: return "請出匝道"
+        case 500503: return "請進入快速道路"
         case 500511: return "請靠右進匝道"
+        case 500518: return "請靠左離開高速公路"
+        case 500519: return "請靠右離開高速公路"
         case 500522: return "請靠左進匝道"
         case 500525: return "請左轉進匝道"
         case 500526: return "請右轉進匝道"
+        case 500529: return "請靠左進入快速道路"
+        case 500530: return "請靠右進入快速道路"
+        case 500533: return "請靠左進入高速公路"
+        case 500534: return "請靠右進入高速公路"
         default:
             switch step.maneuver {
             case .turnRight: return "請右轉"
@@ -1180,6 +1231,9 @@ public final class NavSessionController {
             case .sharpLeft: return "請轉左後方行駛"
             case .uTurn: return "請迴轉"
             case .twoStageLeftTurn: return "請兩段式左轉"
+            case .enterRamp: return "請靠右進入匝道"
+            case .enterRampLeft: return "請靠左進入匝道"
+            case .enterRoundabout: return "請進入圓環"
             default: return "請繼續行駛"
             }
         }
@@ -1223,23 +1277,37 @@ public final class NavSessionController {
     private static func projectAlongPolyline(
         point: CLLocationCoordinate2D,
         polyline: [CLLocationCoordinate2D],
-        hintIndex: Int
+        hintIndex: Int,
+        headingDegrees: Double? = nil
     ) -> PolylineProjection {
         let segCount = polyline.count - 1
-        let winStart = max(0, hintIndex - 5)
-        let winEnd = min(segCount - 1, hintIndex + 40)
+        // Bug #27 Fix: Keep forward search monotonic from `hintIndex` so parallel opposite legs at a U-turn
+        // never pull the active segment index backward and flicker!
+        let winStart = min(max(0, hintIndex), segCount - 1)
+        let winEnd = min(segCount - 1, winStart + 40)
 
-        let localBest = scanSegments(point: point, polyline: polyline, range: winStart...winEnd)
-        if localBest.perpendicularDistanceMeters <= 75.0 || segCount <= 45 {
+        let localBest = scanSegments(
+            point: point,
+            polyline: polyline,
+            range: winStart...winEnd,
+            headingDegrees: headingDegrees
+        )
+        if localBest.perpendicularDistanceMeters <= 78.0 || segCount <= 45 {
             return localBest
         }
-        return scanSegments(point: point, polyline: polyline, range: 0...(segCount - 1))
+        return scanSegments(
+            point: point,
+            polyline: polyline,
+            range: 0...(segCount - 1),
+            headingDegrees: headingDegrees
+        )
     }
 
     private static func scanSegments(
         point: CLLocationCoordinate2D,
         polyline: [CLLocationCoordinate2D],
-        range: ClosedRange<Int>
+        range: ClosedRange<Int>,
+        headingDegrees: Double? = nil
     ) -> PolylineProjection {
         let cosLat = cos(point.latitude * .pi / 180.0)
         let mPerLat = 111_132.0
@@ -1248,7 +1316,8 @@ public final class NavSessionController {
         var bestIdx = range.lowerBound
         var bestT = 0.0
         var bestSegLen = 0.0
-        var bestDist2 = Double.greatestFiniteMagnitude
+        var bestPerpDist = Double.greatestFiniteMagnitude
+        var bestScore = Double.greatestFiniteMagnitude
 
         for i in range {
             let a = polyline[i]
@@ -1262,19 +1331,35 @@ public final class NavSessionController {
             let len2 = vx * vx + vy * vy
             let t = (len2 > 1e-6) ? max(0.0, min(1.0, -(ax * vx + ay * vy) / len2)) : 0.0
             let px = ax + t * vx, py = ay + t * vy
-            let d2 = px * px + py * py
-            if d2 < bestDist2 {
-                bestDist2 = d2
+            let perpDist = hypot(px, py)
+            let segLen = sqrt(len2)
+
+            var headingPenalty = 0.0
+            if let hdg = headingDegrees, len2 > 0.25 {
+                let segBrg = bearingDegrees(from: a, to: b)
+                let diff = angleDifferenceDegrees(hdg, segBrg)
+                if diff > 95.0 {
+                    // Strongly reject opposite-direction return legs right across a U-turn median
+                    headingPenalty = 45.0 + (diff - 95.0) * 0.8
+                } else if diff > 50.0 {
+                    headingPenalty = (diff - 50.0) * 0.45
+                }
+            }
+
+            let score = perpDist + headingPenalty
+            if score < bestScore {
+                bestScore = score
+                bestPerpDist = perpDist
                 bestIdx = i
                 bestT = t
-                bestSegLen = sqrt(len2)
+                bestSegLen = segLen
             }
         }
         return PolylineProjection(
             segmentIndex: bestIdx,
             segmentFraction: bestT,
             segmentLengthMeters: bestSegLen,
-            perpendicularDistanceMeters: sqrt(bestDist2)
+            perpendicularDistanceMeters: bestPerpDist
         )
     }
 

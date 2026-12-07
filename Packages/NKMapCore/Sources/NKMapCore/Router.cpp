@@ -357,83 +357,72 @@ inline float turnTransitionPenaltySec(const RoadNetwork& net,
     return real_turn + routing_extra;
 }
 
-// New Req #11: Compute Naviking-style multi-lane guidance bitmask (bit 0 = leftmost .. bit N-1 = rightmost)
-// strictly respecting Taiwan scooter outer-lane rules (never guiding white-plate scooters into car-only inner lanes).
+// Bug #29 Fix: Real LaneCon.dbz lane-connectivity query (NO heuristic guessing!)
+// Only emits lane guidance when the road ACTUALLY splits into distinct approach lane directions
+// (recommended_mask != all_lanes) and strictly respects Taiwan scooter inner-lane prohibitions.
 inline std::pair<uint8_t, uint8_t> computeStepLaneGuidance(
-    const CompactLink& prev_cl,
-    const CompactLink& cur_cl,
+    const RoadNetwork& net,
+    const std::vector<uint32_t>& state_seq,
+    size_t step_idx,
     ManeuverType mtype,
-    uint32_t vcode,
     bool is_hook,
     bool has_fork,
-    VehicleType vt) noexcept {
-    uint8_t lanes = 0;
-    if (prev_cl.frc <= 1 || prev_cl.width_dm >= 5) {
-        lanes = (prev_cl.width_dm == 4 && prev_cl.frc > 1) ? 3u : 4u;
-    } else if (prev_cl.frc <= 4 && prev_cl.width_dm >= 3) {
-        lanes = 3u;
-    } else if (prev_cl.frc <= 4 && prev_cl.width_dm == 2) {
-        lanes = 2u;
-    } else if (prev_cl.frc <= 6 && prev_cl.width_dm >= 3) {
-        lanes = 2u;
-    }
-    if (lanes < 2u) return {0u, 0u};
-
-    const uint8_t rightmost_bit = static_cast<uint8_t>(1u << (lanes - 1u));
-    const uint8_t rightmost_two = static_cast<uint8_t>(rightmost_bit | (1u << (lanes - 2u)));
-    const uint8_t leftmost_bit = 0x01u;
-    const uint8_t leftmost_two = 0x03u;
-
-    if (is_hook || mtype == ManeuverType::TwoStageLeftTurn) {
-        return {lanes, rightmost_bit};
+    bool has_junction_img,
+    uint32_t vcode,
+    VehicleType vt) {
+    if (step_idx == 0 || step_idx >= state_seq.size()) return {0u, 0u};
+    if (mtype == ManeuverType::Depart || mtype == ManeuverType::Arrive) return {0u, 0u};
+    // Suppress on generic straight continuation unless there is a multi-branch fork or junction diagram
+    if (mtype == ManeuverType::Continue && !has_fork && !has_junction_img && vcode == 900003u) {
+        return {0u, 0u};
     }
 
-    const bool is_left_ramp = (vcode == 500522u || vcode == 500525u || vcode == 500529u || vcode == 500533u || vcode == 500518u);
-    const bool is_right_ramp = (vcode == 500511u || vcode == 500526u || vcode == 500530u || vcode == 500534u || vcode == 500519u);
+    uint32_t next_gls[6]{};
+    size_t next_cnt = 0;
+    for (size_t k = step_idx; k < state_seq.size() && next_cnt < 6u; ++k) {
+        next_gls[next_cnt++] = state_seq[k] >> 1;
+    }
 
-    if (mtype == ManeuverType::TurnLeft || mtype == ManeuverType::SharpLeft ||
-        mtype == ManeuverType::UTurn || is_left_ramp) {
-        if (vt == VehicleType::Scooter) {
-            // Never direct white-plate scooter into innermost fast lane on 3+ lane boulevards
-            return (lanes >= 3u) ? std::pair<uint8_t, uint8_t>{lanes, rightmost_bit}
-                                 : std::pair<uint8_t, uint8_t>{lanes, leftmost_bit};
+    const uint32_t prev_gl = state_seq[step_idx - 1] >> 1;
+    const auto& prev_cl = net.link(prev_gl);
+    LaneGuidanceResult lg = net.queryLaneGuidance(prev_gl, next_gls, next_cnt);
+
+    // If prev_cl is a short intersection box without its own LaneCon entry, walk back one link to the real approach
+    if (lg.lane_count < 2u && step_idx >= 2u &&
+        (prev_cl.length_m <= 28u || prev_cl.rawFacilityCode() == 11u)) {
+        uint32_t prev_next[6]{};
+        size_t pcnt = 0;
+        for (size_t k = step_idx - 1; k < state_seq.size() && pcnt < 6u; ++k) {
+            prev_next[pcnt++] = state_seq[k] >> 1;
         }
-        if (mtype == ManeuverType::SharpLeft || mtype == ManeuverType::UTurn) {
-            return {lanes, leftmost_bit};
+        lg = net.queryLaneGuidance(state_seq[step_idx - 2] >> 1, prev_next, pcnt);
+    }
+
+    if (lg.lane_count < 2u || lg.recommended_mask == 0u) {
+        return {0u, 0u};
+    }
+
+    const uint8_t full_mask = static_cast<uint8_t>((1u << lg.lane_count) - 1u);
+    uint8_t mask = lg.recommended_mask & full_mask;
+    if (mask == 0u || mask == full_mask) {
+        // When all lanes lead to the same route, hide lane bar (no lane choice required)
+        return {0u, 0u};
+    }
+
+    if (vt == VehicleType::Scooter) {
+        const uint8_t rightmost_bit = static_cast<uint8_t>(1u << (lg.lane_count - 1u));
+        if (is_hook || mtype == ManeuverType::TwoStageLeftTurn) {
+            return {lg.lane_count, rightmost_bit};
         }
-        if (lanes >= 3u && (cur_cl.width_dm >= 3 || cur_cl.frc <= 2 || is_left_ramp)) {
-            return {lanes, leftmost_two};
+        // On 3+ lane urban arterials (frc >= 2), strip illegal innermost fast lane bit (bit 0) for white-plate scooters
+        if (lg.lane_count >= 3u && prev_cl.frc >= 2u && (mask & 0x01u) != 0u) {
+            const uint8_t safe_mask = static_cast<uint8_t>(mask & ~uint8_t(0x01u));
+            if (safe_mask == 0u) return {0u, 0u};
+            mask = safe_mask;
         }
-        return {lanes, leftmost_bit};
     }
 
-    if (mtype == ManeuverType::TurnRight || mtype == ManeuverType::SharpRight || is_right_ramp) {
-        if (lanes >= 3u && mtype != ManeuverType::SharpRight &&
-            (cur_cl.width_dm >= 3 || cur_cl.frc <= 2 || is_right_ramp)) {
-            return {lanes, rightmost_two};
-        }
-        return {lanes, rightmost_bit};
-    }
-
-    if (mtype == ManeuverType::SlightLeft) {
-        if (vt == VehicleType::Scooter && lanes >= 3u) {
-            return {lanes, static_cast<uint8_t>(1u << (lanes - 2u))};
-        }
-        return (lanes >= 3u) ? std::pair<uint8_t, uint8_t>{lanes, leftmost_two}
-                             : std::pair<uint8_t, uint8_t>{lanes, leftmost_bit};
-    }
-
-    if (mtype == ManeuverType::SlightRight) {
-        return (lanes >= 3u) ? std::pair<uint8_t, uint8_t>{lanes, rightmost_two}
-                             : std::pair<uint8_t, uint8_t>{lanes, rightmost_bit};
-    }
-
-    if (mtype == ManeuverType::Continue && has_fork && lanes >= 3u) {
-        const uint8_t mid_mask = (lanes == 3u) ? 0x02u : 0x06u;
-        return {lanes, mid_mask};
-    }
-
-    return {0u, 0u};
+    return {lg.lane_count, mask};
 }
 
 } // namespace
@@ -1104,7 +1093,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
     // Pass 2: Build clean turn-by-turn steps with 22m chord bearings, fork checks, & traffic-light flags
     std::string cur_rname;
     size_t last_turn_vtx_idx = 0;
-    size_t consumed_connector_next_idx = std::numeric_limits<size_t>::max();
+    size_t consumed_until_idx = 0;
 
     for (size_t i = 0; i < n_links; ++i) {
         const uint32_t st = state_seq[i];
@@ -1134,22 +1123,29 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         const bool prev_forward_se = ((prev_st & 1u) == 0);
         const auto& prev_cl = prev_exists ? net_.link(prev_gl) : cl;
 
-        // Bug #20 Fix: Compute 22m lookback/lookahead chord bearings along route_twd97!
+        // Bug #20 & #28 Fix: Compute 22m lookback/lookahead chord bearings along route_twd97,
+        // peeking through up to 2 short wide-boulevard intersection connectors (<= 28m) so turn
+        // icons reflect the real outgoing corridor instead of an internal intersection box angle!
         double delta = 0.0;
         double prev_bearing = -1.0;
-        bool lookthrough_connector = false;
+        size_t lookthrough_end_idx = i;
         if (prev_exists) {
             prev_bearing = walkRouteChordBearing(route_twd97, step_vtx_idx, last_turn_vtx_idx, step_vtx_idx, false, 22.0);
             if (prev_bearing < 0.0) {
                 prev_bearing = polylineChordBearing(link_polys[i - 1], false, 22.0);
             }
-            // If this link is a short (<15m) intersection connector and another link follows, peek through it
-            // so the turn triggers cleanly at the intersection entry stop-line (Bug #19) without double-firing!
             size_t forward_limit = link_end_vtx[i];
-            if (cl.length_m <= 15 && i + 1 < n_links &&
-                (cl.rawFacilityCode() == 11 || rname.empty() || normalizeRoadBaseName(rname) == normalizeRoadBaseName(cur_rname))) {
+            if (cl.length_m <= 28u && !cl.isRamp() && !cl.isRoundabout() && i + 1 < n_links &&
+                (cl.rawFacilityCode() == 11u || rname.empty() || normalizeRoadBaseName(rname) == normalizeRoadBaseName(cur_rname))) {
+                lookthrough_end_idx = i + 1;
                 forward_limit = link_end_vtx[i + 1];
-                lookthrough_connector = true;
+                const auto& next_cl = net_.link(state_seq[i + 1] >> 1);
+                const std::string next_rname = net_.roadName(next_cl.rname_idx);
+                if (cl.length_m + next_cl.length_m <= 38u && !next_cl.isRamp() && !next_cl.isRoundabout() &&
+                    i + 2 < n_links && (next_cl.rawFacilityCode() == 11u || next_rname.empty())) {
+                    lookthrough_end_idx = i + 2;
+                    forward_limit = link_end_vtx[i + 2];
+                }
             }
             double cur_bearing = walkRouteChordBearing(route_twd97, step_vtx_idx, step_vtx_idx, forward_limit, true, 22.0);
             if (cur_bearing < 0.0) {
@@ -1168,7 +1164,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             opts.vehicle, opts.unlock_bigbike_freeway);
 
         // Suppress duplicate turn on the immediate exit link already accounted for via short connector lookthrough
-        const bool skip_dup_turn = (i == consumed_connector_next_idx);
+        const bool skip_dup_turn = (i <= consumed_until_idx);
         // Align turn thresholds with original Naviking make_snd_dir_by_angle (0x5ac52d: 30 deg = 0x1e straight deadband!)
         const bool significant_turn = !skip_dup_turn &&
             (std::abs(delta) >= 45.0 || (std::abs(delta) > 30.0 && (has_fork || base_name_changed)));
@@ -1216,27 +1212,60 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 mtype = ManeuverType::EnterTunnel;
                 vcode = cl.isUnderpass() ? 500201u : 500300u; // 請進入地下道 / 請進入隧道
             } else if (entered_roundabout) {
-                mtype = ManeuverType::Continue;
+                mtype = ManeuverType::EnterRoundabout;
                 vcode = 200009u; // 請進入圓環
             } else if (entered_freeway) {
-                mtype = ManeuverType::EnterRamp;
                 vcode = (delta < -35.0) ? 500533u : ((delta > 35.0) ? 500534u : 500501u); // 請進入高速公路
+                mtype = (delta < -15.0)
+                    ? ManeuverType::EnterRampLeft
+                    : ((!cl.isRamp() && !has_fork && std::abs(delta) <= 15.0)
+                           ? ManeuverType::Continue
+                           : ManeuverType::EnterRamp);
             } else if (exited_freeway) {
-                mtype = ManeuverType::EnterRamp;
                 vcode = (delta < -12.0) ? 500518u : ((delta > 12.0) ? 500519u : 500500u); // 請離開高速公路
+                mtype = (delta < -12.0)
+                    ? ManeuverType::EnterRampLeft
+                    : ((delta > 12.0 || cl.isRamp() || has_fork)
+                           ? ManeuverType::EnterRamp
+                           : ManeuverType::Continue);
             } else if (entered_expressway) {
-                mtype = ManeuverType::EnterRamp;
                 vcode = (delta < -35.0) ? 500529u : ((delta > 35.0) ? 500530u : 500503u); // 請進入快速道路
+                mtype = (delta < -15.0)
+                    ? ManeuverType::EnterRampLeft
+                    : ((!cl.isRamp() && !has_fork && std::abs(delta) <= 15.0)
+                           ? ManeuverType::Continue
+                           : ManeuverType::EnterRamp);
             } else if (entered_ramp) {
-                mtype = ManeuverType::EnterRamp;
-                if (delta > 40.0) vcode = 500526u;       // 請右轉進匝道
-                else if (delta < -40.0) vcode = 500525u; // 請左轉進匝道
-                else if (delta > 10.0) vcode = 500511u;  // 請靠右進匝道
-                else if (delta < -10.0) vcode = 500522u; // 請靠左進匝道
-                else vcode = 500502u;                    // 請出匝道
+                if (delta > 55.0) {
+                    mtype = ManeuverType::TurnRight;
+                    vcode = 500526u; // 請右轉進匝道
+                } else if (delta > 40.0) {
+                    mtype = ManeuverType::EnterRamp;
+                    vcode = 500526u; // 請右轉進匝道
+                } else if (delta < -55.0) {
+                    mtype = ManeuverType::TurnLeft;
+                    vcode = 500525u; // 請左轉進匝道
+                } else if (delta < -40.0) {
+                    mtype = ManeuverType::EnterRampLeft;
+                    vcode = 500525u; // 請左轉進匝道
+                } else if (delta > 10.0) {
+                    mtype = ManeuverType::EnterRamp;
+                    vcode = 500511u; // 請靠右進匝道
+                } else if (delta < -10.0) {
+                    mtype = ManeuverType::EnterRampLeft;
+                    vcode = 500522u; // 請靠左進匝道
+                } else {
+                    mtype = ManeuverType::EnterRamp;
+                    vcode = 500502u; // 請出匝道
+                }
             } else if (switched_fast_slow) {
-                mtype = delta >= 0.0 ? ManeuverType::SlightRight : ManeuverType::SlightLeft;
-                vcode = cl.isFastLane() ? 500504u : 500505u; // 請進入快車道 / 請進入慢車道
+                if (cl.isFastLane()) {
+                    mtype = (delta > 15.0) ? ManeuverType::SlightRight : ManeuverType::SlightLeft;
+                    vcode = 500504u; // 請進入快車道 (快車道在左側)
+                } else {
+                    mtype = (delta < -15.0) ? ManeuverType::SlightLeft : ManeuverType::SlightRight;
+                    vcode = 500505u; // 請進入慢車道 (慢車道在右側)
+                }
             } else if (!skip_dup_turn && std::abs(delta) >= 150.0) {
                 mtype = ManeuverType::UTurn;
                 vcode = 400300u; // 請迴轉
@@ -1260,16 +1289,16 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 vcode = 900007u; // 請往左前方行駛
             }
 
-            // If we peeked through a short intersection connector to emit this turn, display the destination road name
-            // of the exit link (i + 1) and suppress duplicate turn creation at i + 1!
+            // If we peeked through short intersection connector(s) to emit this turn, display the destination road
+            // name of lookthrough_end_idx and suppress duplicate turn creation for intermediate connector links!
             std::string display_rname = rname;
             uint8_t display_frc = cl.frc;
-            if (lookthrough_connector && vcode != 900003u && i + 1 < n_links) {
-                const auto& next_cl = net_.link(state_seq[i + 1] >> 1);
+            if (lookthrough_end_idx > i && vcode != 900003u && lookthrough_end_idx < n_links) {
+                const auto& next_cl = net_.link(state_seq[lookthrough_end_idx] >> 1);
                 const std::string next_rname = net_.roadName(next_cl.rname_idx);
                 if (!next_rname.empty()) display_rname = next_rname;
                 display_frc = next_cl.frc;
-                consumed_connector_next_idx = i + 1;
+                consumed_until_idx = lookthrough_end_idx;
             }
 
             if (vcode != 900003u) {
@@ -1277,7 +1306,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             }
             if (!display_rname.empty()) cur_rname = display_rname;
             const auto [step_lanes, step_lane_mask] = computeStepLaneGuidance(
-                prev_cl, cl, mtype, vcode, is_hook, has_fork, opts.vehicle);
+                net_, state_seq, i, mtype, is_hook, has_fork, !junc_img.empty(), vcode, opts.vehicle);
             res.steps.push_back({mtype, display_rname.empty() ? cur_rname : display_rname, junc_img, seg_dist, seg_dur,
                                  GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y),
                                  step_vtx_idx, vcode, cl.isElevated(), cl.isTunnel(),

@@ -41,6 +41,7 @@ public struct NKMapLibreView: View {
     public let destinationTitle: String?
     public let approachingCameras: [NKSpeedCameraAlert]
     public let theme: ThemeManager
+    public let performanceMode: NKPerformanceMode
     public var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
 
     public init(
@@ -60,6 +61,7 @@ public struct NKMapLibreView: View {
         destinationTitle: String? = nil,
         approachingCameras: [NKSpeedCameraAlert] = [],
         theme: ThemeManager,
+        performanceMode: NKPerformanceMode = .balanced,
         onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)? = nil
     ) {
         self.userCoordinate = userCoordinate
@@ -78,6 +80,7 @@ public struct NKMapLibreView: View {
         self.destinationTitle = destinationTitle
         self.approachingCameras = approachingCameras
         self.theme = theme
+        self.performanceMode = performanceMode
         self.onLongPressCoordinate = onLongPressCoordinate
     }
 
@@ -102,6 +105,7 @@ public struct NKMapLibreView: View {
             isDarkMap: theme.effectiveDarkMapMode,
             routeGlowHex: theme.effectiveRouteHex,
             highContrast: theme.isSunlightHighContrast,
+            performanceMode: performanceMode,
             onLongPressCoordinate: onLongPressCoordinate
         )
         .ignoresSafeArea()
@@ -169,6 +173,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
     let isDarkMap: Bool
     let routeGlowHex: String
     let highContrast: Bool
+    let performanceMode: NKPerformanceMode
     var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
 
     func makeCoordinator() -> Coordinator {
@@ -251,6 +256,11 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             context.coordinator.syncOverlaysIfNeeded(on: mapView)
         }
 
+        if context.coordinator.lastPerformanceMode != performanceMode {
+            context.coordinator.lastPerformanceMode = performanceMode
+            context.coordinator.applyThermalAwareFrameRate(to: mapView)
+        }
+
         // New Req #8 & Mod 7m1 & Req #13 & Bug #26: Feed smooth CADisplayLink vehicle & stabilized camera interpolator!
         context.coordinator.updateTargetTelemetry(
             coordinate: userCoordinate,
@@ -273,6 +283,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         var lastDark: Bool?
         var lastGlowHex: String?
         var lastHC: Bool?
+        var lastPerformanceMode: NKPerformanceMode?
         var isPausedForBackground: Bool = false
 
         private weak var mapViewRef: MLNMapView?
@@ -374,15 +385,27 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         }
 
         private func applyThermalFrameRateRange(to link: CADisplayLink) {
-            switch ProcessInfo.processInfo.thermalState {
-            case .nominal, .fair:
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-            case .serious:
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
-            case .critical:
+            let thermal = ProcessInfo.processInfo.thermalState
+            switch parent.performanceMode {
+            case .powerSaver:
                 link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
-            @unknown default:
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            case .balanced:
+                if thermal == .serious || thermal == .critical {
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+                } else {
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+                }
+            case .highRefresh:
+                switch thermal {
+                case .nominal, .fair:
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                case .serious:
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+                case .critical:
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+                @unknown default:
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+                }
             }
         }
 
@@ -428,8 +451,18 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
                 updatePuckOverlay(on: mapView, coordinate: displayedCoordinate, heading: displayedHeading)
                 updateRouteOverlay(on: mapView, puckCoordinate: displayedCoordinate, force: true)
-                if isFollowing && mapView.bounds.width > 10 {
-                    let dur: TimeInterval = (jumpedBackToFollow || northUpChanged) ? 0.35 : 0.0
+                if (jumpedBackToFollow || northUpChanged) && isFollowing && mapView.bounds.width > 10 {
+                    recenterAnimationUntil = now + 0.50
+                    scheduleAnimatedCameraTransition(
+                        on: mapView,
+                        coordinate: displayedCoordinate,
+                        heading: displayedHeading,
+                        acrossDistance: smoothedAcrossDistance,
+                        pitch: smoothedPitch,
+                        isNorthUp: isNorthUp,
+                        duration: 0.44
+                    )
+                } else if isFollowing && mapView.bounds.width > 10 && now >= recenterAnimationUntil {
                     applyFollowingCamera(
                         on: mapView,
                         coordinate: displayedCoordinate,
@@ -437,9 +470,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                         acrossDistance: smoothedAcrossDistance,
                         pitch: smoothedPitch,
                         isNorthUp: isNorthUp,
-                        duration: dur
+                        duration: 0.0
                     )
-                    if dur > 0 { recenterAnimationUntil = now + dur + 0.03 }
                 }
                 return
             }
@@ -460,16 +492,45 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             }
 
             if (jumpedBackToFollow || (northUpChanged && isFollowing)) && mapView.bounds.width > 10 {
-                applyFollowingCamera(
+                recenterAnimationUntil = now + 0.50
+                scheduleAnimatedCameraTransition(
                     on: mapView,
                     coordinate: displayedCoordinate,
                     heading: displayedHeading,
                     acrossDistance: smoothedAcrossDistance,
                     pitch: smoothedPitch,
                     isNorthUp: isNorthUp,
-                    duration: 0.36
+                    duration: 0.44
                 )
-                recenterAnimationUntil = now + 0.39
+            }
+        }
+
+        // Req #13 Fix: Escape SwiftUI's layout CATransaction before calling MLNMapView.setCamera(withDuration:)
+        // so changing Compass mode or recentering ALWAYS performs a smooth 0.44s camera transition!
+        private func scheduleAnimatedCameraTransition(
+            on mapView: MLNMapView,
+            coordinate: CLLocationCoordinate2D,
+            heading: Double,
+            acrossDistance: CLLocationDistance,
+            pitch: CGFloat,
+            isNorthUp: Bool,
+            duration: TimeInterval
+        ) {
+            recenterTask?.cancel()
+            DispatchQueue.main.async { [weak self, weak mapView] in
+                guard let self, let mapView,
+                      !self.isPausedForBackground,
+                      UIApplication.shared.applicationState == .active,
+                      mapView.bounds.width > 10 else { return }
+                self.applyFollowingCamera(
+                    on: mapView,
+                    coordinate: coordinate,
+                    heading: heading,
+                    acrossDistance: acrossDistance,
+                    pitch: pitch,
+                    isNorthUp: isNorthUp,
+                    duration: duration
+                )
             }
         }
 
@@ -498,7 +559,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 heading: effectiveHeading
             )
             if duration > 0.01 {
-                mapView.setCamera(cam, withDuration: duration, animationTimingFunction: nil)
+                let timing = CAMediaTimingFunction(name: .easeInEaseOut)
+                mapView.setCamera(cam, withDuration: duration, animationTimingFunction: timing)
             } else {
                 mapView.setCamera(cam, animated: false)
             }
@@ -632,15 +694,27 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             if let dl = displayLink {
                 applyThermalFrameRateRange(to: dl)
             }
-            switch ProcessInfo.processInfo.thermalState {
-            case .nominal, .fair:
-                mapView.preferredFramesPerSecond = .maximum // 120Hz ProMotion
-            case .serious:
-                mapView.preferredFramesPerSecond = .default // 60Hz thermal step-down
-            case .critical:
-                mapView.preferredFramesPerSecond = .lowPower // 30Hz emergency sun protection
-            @unknown default:
-                mapView.preferredFramesPerSecond = .default
+            let thermal = ProcessInfo.processInfo.thermalState
+            switch parent.performanceMode {
+            case .powerSaver:
+                mapView.preferredFramesPerSecond = .lowPower // 30 FPS 省電模式
+            case .balanced:
+                if thermal == .serious || thermal == .critical {
+                    mapView.preferredFramesPerSecond = .lowPower // 高溫降頻保護
+                } else {
+                    mapView.preferredFramesPerSecond = .default  // 60 FPS 一般模式
+                }
+            case .highRefresh:
+                switch thermal {
+                case .nominal, .fair:
+                    mapView.preferredFramesPerSecond = .maximum  // 120Hz ProMotion
+                case .serious:
+                    mapView.preferredFramesPerSecond = .default  // 60Hz thermal step-down
+                case .critical:
+                    mapView.preferredFramesPerSecond = .lowPower // 30Hz emergency sun protection
+                @unknown default:
+                    mapView.preferredFramesPerSecond = .default
+                }
             }
         }
 
@@ -665,7 +739,9 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 }
                 invalidateOverlayCache()
                 syncOverlaysIfNeeded(on: mapView, force: true)
-                if parent.isFollowingUser && !isPausedForBackground && CLLocationCoordinate2DIsValid(parent.userCoordinate) {
+                if parent.isFollowingUser && !isPausedForBackground &&
+                   CLLocationCoordinate2DIsValid(parent.userCoordinate) &&
+                   CACurrentMediaTime() >= recenterAnimationUntil {
                     let coord = hasInitialPosition ? displayedCoordinate : parent.userCoordinate
                     let hdg = hasInitialPosition ? displayedHeading : parent.userHeading
                     applyFollowingCamera(
@@ -859,11 +935,28 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             let polyShape: MLNShape?
             let fullCoords = parent.activeRouteCoordinates
             if fullCoords.count >= 2 {
-                let tailStart = min(max(0, parent.activeRouteSegmentIndex + 1), fullCoords.count - 1)
+                let segIdx = min(max(0, parent.activeRouteSegmentIndex), fullCoords.count - 2)
+                let tailStart = segIdx + 1
                 var remaining: [CLLocationCoordinate2D] = []
                 remaining.reserveCapacity(fullCoords.count - tailStart + 1)
                 if CLLocationCoordinate2DIsValid(puckCoordinate) && parent.activeRouteSegmentIndex < fullCoords.count - 1 {
-                    remaining.append(puckCoordinate)
+                    // Bug #27 Fix: Project `puckCoordinate` orthogonally onto segment [segIdx, segIdx+1]
+                    // so CADisplayLink lag near U-turn apexes never draws a flickering chord across the opposite leg!
+                    let a = fullCoords[segIdx]
+                    let b = fullCoords[segIdx + 1]
+                    let cosLat = cos(a.latitude * .pi / 180.0)
+                    let vx = (b.longitude - a.longitude) * cosLat
+                    let vy = (b.latitude - a.latitude)
+                    let len2 = vx * vx + vy * vy
+                    let px = (puckCoordinate.longitude - a.longitude) * cosLat
+                    let py = (puckCoordinate.latitude - a.latitude)
+                    let rawT = (len2 > 1e-12) ? ((px * vx + py * vy) / len2) : 0.0
+                    let t = min(1.0, max(0.0, rawT))
+                    let anchorCoord = CLLocationCoordinate2D(
+                        latitude: a.latitude + (b.latitude - a.latitude) * t,
+                        longitude: a.longitude + (b.longitude - a.longitude) * t
+                    )
+                    remaining.append(anchorCoord)
                     remaining.append(contentsOf: fullCoords[tailStart...])
                 } else {
                     remaining = Array(fullCoords[max(0, fullCoords.count - 2)...])

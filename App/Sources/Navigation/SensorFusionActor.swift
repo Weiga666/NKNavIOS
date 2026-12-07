@@ -52,6 +52,7 @@ public protocol NKTelemetryProviding: AnyObject {
     func startBrowseLocation()
     func start()
     func stop()
+    func setPerformanceMode(_ mode: NKPerformanceMode)
     func toggleElevatedSurfaceManualLock(currentlyElevated: Bool) -> NKRoadLayerLock
     func setManualLayerLock(_ lock: NKRoadLayerLock)
     func notifyParallelOverlapState(_ hasParallelOverlap: Bool)
@@ -70,6 +71,16 @@ public final class NKPreviewTelemetryService: NKTelemetryProviding {
     public func startBrowseLocation() {}
     public func start() {}
     public func stop() {}
+    public func setPerformanceMode(_ mode: NKPerformanceMode) {}
+
+    public func setPerformanceMode(_ mode: NKPerformanceMode) {
+        imuUpdateIntervalSeconds = mode.imuUpdateIntervalSeconds
+        #if canImport(CoreMotion)
+        if motionManager.isDeviceMotionActive {
+            motionManager.deviceMotionUpdateInterval = imuUpdateIntervalSeconds
+        }
+        #endif
+    }
 
     public func toggleElevatedSurfaceManualLock(currentlyElevated: Bool) -> NKRoadLayerLock {
         layerOverride = currentlyElevated ? .surfaceOnly : .elevatedOnly
@@ -128,6 +139,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
     public var tunnelReferenceHeadingDeg: Double?
 
     private var isLocationConfigured: Bool = false
+    private var imuUpdateIntervalSeconds: TimeInterval = NKPerformanceMode.balanced.imuUpdateIntervalSeconds
     private let motionQueue: OperationQueue = {
         let q = OperationQueue()
         q.name = "com.nknav.coremotion"
@@ -218,7 +230,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         }
 
         if motionManager.isDeviceMotionAvailable {
-            motionManager.deviceMotionUpdateInterval = 0.1 // 10Hz IMU fusion
+            motionManager.deviceMotionUpdateInterval = imuUpdateIntervalSeconds
             let queue = motionQueue
             Self.attachDeviceMotion(motionManager, queue: queue) { [weak self] rawPitch, yawRate, signedAccel in
                 Task { @MainActor [weak self] in
@@ -304,6 +316,15 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         #endif
         deadReckoningTask?.cancel()
         deadReckoningTask = nil
+    }
+
+    public func setPerformanceMode(_ mode: NKPerformanceMode) {
+        imuUpdateIntervalSeconds = mode.imuUpdateIntervalSeconds
+        #if canImport(CoreMotion)
+        if motionManager.isDeviceMotionActive {
+            motionManager.deviceMotionUpdateInterval = imuUpdateIntervalSeconds
+        }
+        #endif
     }
 
     public func toggleElevatedSurfaceManualLock(currentlyElevated: Bool) -> NKRoadLayerLock {

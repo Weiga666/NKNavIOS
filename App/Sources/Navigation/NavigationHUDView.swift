@@ -313,10 +313,13 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
                                 .font(compact ? .subheadline.bold() : .headline.bold())
                                 .lineLimit(1)
 
-                            if let laneHint = NavSessionController.laneGuidanceText(
-                                laneCount: step.laneCount,
-                                mask: step.recommendedLaneMask
-                            ) {
+                            let maxLaneDisplayMeters: Double = (step.roadFRC <= 1) ? 800.0 : 400.0
+                            if step.maneuver != .depart && step.maneuver != .arrive,
+                               nav.distanceToNextManeuverMeters <= maxLaneDisplayMeters,
+                               let laneHint = NavSessionController.laneGuidanceText(
+                                   laneCount: step.laneCount,
+                                   mask: step.recommendedLaneMask
+                               ) {
                                 Label(laneHint, systemImage: "road.lanes")
                                     .font(.caption2.weight(.bold))
                                     .padding(.horizontal, 7)
@@ -628,12 +631,12 @@ private struct EdgeActionIconRailView: View {
             }
 
             // 6. 指北針 (New Req #13: Toggles between North-Up and Heading-Up travel direction!)
+            // Note: Keep MLNMapView camera state updates OUTSIDE SwiftUI withAnimation transactions so MapLibre
+            // camera interpolation is never overridden by a SwiftUI CATransaction frame!
             Button {
                 collapseVehicleDrawerIfNeeded()
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.80)) {
-                    isNorthUpCamera.toggle()
-                    isFollowingMapCamera = true
-                }
+                isNorthUpCamera.toggle()
+                isFollowingMapCamera = true
             } label: {
                 ZStack(alignment: .topTrailing) {
                     VStack(spacing: 1) {
@@ -662,6 +665,7 @@ private struct EdgeActionIconRailView: View {
                         .strokeBorder(isNorthUpCamera ? Color.cyan.opacity(0.90) : Color.clear, lineWidth: 2.0)
                 )
                 .nkLiquidGlass(theme, cornerRadius: 16, prominent: isNorthUpCamera)
+                .animation(.spring(response: 0.32, dampingFraction: 0.82), value: isNorthUpCamera)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isNorthUpCamera ? "指北針：正北朝上，點擊切換回前進方向" : "指北針：朝向前進方向，點擊切換朝向正北")

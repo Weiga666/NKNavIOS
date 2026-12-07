@@ -21,7 +21,7 @@ void FourKzVfs::close() {
     file_.close();
 }
 
-bool FourKzVfs::open(const std::filesystem::path& dbz_path) {
+bool FourKzVfs::openRawStream(const std::filesystem::path& dbz_path) {
     close();
     if (!file_.open(dbz_path) || file_.size() < 0x28) {
         close();
@@ -47,6 +47,13 @@ bool FourKzVfs::open(const std::filesystem::path& dbz_path) {
         return false;
     }
     offset_table_ = reinterpret_cast<const uint32_t*>(p + 0x20);
+    return true;
+}
+
+bool FourKzVfs::open(const std::filesystem::path& dbz_path) {
+    if (!openRawStream(dbz_path)) {
+        return false;
+    }
 
     // Parse inner 40-byte VFS directory
     uint32_t vfs_hdr[2] = {0, 0};
