@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -257,7 +258,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
         private var renderedRouteID: UUID?
         private var lastTrimmedSegmentIndex: Int = -1
-        private var lastTrimmedRouteCoord = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+        private var lastTrimmedRouteCoord = kCLLocationCoordinate2DInvalid
         private var renderedDestinationLat: Double?
         private var renderedDestinationLon: Double?
         private var renderedCameraIDs: [Int32] = []
@@ -286,7 +287,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         func invalidateOverlayCache() {
             renderedRouteID = nil
             lastTrimmedSegmentIndex = -1
-            lastTrimmedRouteCoord = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+            lastTrimmedRouteCoord = kCLLocationCoordinate2DInvalid
             renderedDestinationLat = nil
             renderedDestinationLon = nil
             renderedCameraIDs = []
@@ -359,7 +360,9 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             let jumpedBackToFollow = isFollowing && !lastWasFollowingUser
             lastWasFollowingUser = isFollowing
 
-            let jumpDist = hasInitialPosition ? Self.planarDistanceMeters(displayedCoordinate, coordinate) : .greatestFiniteMagnitude
+            let jumpDist: Double = hasInitialPosition
+                ? Self.planarDistanceMeters(displayedCoordinate, coordinate)
+                : Double.greatestFiniteMagnitude
             if !hasInitialPosition || jumpDist > 85.0 {
                 // Initial fix or large jump (e.g. ending simulation and snapping back to real GPS): teleport cleanly!
                 hasInitialPosition = true

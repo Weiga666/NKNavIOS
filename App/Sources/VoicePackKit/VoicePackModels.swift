@@ -1,5 +1,9 @@
 import Foundation
 import AVFoundation
+#if canImport(AVFAudio)
+import AVFAudio
+#endif
+import Observation
 import NKMapCoreSwift
 #if canImport(ZIPFoundation)
 import ZIPFoundation
@@ -14,17 +18,17 @@ public struct NKCustomVoicePackManifest: Identifiable, Codable, Sendable, Equata
     public var slotFiles: [UInt32: String] = [:]
 }
 
+private enum NKQueuedAudioItem: Equatable {
+    case slot(UInt32)
+    case speech(String)
+}
+
 /// Manages custom `.nvpack` voice packs, automatic per-slot fallback to `MAP/SND/SOUND.GSD`,
 /// native `zh-TW` TTS for signalized traffic-light turn guidance (`800111`), urgent turn preemption,
 /// background music ducking (`.duckOthers`), and helmet Bluetooth intercom anti-clipping lead-in silence (`0~500ms`).
 @MainActor
 @Observable
 public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate {
-    private enum NKQueuedAudioItem: Equatable {
-        case slot(UInt32)
-        case speech(String)
-    }
-
     public private(set) var installedPacks: [NKCustomVoicePackManifest] = []
     public var activePackID: UUID? {
         didSet { UserDefaults.standard.set(activePackID?.uuidString, forKey: "nknav.voice.activePackID") }
@@ -35,11 +39,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
     public var isMuted: Bool = false
 
-    private var promptQueue: [NKQueuedAudioItem] = []
-    private var isPlayingQueue: Bool = false
-    private var activePlayer: AVAudioPlayer?
-    private var leadInPlayer: AVAudioPlayer?
-    private let speechSynthesizer = AVSpeechSynthesizer()
+    @ObservationIgnored private var promptQueue: [NKQueuedAudioItem] = []
+    @ObservationIgnored private var isPlayingQueue: Bool = false
+    @ObservationIgnored private var activePlayer: AVAudioPlayer?
+    @ObservationIgnored private var leadInPlayer: AVAudioPlayer?
+    @ObservationIgnored private let speechSynthesizer = AVSpeechSynthesizer()
 
     public static var voicePacksRootDirectory: URL {
         let dir = BackupManager.userDataDirectory.appendingPathComponent("VoicePacks", isDirectory: true)

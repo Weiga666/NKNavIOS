@@ -39,7 +39,7 @@ public enum NKVehicleMode: UInt8, Sendable, CaseIterable, Codable, Identifiable 
     }
 }
 
-public enum NKRoadLayerLock: UInt8, Sendable, Codable, Equatable {
+public enum NKRoadLayerLock: UInt8, Sendable, Codable, Equatable, Hashable {
     case automatic = 0
     case elevatedOnly = 1
     case surfaceOnly = 2

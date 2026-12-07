@@ -305,10 +305,9 @@ private struct UnifiedSpeedAndCameraClusterView: View {
         let tol = theme.overspeedToleranceKmh
         let isOverspeed = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > (effectiveLimit + tol)
         // New Req #9 Fix: Strictly honor user overspeed grace tolerance (default +10 km/h) instead of C++ 0-tolerance flag!
-        let isCamOverspeed = theme.enableOverspeedWarning &&
-            (activeCam != nil) &&
-            activeCam!.speedLimitKmh > 0 &&
-            roundedSpeed > (activeCam!.speedLimitKmh + tol)
+        let isCamOverspeed = theme.enableOverspeedWarning && (activeCam.map { cam in
+            cam.speedLimitKmh > 0 && roundedSpeed > (cam.speedLimitKmh + tol)
+        } ?? false)
 
         HStack(spacing: 12) {
             // Left: Speedometer
@@ -543,13 +542,13 @@ private struct EdgeActionIconRailView: View {
                             .accessibilityLabel("切換至 \(mode.displayName) 模式")
                         }
                     }
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .top)
-                            .combined(with: .scale(scale: 0.78, anchor: .topTrailing))
-                            .combined(with: .opacity),
-                        removal: .move(edge: .top)
-                            .combined(with: .scale(scale: 0.85, anchor: .topTrailing))
-                            .combined(with: .opacity)
+                    .transition(AnyTransition.asymmetric(
+                        insertion: AnyTransition.move(edge: .top)
+                            .combined(with: AnyTransition.scale(scale: 0.78, anchor: .topTrailing))
+                            .combined(with: AnyTransition.opacity),
+                        removal: AnyTransition.move(edge: .top)
+                            .combined(with: AnyTransition.scale(scale: 0.85, anchor: .topTrailing))
+                            .combined(with: AnyTransition.opacity)
                     ))
                 }
             }
@@ -841,7 +840,7 @@ private struct CurrentRoadFooterStripView: View {
         withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
             showNoParallelToast = true
         }
-        toastDismissTask = Task { @MainActor in
+        toastDismissTask = Task {
             try? await Task.sleep(for: .seconds(2.2))
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.25)) {

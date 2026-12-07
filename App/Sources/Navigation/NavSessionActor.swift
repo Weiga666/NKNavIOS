@@ -973,22 +973,20 @@ public final class NavSessionController {
     }
 
     private static func distanceVoiceSlot(forMeters meters: Double) -> UInt32? {
-        switch meters {
-        case 1750...: return 302000 // 兩公里後
-        case 1250...: return 301500 // 一點五公里後
-        case 950...:  return 301000 // 一公里後
-        case 850...:  return 300900 // 九百公尺後
-        case 750...:  return 300800 // 八百公尺後
-        case 650...:  return 300700 // 七百公尺後
-        case 550...:  return 300600 // 六百公尺後
-        case 450...:  return 300500 // 五百公尺後
-        case 350...:  return 300400 // 四百公尺後
-        case 250...:  return 300300 // 三百公尺後
-        case 175...:  return 300220 // 兩百公尺後
-        case 125...:  return 300215 // 一百五十公尺後
-        case 70...:   return 300210 // 一百公尺後
-        default:      return nil
-        }
+        if meters >= 1750.0 { return 302000 } // 兩公里後
+        if meters >= 1250.0 { return 301500 } // 一點五公里後
+        if meters >= 950.0  { return 301000 } // 一公里後
+        if meters >= 850.0  { return 300900 } // 九百公尺後
+        if meters >= 750.0  { return 300800 } // 八百公尺後
+        if meters >= 650.0  { return 300700 } // 七百公尺後
+        if meters >= 550.0  { return 300600 } // 六百公尺後
+        if meters >= 450.0  { return 300500 } // 五百公尺後
+        if meters >= 350.0  { return 300400 } // 四百公尺後
+        if meters >= 250.0  { return 300300 } // 三百公尺後
+        if meters >= 175.0  { return 300220 } // 兩百公尺後
+        if meters >= 125.0  { return 300215 } // 一百五十公尺後
+        if meters >= 70.0   { return 300210 } // 一百公尺後
+        return nil
     }
 
     private static func midTurnDistanceVoiceSlot(forMeters meters: Double) -> UInt32? {

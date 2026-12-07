@@ -990,7 +990,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
     // Pass 2: Build clean turn-by-turn steps with 22m chord bearings, fork checks, & traffic-light flags
     std::string cur_rname;
     size_t last_turn_vtx_idx = 0;
-    size_t consumed_connector_next_idx = SIZE_MAX;
+    size_t consumed_connector_next_idx = std::numeric_limits<size_t>::max();
 
     for (size_t i = 0; i < n_links; ++i) {
         const uint32_t st = state_seq[i];
