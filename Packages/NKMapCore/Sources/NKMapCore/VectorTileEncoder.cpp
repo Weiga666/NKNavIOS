@@ -742,6 +742,10 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
     const uint32_t cam_k_cat = cameras_layer.internKey("category");
     const uint32_t cam_k_spd = cameras_layer.internKey("speed_limit");
     const uint32_t cam_k_lbl = cameras_layer.internKey("label");
+    const uint32_t cam_k_id = cameras_layer.internKey("camera_id");
+    const uint32_t cam_k_type = cameras_layer.internKey("cam_type");
+    const uint32_t cam_k_extra = cameras_layer.internKey("extra_length");
+    const uint32_t cam_k_road = cameras_layer.internKey("road_name");
     const uint32_t tl_k_kind = lights_layer.internKey("kind");
 
     // Bug #8 Fix: Expand query bounding box by the exact 256px MVT guard-band ratio in TWD97 meters
@@ -1221,7 +1225,11 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                 const std::vector<uint32_t> tags = {
                     cam_k_cat, cameras_layer.internInt(cat),
                     cam_k_spd, cameras_layer.internInt(static_cast<int64_t>(cam.speed_limit_kmh)),
-                    cam_k_lbl, cameras_layer.internString(lbl)
+                    cam_k_lbl, cameras_layer.internString(lbl),
+                    cam_k_id, cameras_layer.internInt(static_cast<int64_t>(cam.camera_id)),
+                    cam_k_type, cameras_layer.internInt(static_cast<int64_t>(cam.cam_type)),
+                    cam_k_extra, cameras_layer.internInt(static_cast<int64_t>(cam.zone_length_m)),
+                    cam_k_road, cameras_layer.internString(cam.road_name)
                 };
                 cameras_layer.addPointFeature(px, py, tags);
             }
@@ -1238,7 +1246,11 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                 const std::vector<uint32_t> tags = {
                     cam_k_cat, cameras_layer.internInt(static_cast<int64_t>(cam.category)),
                     cam_k_spd, cameras_layer.internInt(static_cast<int64_t>(cam.speed_limit_kmh)),
-                    cam_k_lbl, cameras_layer.internString(lbl)
+                    cam_k_lbl, cameras_layer.internString(lbl),
+                    cam_k_id, cameras_layer.internInt(static_cast<int64_t>(cam.camera_id)),
+                    cam_k_type, cameras_layer.internInt(static_cast<int64_t>(cam.cam_type)),
+                    cam_k_extra, cameras_layer.internInt(static_cast<int64_t>(cam.extra_length_m)),
+                    cam_k_road, cameras_layer.internString(cam.road_name)
                 };
                 cameras_layer.addPointFeature(px, py, tags);
             }

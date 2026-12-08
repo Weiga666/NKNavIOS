@@ -79,6 +79,8 @@ struct NetCameraRecord {
     uint8_t cam_type = 0;           // 0=Fixed, 1=Mobile, 2=Highway, 3=RedLight+Speed, 4=SectionStart, 5=SectionEnd, 6=Tech/RedLight
     uint8_t speed_limit_kmh = 0;
     bool forward_se = true;         // true: SE (u->v, dir_bit==1), false: ES (v->u, dir_bit==0)
+    int32_t end_camera_id = 0;      // Req #18: Matching Section Speed End Gate camera_id (0 if none)
+    std::string road_name;          // Req #20: Road name of links_[global_link_id]
 };
 
 // Item #11 Enhancement: Traced road-network corridor for a real Section Speed Enforcement zone (b12==4 -> b12==5)
@@ -188,6 +190,9 @@ struct RoadSnapResult {
     bool is_tunnel = false;
     bool has_parallel_elevated_or_surface = false; // Triggers Smart Liquid Glass [高架 ⇅ 平面] capsule!
     bool is_wrong_way = false; // Bug #25: True only if fallback snapped to an opposite-direction one-way carriageway
+    std::string route_number;      // Req #19: Numbered Taiwan highway/provincial/city route (e.g. "國道1號", "台61線") or ""
+    std::string route_direction;   // Req #19: Travel direction on numbered route ("北上", "南下", "東向", "西向") or ""
+    double route_mileage_km = -1.0; // Req #19: Interpolated RoadMileageInfo.dat km post (< 0 if unavailable)
 };
 
 class RoadNetwork {
@@ -239,6 +244,14 @@ public:
 
     // Bug #16 Fix: Collect net.camera records inside a TWD97 box for MVT camera layer
     std::vector<NetCameraRecord> collectNetCamerasInTwd97Box(const Twd97Box& box) const;
+    std::optional<NetCameraRecord> findNetCameraById(int32_t camera_id) const noexcept;
+
+    // Req #19: Highway mileage marker lookup & numbered route badge/direction helpers
+    double lookupMileageKm(uint32_t global_link_id, double fraction_along_link) const noexcept;
+    void deriveRouteNumberAndDirection(uint32_t global_link_id,
+                                       double travel_heading_deg,
+                                       std::string& out_route_number,
+                                       std::string& out_direction) const;
 
     // Bug #16 Fix: Strictly road-link & direction-bound approaching cameras along an active route
     std::vector<NetCameraMatch> findCamerasAlongRoute(
@@ -312,6 +325,7 @@ private:
     void loadTimeDomains();
     void loadMultiLinkNoTurns();
     void loadNetCameras();
+    void loadRoadMileages(const std::filesystem::path& path);
     void buildSectionSpeedCorridors();
     bool loadLaneCon(const std::filesystem::path& path, uint32_t total_links);
 
@@ -359,6 +373,13 @@ private:
 
     // Spatial 1km hash grid: key = ((int64_t)gx << 32) | (uint32_t)gy -> list of global_link_ids
     std::unordered_map<int64_t, std::vector<uint32_t>> spatial_grid_;
+
+    // Req #19: RoadMileageInfo.dat km posts keyed by global_link_id
+    struct RoadMileageMark {
+        float offset_from_u_m = 0.0f;
+        uint16_t km_mark = 0;
+    };
+    std::unordered_map<uint32_t, std::vector<RoadMileageMark>> road_mileages_;
 
     bool loaded_ = false;
 };

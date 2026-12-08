@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -21,6 +22,10 @@ struct SpeedCameraRecord {
     uint8_t speed_limit_kmh = 0;    // Speed limit in km/h (0 = non-speed tech enforcement, e.g. red light)
     uint16_t extra_length_m = 0;    // Warning / section zone length hint from pNavi_sl.cpf +0x14
     uint8_t category = 0;           // 5=Fixed/Tech, 1=Mobile, 2=Section/Highway enforcement
+    uint8_t cam_type = 0;           // Raw net.camera cam_type (4=SectionStart, 5=SectionEnd, 6=Tech, 3=RedLight+Speed)
+    uint32_t global_link_id = 0;    // Link-bound road ID from net.camera (0 if legacy pNavi_sl.cpf)
+    int32_t end_camera_id = 0;      // Req #18: Matching Section Speed End Gate camera_id (0 if none)
+    std::string road_name;          // Req #20: Street or highway name for detail view
 
     double enforcedHeadingDeg() const noexcept {
         return static_cast<double>(dir_code % 60u) * 6.0;

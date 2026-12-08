@@ -1,8 +1,69 @@
 #include "NKMapCore/NKMapCore.h"
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 
 namespace nkmap {
+
+namespace {
+// Req 19m1: Clean doorplate format ("6號", "68之10號") by stripping "鄰近" and any duplicated
+// road base name / section / overlapping lane/alley prefix already shown in road_name.
+std::string formatCleanDoorplate(const std::string& road_name, const std::string& raw_dp) {
+    if (raw_dp.empty()) return {};
+    std::string s = raw_dp;
+
+    auto trim = [](std::string& str) {
+        size_t b = 0;
+        while (b < str.size() && (str[b] == ' ' || str[b] == '\t' || str[b] == '\r' || str[b] == '\n')) ++b;
+        size_t e = str.size();
+        while (e > b && (str[e - 1] == ' ' || str[e - 1] == '\t' || str[e - 1] == '\r' || str[e - 1] == '\n')) --e;
+        str = str.substr(b, e - b);
+    };
+    trim(s);
+
+    const std::string near_prefix = "\xE9\x84\xB0\xE8\xBF\x91"; // 鄰近
+    if (s.rfind(near_prefix, 0) == 0) {
+        s.erase(0, near_prefix.size());
+        trim(s);
+    }
+
+    if (!road_name.empty()) {
+        std::string rclean = road_name;
+        for (const char* suf : {"(\xE5\xBF\xAB\xE8\xBB\x8A\xE9\x81\x93)", "(\xE6\x85\xA2\xE8\xBB\x8A\xE9\x81\x93)",
+                                "\xE5\xBF\xAB\xE8\xBB\x8A\xE9\x81\x93", "\xE6\x85\xA2\xE8\xBB\x8A\xE9\x81\x93"}) {
+            const size_t pos = rclean.find(suf);
+            if (pos != std::string::npos) rclean.erase(pos, std::strlen(suf));
+        }
+        trim(rclean);
+
+        if (!rclean.empty() && s.rfind(rclean, 0) == 0 && s.size() > rclean.size()) {
+            s.erase(0, rclean.size());
+        } else {
+            // Strip matching base road + optional 一段..十段 if duplicated in s
+            const char* sec_suf = "\xE6\xAE\xB5"; // 段
+            if (rclean.size() > 6 && s.rfind(rclean.substr(0, rclean.size() - 6), 0) == 0) {
+                const size_t sec_pos = s.find(sec_suf);
+                if (sec_pos != std::string::npos && sec_pos < 24) {
+                    s.erase(0, sec_pos + std::strlen(sec_suf));
+                }
+            }
+            // Strip leading duplicated X巷 or Y弄 if road_name already includes that exact X巷 / Y弄
+            for (const char* unit : {"\xE5\xB7\xB7", "\xE5\xBC\x84"}) { // 巷, 弄
+                const size_t ulen = std::strlen(unit);
+                const size_t p = s.find(unit);
+                if (p != std::string::npos && p > 0) {
+                    const std::string sub = s.substr(0, p + ulen);
+                    if (rclean.find(sub) != std::string::npos && s.size() > sub.size()) {
+                        s.erase(0, sub.size());
+                    }
+                }
+            }
+        }
+    }
+    trim(s);
+    return s;
+}
+} // namespace
 
 struct NKMapContext::Impl {
     RoadNetwork network;
@@ -124,12 +185,12 @@ RoadSnapResult NKMapContext::snapLocationWithContext(
 
             // Item #5 Enhancement: Sub-millisecond nearest doorplate lookup via addr.dbz -> net2hn + hn
             const double dist_from_u = res.fraction_along_link * static_cast<double>(lnk.length_m);
-            res.nearby_doorplate = impl_->search.findNearestDoorplateForLink(
+            std::string raw_dp = impl_->search.findNearestDoorplateForLink(
                 lnk.mesh_id, lnk.local_link_id, dist_from_u);
 
             // Fast-lane fallback: On Taiwan divided boulevards (仁愛路/敦化南路/羅斯福路), doorplates are
             // frequently attached to the parallel slow lane -> probe closest parallel same-name link within 55m!
-            if (res.nearby_doorplate.empty() && lnk.rname_idx != 0 && !lnk.isElevated()) {
+            if (raw_dp.empty() && lnk.rname_idx != 0 && !lnk.isElevated()) {
                 const auto parallels = impl_->network.findParallelSameNameLinks(
                     res.global_link_id, res.projected_pt.x, res.projected_pt.y, 55.0);
                 for (uint32_t pgl : parallels) {
@@ -146,10 +207,18 @@ RoadSnapResult NKMapContext::snapLocationWithContext(
                     std::string cand_dp = impl_->search.findNearestDoorplateForLink(
                         plnk.mesh_id, plnk.local_link_id, frac * static_cast<double>(plnk.length_m));
                     if (!cand_dp.empty()) {
-                        res.nearby_doorplate = std::move(cand_dp);
+                        raw_dp = std::move(cand_dp);
                         break;
                     }
                 }
+            }
+            res.nearby_doorplate = formatCleanDoorplate(res.road_name, raw_dp);
+
+            // Req #19: Populate numbered route badge, travel direction (北上/南下/東向/西向), & RoadMileageInfo km post
+            impl_->network.deriveRouteNumberAndDirection(
+                res.global_link_id, res.road_heading_deg, res.route_number, res.route_direction);
+            if (!res.route_number.empty()) {
+                res.route_mileage_km = impl_->network.lookupMileageKm(res.global_link_id, res.fraction_along_link);
             }
         }
         return res;
@@ -209,6 +278,10 @@ std::vector<ApproachingCameraAlert> convertNetCamerasToAlerts(
         rec.wgs84 = GeoProjection::twd97ToWgs84(rec.x, rec.y);
         rec.speed_limit_kmh = m.camera.speed_limit_kmh;
         rec.extra_length_m = m.camera.zone_length_m;
+        rec.cam_type = m.camera.cam_type;
+        rec.global_link_id = m.camera.global_link_id;
+        rec.end_camera_id = m.camera.end_camera_id;
+        rec.road_name = m.camera.road_name;
         // Map net.camera cam_type (b12) cleanly to unified NKNav camera categories:
         //   b12==4 -> category 2 (True Section Speed Start 區間測速起點)
         //   b12==3 -> category 3 (Red-Light + Speed 闖紅燈測速)
@@ -256,6 +329,48 @@ std::vector<ApproachingCameraAlert> NKMapContext::getApproachingCamerasAlongRout
     const auto matches = impl_->network.findCamerasAlongRoute(
         snapped_link_id, snapped_forward_se, fraction_along_link, route_links, start_route_idx, lookahead_m);
     return convertNetCamerasToAlerts(matches, speed_kmh);
+}
+
+SpeedCameraRecord NKMapContext::getCameraById(int32_t camera_id) const {
+    SpeedCameraRecord out{};
+    if (!impl_ || !impl_->open || camera_id <= 0) return out;
+    if (auto net_cam = impl_->network.findNetCameraById(camera_id)) {
+        out.camera_id = net_cam->camera_id;
+        out.x = static_cast<double>(net_cam->x);
+        out.y = static_cast<double>(net_cam->y);
+        out.wgs84 = GeoProjection::twd97ToWgs84(out.x, out.y);
+        out.speed_limit_kmh = net_cam->speed_limit_kmh;
+        out.extra_length_m = net_cam->zone_length_m;
+        out.cam_type = net_cam->cam_type;
+        out.global_link_id = net_cam->global_link_id;
+        out.end_camera_id = net_cam->end_camera_id;
+        out.road_name = net_cam->road_name;
+        switch (net_cam->cam_type) {
+            case 4:
+            case 5:
+                out.category = 2;
+                break;
+            case 3:
+                out.category = 3;
+                break;
+            case 6:
+                out.category = 6;
+                break;
+            case 1:
+                out.category = 1;
+                break;
+            default:
+                out.category = 5;
+                break;
+        }
+        return out;
+    }
+    const auto& cpf = impl_->cameras.allCameras();
+    const size_t idx = static_cast<size_t>(camera_id - 1);
+    if (idx < cpf.size() && cpf[idx].camera_id == camera_id) {
+        return cpf[idx];
+    }
+    return out;
 }
 
 std::vector<VirtualGatePassEvent> NKMapContext::evaluateVirtualGate(

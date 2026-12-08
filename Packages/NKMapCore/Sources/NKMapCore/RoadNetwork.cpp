@@ -55,6 +55,7 @@ void RoadNetwork::close() {
     cameras_by_state_.clear();
     camera_grid_.clear();
     section_corridors_.clear();
+    road_mileages_.clear();
     adj_edges_.clear();
     nodes_.clear();
     links_.clear();
@@ -515,6 +516,8 @@ bool RoadNetwork::open(const std::filesystem::path& map_root_dir) {
     loadNetCameras();
     // Bug #29 Fix: Open real MAP/NET/LaneCon.dbz stream (loads ~192 KB header/bitset/index, LRU-caches 4 KB blocks on demand)
     loadLaneCon(net_dir / "LaneCon.dbz", total_links);
+    // Req #19: Load real MAP/NET/RoadMileageInfo.dat highway mileage posts
+    loadRoadMileages(net_dir / "RoadMileageInfo.dat");
     loaded_ = true;
     buildSectionSpeedCorridors();
     return true;
@@ -660,6 +663,7 @@ void RoadNetwork::loadNetCameras() {
             rec.cam_type = b12;
             rec.speed_limit_kmh = spd;
             rec.forward_se = fwd_se;
+            rec.road_name = roadName(links_[gl].rname_idx);
 
             net_cameras_.push_back(rec);
             const uint32_t st = (gl << 1) | (fwd_se ? 0u : 1u);
@@ -792,8 +796,353 @@ void RoadNetwork::buildSectionSpeedCorridors() {
             const uint16_t clamped_len = static_cast<uint16_t>(std::clamp(real_len, 50.0, 65000.0));
             corr.length_m = clamped_len;
             start_cam.zone_length_m = clamped_len;
+            auto end_it = end_gate_by_state.find(found_end_st);
+            if (end_it != end_gate_by_state.end()) {
+                start_cam.end_camera_id = net_cameras_[end_it->second].camera_id;
+            }
             section_corridors_.push_back(std::move(corr));
         }
+    }
+}
+
+void RoadNetwork::loadRoadMileages(const std::filesystem::path& path) {
+    road_mileages_.clear();
+    MappedFile mf;
+    if (!mf.open(path) || mf.size() < 32) return;
+    const uint8_t* p = mf.data();
+    uint32_t cnt = 0, off = 0;
+    std::memcpy(&cnt, p + 0x18, 4);
+    std::memcpy(&off, p + 0x1C, 4);
+    if (cnt == 0 || off < 32 || static_cast<uint64_t>(off) + static_cast<uint64_t>(cnt) * 16ull > mf.size()) {
+        return;
+    }
+
+    road_mileages_.reserve(cnt / 2 + 16);
+    for (uint32_t i = 0; i < cnt; ++i) {
+        const uint8_t* rec = p + off + static_cast<size_t>(i) * 16u;
+        uint32_t mesh_id = 0, local_lid = 0, km_packed = 0;
+        float offset_m = 0.0f;
+        std::memcpy(&mesh_id, rec + 0, 4);
+        std::memcpy(&local_lid, rec + 4, 4);
+        std::memcpy(&offset_m, rec + 8, 4);
+        std::memcpy(&km_packed, rec + 12, 4);
+        const uint32_t km_mark = km_packed >> 16;
+        // Filter sentinel records (e.g. 3000) & invalid link bounds
+        if (km_mark >= 1000u || mesh_id >= meshes_.size() || local_lid >= meshes_[mesh_id].link_count) {
+            continue;
+        }
+        const uint32_t gl = meshes_[mesh_id].global_link_base + local_lid;
+        road_mileages_[gl].push_back({offset_m, static_cast<uint16_t>(km_mark)});
+    }
+    for (auto& [gl, vec] : road_mileages_) {
+        std::sort(vec.begin(), vec.end(), [](const RoadMileageMark& a, const RoadMileageMark& b) {
+            return a.offset_from_u_m < b.offset_from_u_m;
+        });
+    }
+}
+
+std::optional<NetCameraRecord> RoadNetwork::findNetCameraById(int32_t camera_id) const noexcept {
+    if (!loaded_ || camera_id <= 0) return std::nullopt;
+    const size_t idx = static_cast<size_t>(camera_id - 1);
+    if (idx < net_cameras_.size() && net_cameras_[idx].camera_id == camera_id) {
+        return net_cameras_[idx];
+    }
+    for (const auto& cam : net_cameras_) {
+        if (cam.camera_id == camera_id) return cam;
+    }
+    return std::nullopt;
+}
+
+double RoadNetwork::lookupMileageKm(uint32_t global_link_id, double fraction_along_link) const noexcept {
+    if (!loaded_ || road_mileages_.empty() || global_link_id >= links_.size()) return -1.0;
+    const auto& cur_cl = links_[global_link_id];
+    const double cur_off_m = std::clamp(fraction_along_link, 0.0, 1.0) * static_cast<double>(cur_cl.length_m);
+
+    // 1. Direct exact/interpolated lookup on current link
+    if (auto it = road_mileages_.find(global_link_id); it != road_mileages_.end() && !it->second.empty()) {
+        const auto& marks = it->second;
+        if (marks.size() >= 2) {
+            size_t idx = 0;
+            while (idx + 2 < marks.size() && cur_off_m > marks[idx + 1].offset_from_u_m) {
+                ++idx;
+            }
+            const double d_span = static_cast<double>(marks[idx + 1].offset_from_u_m - marks[idx].offset_from_u_m);
+            if (std::abs(d_span) > 1.0) {
+                const double t = (cur_off_m - marks[idx].offset_from_u_m) / d_span;
+                const double km = static_cast<double>(marks[idx].km_mark) +
+                                  t * static_cast<double>(static_cast<int32_t>(marks[idx + 1].km_mark) -
+                                                          static_cast<int32_t>(marks[idx].km_mark));
+                if (km >= 0.0 && km < 1000.0) return km;
+            }
+        }
+        // Single post on current link: look 1..4 hops SE and ES to establish mileage direction (+/-)
+        const auto& m0 = marks[0];
+        auto probeNeighborDir = [&](bool fwd_se) -> std::optional<double> {
+            uint32_t g = global_link_id;
+            bool se = fwd_se;
+            double acc = fwd_se ? (static_cast<double>(links_[g].length_m) - m0.offset_from_u_m)
+                                : static_cast<double>(m0.offset_from_u_m);
+            std::unordered_set<uint32_t> vis;
+            for (int hop = 0; hop < 5 && acc <= 4000.0; ++hop) {
+                vis.insert(g);
+                const auto& l = links_[g];
+                const uint32_t head = se ? l.v_node : l.u_node;
+                const uint32_t tail = se ? l.u_node : l.v_node;
+                const double brg = GeoProjection::planarBearingDeg(nodes_[tail].x, nodes_[tail].y,
+                                                                   nodes_[head].x, nodes_[head].y);
+                const auto& nd = nodes_[head];
+                uint32_t next_g = UINT32_MAX;
+                bool next_se = true;
+                double best_d = 50.0;
+                for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                    const auto& ed = adj_edges_[ei];
+                    if (ed.global_link_id == g || vis.count(ed.global_link_id) > 0) continue;
+                    const auto& ncl = links_[ed.global_link_id];
+                    if (ncl.isRamp() || ncl.frc != cur_cl.frc) continue;
+                    const double nbrg = GeoProjection::planarBearingDeg(
+                        nd.x, nd.y, nodes_[ed.to_node].x, nodes_[ed.to_node].y);
+                    const double ad = angleDiffDeg(brg, nbrg);
+                    if (ad < best_d) {
+                        best_d = ad;
+                        next_g = ed.global_link_id;
+                        next_se = ed.forward_se;
+                    }
+                }
+                if (next_g == UINT32_MAX) break;
+                const auto& nl = links_[next_g];
+                if (auto nit = road_mileages_.find(next_g); nit != road_mileages_.end() && !nit->second.empty()) {
+                    const auto& nm = next_se ? nit->second.front() : nit->second.back();
+                    const double delta_d = acc + (next_se ? nm.offset_from_u_m
+                                                          : (static_cast<double>(nl.length_m) - nm.offset_from_u_m));
+                    const int32_t dkm = static_cast<int32_t>(nm.km_mark) - static_cast<int32_t>(m0.km_mark);
+                    if (dkm != 0 && delta_d > 50.0) {
+                        const double slope = static_cast<double>(dkm) / delta_d; // km per meter
+                        const double signed_slope = fwd_se ? slope : -slope;
+                        return std::max(0.0, static_cast<double>(m0.km_mark) +
+                                             (cur_off_m - m0.offset_from_u_m) * signed_slope);
+                    }
+                }
+                acc += static_cast<double>(nl.length_m);
+                g = next_g;
+                se = next_se;
+            }
+            return std::nullopt;
+        };
+        if (auto k = probeNeighborDir(true)) return *k;
+        if (auto k = probeNeighborDir(false)) return *k;
+        return static_cast<double>(m0.km_mark);
+    }
+
+    // 2. Bounded corridor search (only on numbered trunk roads frc <= 2 & !isRamp) between 1km posts
+    if (cur_cl.frc > 2 || cur_cl.isRamp()) return -1.0;
+
+    auto findNearestPostAlong = [&](bool fwd_se) -> std::optional<std::pair<double, uint16_t>> {
+        uint32_t g = global_link_id;
+        bool se = fwd_se;
+        double acc = fwd_se ? (static_cast<double>(links_[g].length_m) - cur_off_m) : cur_off_m;
+        std::unordered_set<uint32_t> vis;
+        for (int hop = 0; hop < 6 && acc <= 2500.0; ++hop) {
+            vis.insert(g);
+            const auto& l = links_[g];
+            const uint32_t head = se ? l.v_node : l.u_node;
+            const uint32_t tail = se ? l.u_node : l.v_node;
+            const double brg = GeoProjection::planarBearingDeg(nodes_[tail].x, nodes_[tail].y,
+                                                               nodes_[head].x, nodes_[head].y);
+            const auto& nd = nodes_[head];
+            uint32_t next_g = UINT32_MAX;
+            bool next_se = true;
+            double best_d = 50.0;
+            for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                const auto& ed = adj_edges_[ei];
+                if (ed.global_link_id == g || vis.count(ed.global_link_id) > 0) continue;
+                const auto& ncl = links_[ed.global_link_id];
+                if (ncl.isRamp() || ncl.frc > 2) continue;
+                const double nbrg = GeoProjection::planarBearingDeg(
+                    nd.x, nd.y, nodes_[ed.to_node].x, nodes_[ed.to_node].y);
+                const double ad = angleDiffDeg(brg, nbrg);
+                if (ad < best_d) {
+                    best_d = ad;
+                    next_g = ed.global_link_id;
+                    next_se = ed.forward_se;
+                }
+            }
+            if (next_g == UINT32_MAX) break;
+            const auto& nl = links_[next_g];
+            if (auto nit = road_mileages_.find(next_g); nit != road_mileages_.end() && !nit->second.empty()) {
+                const auto& nm = next_se ? nit->second.front() : nit->second.back();
+                const double d_post = acc + (next_se ? nm.offset_from_u_m
+                                                     : (static_cast<double>(nl.length_m) - nm.offset_from_u_m));
+                return std::make_pair(d_post, nm.km_mark);
+            }
+            acc += static_cast<double>(nl.length_m);
+            g = next_g;
+            se = next_se;
+        }
+        return std::nullopt;
+    };
+
+    const auto fwd_post = findNearestPostAlong(true);
+    const auto bwd_post = findNearestPostAlong(false);
+    if (fwd_post.has_value() && bwd_post.has_value()) {
+        const double total_d = bwd_post->first + fwd_post->first;
+        if (total_d > 10.0 && std::abs(static_cast<int32_t>(fwd_post->second) -
+                                       static_cast<int32_t>(bwd_post->second)) <= 5) {
+            const double t = bwd_post->first / total_d;
+            return std::max(0.0, static_cast<double>(bwd_post->second) +
+                                 t * static_cast<double>(static_cast<int32_t>(fwd_post->second) -
+                                                         static_cast<int32_t>(bwd_post->second)));
+        }
+    }
+    return -1.0;
+}
+
+void RoadNetwork::deriveRouteNumberAndDirection(
+    uint32_t global_link_id,
+    double travel_heading_deg,
+    std::string& out_route_number,
+    std::string& out_direction) const {
+    out_route_number.clear();
+    out_direction.clear();
+    if (!loaded_ || global_link_id >= links_.size()) return;
+
+    auto extractNumberedRoute = [](const std::string& raw, int& out_num) -> std::string {
+        if (raw.empty()) return {};
+        // Normalize "臺" (\xE8\x87\xBA) -> "台" (\xE5\x8F\xB0)
+        std::string s = raw;
+        const std::string tai_trad = "\xE8\x87\xBA";
+        const std::string tai_simp = "\xE5\x8F\xB0";
+        for (size_t pos = 0; (pos = s.find(tai_trad, pos)) != std::string::npos;) {
+            s.replace(pos, tai_trad.size(), tai_simp);
+            pos += tai_simp.size();
+        }
+
+        auto isBranchSuffix = [&](size_t p, size_t& slen) -> bool {
+            static constexpr const char* kBranches[] = {
+                "\xE7\x94\xB2", "\xE4\xB9\x99", "\xE4\xB8\x99", "\xE4\xB8\x81" // 甲乙丙丁
+            };
+            for (const char* b : kBranches) {
+                const size_t bl = std::strlen(b);
+                if (s.compare(p, bl, b) == 0) { slen = bl; return true; }
+            }
+            slen = 0;
+            return false;
+        };
+
+        auto matchPrefix = [&](const char* prefix, const char* default_tail, bool is_fwy) -> std::string {
+            const size_t plen = std::strlen(prefix);
+            const size_t pos = s.find(prefix);
+            if (pos == std::string::npos) return {};
+            size_t dpos = pos + plen;
+            size_t dlen = 0;
+            while (dpos + dlen < s.size() && s[dpos + dlen] >= '0' && s[dpos + dlen] <= '9') {
+                ++dlen;
+            }
+            if (dlen == 0) return {};
+            out_num = std::atoi(s.substr(dpos, dlen).c_str());
+            size_t tail_pos = dpos + dlen;
+            size_t blen = 0;
+            std::string badge = std::string(prefix) + s.substr(dpos, dlen);
+            if (tail_pos < s.size() && isBranchSuffix(tail_pos, blen)) {
+                badge += s.substr(tail_pos, blen);
+                if (!is_fwy) badge += "\xE7\xB7\x9A"; // 線
+            } else {
+                const char* hao = "\xE8\x99\x9F";  // 號
+                const char* xian = "\xE7\xB7\x9A"; // 線
+                if (is_fwy || s.compare(tail_pos, std::strlen(hao), hao) == 0) {
+                    badge += hao;
+                } else if (s.compare(tail_pos, std::strlen(xian), xian) == 0) {
+                    badge += xian;
+                } else {
+                    badge += default_tail;
+                }
+            }
+            return badge;
+        };
+
+        if (auto r = matchPrefix("\xE5\x9C\x8B\xE9\x81\x93", "\xE8\x99\x9F", true); !r.empty()) return r;  // 國道
+        if (auto r = matchPrefix("\xE5\x8F\xB0", "\xE7\xB7\x9A", false); !r.empty()) return r;             // 台
+        if (auto r = matchPrefix("\xE5\xB8\x82\xE9\x81\x93", "\xE7\xB7\x9A", false); !r.empty()) return r; // 市道
+        if (auto r = matchPrefix("\xE7\xB8\xA3\xE9\x81\x93", "\xE7\xB7\x9A", false); !r.empty()) return r; // 縣道
+
+        struct NamedHwy { const char* substr; const char* code; int num; };
+        static constexpr NamedHwy kNamedHwys[] = {
+            {"\xE4\xB8\xAD\xE5\xB1\xB1\xE9\xAB\x98\xE9\x80\x9F\xE5\x85\xAC\xE8\xB7\xAF", "\xE5\x9C\x8B\xE9\x81\x93" "1\xE8\x99\x9F", 1}, // 中山高速公路
+            {"\xE6\xB1\x90\xE6\xAD\xA2\xE4\xBA\x94\xE8\x82\xA1\xE9\xAB\x98\xE6\x9E\xB6", "\xE5\x9C\x8B\xE9\x81\x93" "1\xE8\x99\x9F", 1}, // 汐止五股高架
+            {"\xE4\xBA\x94\xE8\x82\xA1\xE6\xA5\x8A\xE6\xA2\x85\xE9\xAB\x98\xE6\x9E\xB6", "\xE5\x9C\x8B\xE9\x81\x93" "1\xE8\x99\x9F", 1}, // 五股楊梅高架
+            {"\xE7\xA6\x8F\xE7\x88\xBE\xE6\x91\xA9\xE6\xB2\x99\xE9\xAB\x98\xE9\x80\x9F", "\xE5\x9C\x8B\xE9\x81\x93" "3\xE8\x99\x9F", 3}, // 福爾摩沙高速
+            {"\xE8\x94\xA3\xE6\xB8\xAD\xE6\xB0\xB4\xE9\xAB\x98\xE9\x80\x9F", "\xE5\x9C\x8B\xE9\x81\x93" "5\xE8\x99\x9F", 5},             // 蔣渭水高速
+            {"\xE6\xB0\xB4\xE6\xB2\x99\xE9\x80\xA3\xE9\xAB\x98\xE9\x80\x9F", "\xE5\x9C\x8B\xE9\x81\x93" "6\xE8\x99\x9F", 6},             // 水沙連高速
+            {"\xE8\xA5\xBF\xE9\x83\xA8\xE6\xBF\xB1\xE6\xB5\xB7\xE5\xBF\xAB\xE9\x80\x9F", "\xE5\x8F\xB0" "61\xE7\xB7\x9A", 61},            // 西部濱海快速
+            {"\xE8\x90\xAC\xE9\x87\x8C\xE7\x91\x9E\xE6\xBF\xB1", "\xE5\x8F\xB0" "62\xE7\xB7\x9A", 62},                                    // 萬里瑞濱
+            {"\xE5\x85\xAB\xE9\x87\x8C\xE6\x96\xB0\xE5\xBA\x97", "\xE5\x8F\xB0" "64\xE7\xB7\x9A", 64},                                    // 八里新店
+            {"\xE4\xBA\x94\xE8\x82\xA1\xE5\x9C\x9F\xE5\x9F\x8E", "\xE5\x8F\xB0" "65\xE7\xB7\x9A", 65},                                    // 五股土城
+            {"\xE8\xA7\x80\xE9\x9F\xB3\xE5\xA4\xA7\xE6\xBA\xAA", "\xE5\x8F\xB0" "66\xE7\xB7\x9A", 66},                                    // 觀音大溪
+            {"\xE5\x8D\x97\xE5\xAF\xAE\xE7\xAB\xB9\xE6\x9D\xB1", "\xE5\x8F\xB0" "68\xE7\xB7\x9A", 68},                                    // 南寮竹東
+            {"\xE5\xBE\x8C\xE9\xBE\x8D\xE6\xB1\xB6\xE6\xB0\xB4", "\xE5\x8F\xB0" "72\xE7\xB7\x9A", 72},                                    // 後龍汶水
+            {"\xE5\xBF\xAB\xE5\xAE\x98\xE9\x9C\xA7\xE5\xB3\xB0", "\xE5\x8F\xB0" "74\xE7\xB7\x9A", 74},                                    // 快官霧峰
+            {"\xE5\xBD\xB0\xE6\xBF\xB1\xE5\x8F\xB0\xE4\xB8\xAD", "\xE5\x8F\xB0" "74\xE7\xB7\x9A", 74},                                    // 彰濱台中
+            {"\xE8\x8A\xB3\xE8\x8B\x91\xE8\x8D\x89\xE5\xB1\xAF", "\xE5\x8F\xB0" "76\xE7\xB7\x9A", 76},                                    // 芳苑草屯
+            {"\xE5\x8F\xB0\xE8\xA5\xBF\xE5\x8F\xA4\xE5\x9D\x91", "\xE5\x8F\xB0" "78\xE7\xB7\x9A", 78},                                    // 台西古坑
+            {"\xE6\x9D\xB1\xE7\x9F\xB3\xE5\x98\x89\xE7\xBE\xA9", "\xE5\x8F\xB0" "82\xE7\xB7\x9A", 82},                                    // 東石嘉義
+            {"\xE5\x8C\x97\xE9\x96\x80\xE7\x8E\x89\xE4\xBA\x95", "\xE5\x8F\xB0" "84\xE7\xB7\x9A", 84},                                    // 北門玉井
+            {"\xE5\x8F\xB0\xE5\x8D\x97\xE9\x97\x9C\xE5\xBB\x9F", "\xE5\x8F\xB0" "86\xE7\xB7\x9A", 86},                                    // 台南關廟
+            {"\xE9\xAB\x98\xE9\x9B\x84\xE6\xBD\xAE\xE5\xB7\x9E", "\xE5\x8F\xB0" "88\xE7\xB7\x9A", 88}                                     // 高雄潮州
+        };
+        for (const auto& nh : kNamedHwys) {
+            if (s.find(nh.substr) != std::string::npos) {
+                out_num = nh.num;
+                return nh.code;
+            }
+        }
+        return {};
+    };
+
+    int route_num = -1;
+    std::string found = extractNumberedRoute(roadName(links_[global_link_id].rname_idx), route_num);
+
+    // If driving on a highway tunnel/bridge link (e.g. 雪山隧道 on National 5), walk up to 4 mainline hops
+    const auto& cur_cl = links_[global_link_id];
+    if (found.empty() && cur_cl.frc <= 1 && !cur_cl.isRamp()) {
+        std::queue<std::pair<uint32_t, int>> q;
+        std::unordered_set<uint32_t> vis;
+        q.push({global_link_id, 0});
+        vis.insert(global_link_id);
+        while (!q.empty() && found.empty()) {
+            const auto [gl, depth] = q.front();
+            q.pop();
+            if (depth >= 4) continue;
+            const auto& cl = links_[gl];
+            const uint32_t ends[2] = {cl.u_node, cl.v_node};
+            for (uint32_t nd_id : ends) {
+                if (nd_id >= nodes_.size()) continue;
+                const auto& nd = nodes_[nd_id];
+                for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                    const uint32_t ngl = adj_edges_[ei].global_link_id;
+                    if (!vis.insert(ngl).second) continue;
+                    const auto& ncl = links_[ngl];
+                    if (ncl.frc > 1 || ncl.isRamp()) continue;
+                    std::string cand = extractNumberedRoute(roadName(ncl.rname_idx), route_num);
+                    if (!cand.empty()) {
+                        found = std::move(cand);
+                        break;
+                    }
+                    q.push({ngl, depth + 1});
+                }
+                if (!found.empty()) break;
+            }
+        }
+    }
+
+    if (found.empty()) return;
+    out_route_number = std::move(found);
+
+    // Taiwan MOTC numbering rule: odd routes run North-South, even routes run East-West
+    double hdg = std::fmod(travel_heading_deg, 360.0);
+    if (hdg < 0.0) hdg += 360.0;
+    if (route_num >= 0 && (route_num % 2) == 1) {
+        out_direction = (hdg < 90.0 || hdg >= 270.0) ? "\xE5\x8C\x97\xE4\xB8\x8A" : "\xE5\x8D\x97\xE4\xB8\x8B"; // 北上 / 南下
+    } else {
+        out_direction = (hdg < 180.0) ? "\xE6\x9D\xB1\xE5\x90\x91" : "\xE8\xA5\xBF\xE5\x90\x91"; // 東向 / 西向
     }
 }
 

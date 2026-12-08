@@ -188,6 +188,8 @@ public struct NKRouteStep: Identifiable, Sendable {
     public let roadFRC: UInt8
     public let laneCount: UInt8
     public let recommendedLaneMask: UInt8
+    public let entersFastLane: Bool
+    public let entersSlowLane: Bool
 
     public init(
         maneuver: NKManeuverKind,
@@ -204,7 +206,9 @@ public struct NKRouteStep: Identifiable, Sendable {
         hasTrafficLight: Bool = false,
         roadFRC: UInt8 = 5,
         laneCount: UInt8 = 0,
-        recommendedLaneMask: UInt8 = 0
+        recommendedLaneMask: UInt8 = 0,
+        entersFastLane: Bool = false,
+        entersSlowLane: Bool = false
     ) {
         self.maneuver = maneuver
         self.roadName = roadName
@@ -221,6 +225,8 @@ public struct NKRouteStep: Identifiable, Sendable {
         self.roadFRC = roadFRC
         self.laneCount = laneCount
         self.recommendedLaneMask = recommendedLaneMask
+        self.entersFastLane = entersFastLane
+        self.entersSlowLane = entersSlowLane
     }
 }
 
@@ -281,6 +287,9 @@ public struct NKRoadSnapInfo: Sendable {
     public let isTunnel: Bool
     public let hasParallelElevatedOrSurface: Bool
     public let isWrongWay: Bool
+    public let routeNumber: String
+    public let routeDirection: String
+    public let routeMileageKm: Double?
 
     public init(
         globalLinkID: UInt32,
@@ -297,7 +306,10 @@ public struct NKRoadSnapInfo: Sendable {
         isElevated: Bool,
         isTunnel: Bool,
         hasParallelElevatedOrSurface: Bool,
-        isWrongWay: Bool = false
+        isWrongWay: Bool = false,
+        routeNumber: String = "",
+        routeDirection: String = "",
+        routeMileageKm: Double? = nil
     ) {
         self.globalLinkID = globalLinkID
         self.snappedCoordinate = snappedCoordinate
@@ -314,6 +326,9 @@ public struct NKRoadSnapInfo: Sendable {
         self.isTunnel = isTunnel
         self.hasParallelElevatedOrSurface = hasParallelElevatedOrSurface
         self.isWrongWay = isWrongWay
+        self.routeNumber = routeNumber
+        self.routeDirection = routeDirection
+        self.routeMileageKm = routeMileageKm
     }
 }
 
@@ -354,6 +369,38 @@ public struct NKSpeedCameraAlert: Identifiable, Sendable {
     public let extraZoneLengthMeters: Int
     public let isOverspeed: Bool
     public let overspeedDeltaKmh: Double
+    public let camType: UInt8
+    public let globalLinkID: UInt32
+    public let endCameraID: Int32
+    public let roadName: String
+
+    public init(
+        id: Int32,
+        coordinate: CLLocationCoordinate2D,
+        distanceMeters: Double,
+        speedLimitKmh: Int,
+        category: UInt8,
+        extraZoneLengthMeters: Int,
+        isOverspeed: Bool,
+        overspeedDeltaKmh: Double,
+        camType: UInt8 = 0,
+        globalLinkID: UInt32 = 0,
+        endCameraID: Int32 = 0,
+        roadName: String = ""
+    ) {
+        self.id = id
+        self.coordinate = coordinate
+        self.distanceMeters = distanceMeters
+        self.speedLimitKmh = speedLimitKmh
+        self.category = category
+        self.extraZoneLengthMeters = extraZoneLengthMeters
+        self.isOverspeed = isOverspeed
+        self.overspeedDeltaKmh = overspeedDeltaKmh
+        self.camType = camType
+        self.globalLinkID = globalLinkID
+        self.endCameraID = endCameraID
+        self.roadName = roadName
+    }
 
     public var categoryLabel: String {
         switch category {
@@ -363,6 +410,136 @@ public struct NKSpeedCameraAlert: Identifiable, Sendable {
         case 1: return "常有取締"
         default: return speedLimitKmh > 0 ? "固定測速" : "科技執法"
         }
+    }
+}
+
+/// Req #18: Active Section Speed Enforcement live tracking state.
+public struct NKSectionSpeedZoneState: Sendable, Equatable {
+    public let startCameraID: Int32
+    public let endCameraID: Int32
+    public let speedLimitKmh: Int
+    public let zoneLengthMeters: Int
+    public let roadName: String
+    public var traveledMeters: Double
+    public var elapsedSeconds: Double
+    public var averageSpeedKmh: Double
+    public var remainingMeters: Double
+    public let latitude: Double
+    public let longitude: Double
+
+    public var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    public init(
+        startCameraID: Int32,
+        endCameraID: Int32,
+        speedLimitKmh: Int,
+        zoneLengthMeters: Int,
+        roadName: String,
+        traveledMeters: Double,
+        elapsedSeconds: Double,
+        averageSpeedKmh: Double,
+        remainingMeters: Double,
+        coordinate: CLLocationCoordinate2D
+    ) {
+        self.startCameraID = startCameraID
+        self.endCameraID = endCameraID
+        self.speedLimitKmh = speedLimitKmh
+        self.zoneLengthMeters = zoneLengthMeters
+        self.roadName = roadName
+        self.traveledMeters = traveledMeters
+        self.elapsedSeconds = elapsedSeconds
+        self.averageSpeedKmh = averageSpeedKmh
+        self.remainingMeters = remainingMeters
+        self.latitude = coordinate.latitude
+        self.longitude = coordinate.longitude
+    }
+}
+
+/// Req #20: Detailed Speed Camera / Tech Enforcement info card shown when tapping map or HUD enforcement icon.
+public struct NKEnforcementDetailItem: Identifiable, Sendable, Equatable {
+    public let id: Int32
+    public let cameraID: Int32
+    public let category: UInt8
+    public let camType: UInt8
+    public let speedLimitKmh: Int
+    public let zoneLengthMeters: Int
+    public let roadName: String
+    public let distanceMeters: Double?
+    public let latitude: Double
+    public let longitude: Double
+    public let descriptionText: String
+
+    public var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    public var title: String {
+        switch category {
+        case 2: return "區間測速路段"
+        case 3: return "闖紅燈與越線測速"
+        case 6: return "科技執法設備"
+        case 1: return "常有移動式取締"
+        default: return speedLimitKmh > 0 ? "固定式測速照相" : "道路違規監測科技執法"
+        }
+    }
+
+    public init(
+        cameraID: Int32,
+        category: UInt8,
+        camType: UInt8 = 0,
+        speedLimitKmh: Int,
+        zoneLengthMeters: Int = 0,
+        roadName: String = "",
+        distanceMeters: Double? = nil,
+        coordinate: CLLocationCoordinate2D,
+        descriptionText: String? = nil
+    ) {
+        self.id = cameraID != 0 ? cameraID : Int32(clamping: Int((coordinate.latitude * 100_000).rounded()) ^ Int((coordinate.longitude * 100_000).rounded()))
+        self.cameraID = cameraID
+        self.category = category
+        self.camType = camType
+        self.speedLimitKmh = speedLimitKmh
+        self.zoneLengthMeters = zoneLengthMeters
+        self.roadName = roadName
+        self.distanceMeters = distanceMeters
+        self.latitude = coordinate.latitude
+        self.longitude = coordinate.longitude
+        self.descriptionText = descriptionText ?? Self.defaultDescription(
+            category: category,
+            camType: camType,
+            speedLimitKmh: speedLimitKmh,
+            zoneLengthMeters: zoneLengthMeters
+        )
+    }
+
+    public static func defaultDescription(
+        category: UInt8,
+        camType: UInt8,
+        speedLimitKmh: Int,
+        zoneLengthMeters: Int
+    ) -> String {
+        if category == 2 || camType == 4 || camType == 5 {
+            if zoneLengthMeters > 0 {
+                return "偵測路段平均車速（區間全長約 \(zoneLengthMeters) 公尺），請控制定速避免均速超標。"
+            }
+            return "區間平均車速執法起訖門架，計算通過起迄點之平均時速。"
+        }
+        if category == 3 || camType == 3 {
+            return speedLimitKmh > 0
+                ? "固定式闖紅燈及超速雙向感應取締（路口切勿搶黃燈與超越停止線）。"
+                : "路口闖紅燈、越線停等自動化照相取締點。"
+        }
+        if category == 6 || camType == 6 || speedLimitKmh == 0 {
+            return "AI 科技執法監測：自動辨識未禮讓行人、未依標誌標線轉彎、跨雙白線、違規停車等動態違規。"
+        }
+        if category == 1 {
+            return "常有警政移動式三腳架或巡邏測速取締熱區，請依速限平穩行駛。"
+        }
+        return speedLimitKmh > 0
+            ? "固定式測速桿，偵測行經車輛瞬時車速是否超過速限 \(speedLimitKmh) km/h。"
+            : "固定式執法攝影監測點，請依道路標線行駛。"
     }
 }
 
@@ -515,6 +692,8 @@ public protocol NKMapRoutingClient: Sendable {
     ) async -> [NKVirtualGateEvent]
 
     func junctionImagePngData(named name: String, underpass: Bool) async -> Data?
+
+    func cameraDetails(id: Int32) async -> NKEnforcementDetailItem?
 }
 
 public extension NKMapRoutingClient {
@@ -709,6 +888,19 @@ public struct NKPreviewMapRoutingClient: NKMapRoutingClient {
 
     public func junctionImagePngData(named name: String, underpass: Bool) async -> Data? {
         nil
+    }
+
+    public func cameraDetails(id: Int32) async -> NKEnforcementDetailItem? {
+        NKEnforcementDetailItem(
+            cameraID: id,
+            category: 5,
+            camType: 1,
+            speedLimitKmh: 50,
+            zoneLengthMeters: 0,
+            roadName: "仁愛路四段",
+            distanceMeters: nil,
+            coordinate: CLLocationCoordinate2D(latitude: 25.0375, longitude: 121.5498)
+        )
     }
 }
 
@@ -929,7 +1121,9 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                 hasTrafficLight: st.has_traffic_light,
                 roadFRC: st.road_frc,
                 laneCount: st.lane_count,
-                recommendedLaneMask: st.recommended_lane_mask
+                recommendedLaneMask: st.recommended_lane_mask,
+                entersFastLane: st.enters_fast_lane,
+                entersSlowLane: st.enters_slow_lane
             ))
         }
 
@@ -1083,7 +1277,10 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                 isElevated: snap.is_elevated,
                 isTunnel: snap.is_tunnel,
                 hasParallelElevatedOrSurface: snap.has_parallel_elevated_or_surface,
-                isWrongWay: snap.is_wrong_way
+                isWrongWay: snap.is_wrong_way,
+                routeNumber: String(snap.route_number),
+                routeDirection: String(snap.route_direction),
+                routeMileageKm: snap.route_mileage_km >= 0.0 ? snap.route_mileage_km : nil
             )
         }
     }
@@ -1208,6 +1405,41 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
 
     // MARK: - Direction-Filtered Speed Cameras & Virtual Gate (DEF-09)
 
+    private static func mapCameraAlert(_ a: nkmap.ApproachingCameraAlert) -> NKSpeedCameraAlert {
+        NKSpeedCameraAlert(
+            id: a.camera.camera_id,
+            coordinate: CLLocationCoordinate2D(latitude: a.camera.wgs84.lat, longitude: a.camera.wgs84.lon),
+            distanceMeters: a.distance_m,
+            speedLimitKmh: Int(a.camera.speed_limit_kmh),
+            category: a.camera.category,
+            extraZoneLengthMeters: Int(a.camera.extra_length_m),
+            isOverspeed: a.is_overspeed,
+            overspeedDeltaKmh: a.overspeed_kmh,
+            camType: a.camera.cam_type,
+            globalLinkID: a.camera.global_link_id,
+            endCameraID: a.camera.end_camera_id,
+            roadName: String(a.camera.road_name)
+        )
+    }
+
+    public func cameraDetails(id: Int32) async -> NKEnforcementDetailItem? {
+        await runConcurrentRead { [self] () -> NKEnforcementDetailItem? in
+            guard ctx.isOpen(), id != 0 else { return nil }
+            let cam = ctx.getCameraById(id)
+            guard cam.camera_id != 0 else { return nil }
+            return NKEnforcementDetailItem(
+                cameraID: cam.camera_id,
+                category: cam.category,
+                camType: cam.cam_type,
+                speedLimitKmh: Int(cam.speed_limit_kmh),
+                zoneLengthMeters: Int(cam.extra_length_m),
+                roadName: String(cam.road_name),
+                distanceMeters: nil,
+                coordinate: CLLocationCoordinate2D(latitude: cam.wgs84.lat, longitude: cam.wgs84.lon)
+            )
+        }
+    }
+
     public func approachingCameras(
         at coordinate: CLLocationCoordinate2D,
         headingDegrees: Double,
@@ -1221,17 +1453,7 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
             var out: [NKSpeedCameraAlert] = []
             out.reserveCapacity(vec.size())
             for i in 0..<vec.size() {
-                let a = vec[i]
-                out.append(NKSpeedCameraAlert(
-                    id: a.camera.camera_id,
-                    coordinate: CLLocationCoordinate2D(latitude: a.camera.wgs84.lat, longitude: a.camera.wgs84.lon),
-                    distanceMeters: a.distance_m,
-                    speedLimitKmh: Int(a.camera.speed_limit_kmh),
-                    category: a.camera.category,
-                    extraZoneLengthMeters: Int(a.camera.extra_length_m),
-                    isOverspeed: a.is_overspeed,
-                    overspeedDeltaKmh: a.overspeed_kmh
-                ))
+                out.append(Self.mapCameraAlert(vec[i]))
             }
             return out
         }
@@ -1252,17 +1474,7 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
             var out: [NKSpeedCameraAlert] = []
             out.reserveCapacity(vec.size())
             for i in 0..<vec.size() {
-                let a = vec[i]
-                out.append(NKSpeedCameraAlert(
-                    id: a.camera.camera_id,
-                    coordinate: CLLocationCoordinate2D(latitude: a.camera.wgs84.lat, longitude: a.camera.wgs84.lon),
-                    distanceMeters: a.distance_m,
-                    speedLimitKmh: Int(a.camera.speed_limit_kmh),
-                    category: a.camera.category,
-                    extraZoneLengthMeters: Int(a.camera.extra_length_m),
-                    isOverspeed: a.is_overspeed,
-                    overspeedDeltaKmh: a.overspeed_kmh
-                ))
+                out.append(Self.mapCameraAlert(vec[i]))
             }
             return out
         }
@@ -1292,17 +1504,7 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
             var out: [NKSpeedCameraAlert] = []
             out.reserveCapacity(vec.size())
             for i in 0..<vec.size() {
-                let a = vec[i]
-                out.append(NKSpeedCameraAlert(
-                    id: a.camera.camera_id,
-                    coordinate: CLLocationCoordinate2D(latitude: a.camera.wgs84.lat, longitude: a.camera.wgs84.lon),
-                    distanceMeters: a.distance_m,
-                    speedLimitKmh: Int(a.camera.speed_limit_kmh),
-                    category: a.camera.category,
-                    extraZoneLengthMeters: Int(a.camera.extra_length_m),
-                    isOverspeed: a.is_overspeed,
-                    overspeedDeltaKmh: a.overspeed_kmh
-                ))
+                out.append(Self.mapCameraAlert(vec[i]))
             }
             return out
         }

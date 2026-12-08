@@ -33,6 +33,9 @@ public final class NavSessionController {
     public private(set) var currentRoadName: String = "信義路五段"
     public private(set) var currentLaneLabel: String = ""
     public private(set) var currentNearbyDoorplate: String = ""
+    public private(set) var currentRouteNumber: String = ""
+    public private(set) var currentRouteDirection: String = ""
+    public private(set) var currentRouteMileageKm: Double? = nil
     public private(set) var currentSpeedLimitKmh: Int = 50
     public private(set) var isOnElevatedRoad: Bool = false
     public private(set) var isInTunnel: Bool = false
@@ -71,11 +74,17 @@ public final class NavSessionController {
     /// Pre-decoded once per ramp (`SWUI-01` Fix: avoids decoding 800x480 PNG inside SwiftUI `body` at 10Hz).
     public private(set) var activeJunctionImage: UIImage?
     public private(set) var approachingCameras: [NKSpeedCameraAlert] = []
+    public private(set) var activeSectionSpeedZone: NKSectionSpeedZoneState?
     public private(set) var destinationEtaWeather: NKDestinationWeatherSummary?
 
     private var loadedJunctionImageName: String?
     private var dismissedJunctionImageName: String?
     private var cumulativeRemainingMeters: [Double] = []
+    // Req #18: Section speed zone tracking
+    private var pendingSectionStartCam: NKSpeedCameraAlert?
+    private var sectionStartTimestamp: TimeInterval = 0
+    private var sectionTraveledMeters: Double = 0
+    private var sectionLastCoord: CLLocationCoordinate2D?
 
     // Off-route debounce & reroute guard (DEF-06)
     private var consecutiveOffRouteSamples: Int = 0
@@ -89,8 +98,10 @@ public final class NavSessionController {
     private var simDistanceAlongRouteMeters: Double = 0.0
     private var simTotalPolylineLengthMeters: Double = 0.0
 
-    // Dedup & Cooldown for spoken prompts (DEF-08, Bug #19, Bug #22, New Req #10)
+    // Dedup & Cooldown for spoken prompts (DEF-08, Bug #19, Bug #22, Bug #38)
+    private static let savedVehicleDefaultsKey = "nknav.prefs.selectedVehicle"
     private var lastSpokenStepStage: [Int: Int] = [:]
+    private var spokenStepPromptCount: [Int: Int] = [:]
     private var spokenCameraStages: [Int32: Int] = [:]
     private var lastOverspeedVoiceTimestamp: TimeInterval = 0
     private var previousSample: NKFusedTelemetrySample?
@@ -117,6 +128,15 @@ public final class NavSessionController {
         self.audioManager = audioManager
         self.tripRecorder = tripRecorder
         self.liveClient = liveClient
+
+        // Bug #37 Fix: Restore persisted vehicle mode across launches
+        if let savedRaw = UserDefaults.standard.string(forKey: Self.savedVehicleDefaultsKey),
+           let savedMode = NKVehicleMode(rawValue: savedRaw) {
+            self.preferences.vehicle = savedMode
+            if savedMode == .scooter {
+                self.preferences.avoidNarrowAlleys = false
+            }
+        }
 
         self.sensorFusion.onTelemetryUpdate = { [weak self] sample in
             Task { @MainActor [weak self] in
@@ -160,6 +180,7 @@ public final class NavSessionController {
     public func setVehicleMode(_ mode: NKVehicleMode) {
         preferences.vehicle = mode
         if mode == .scooter { preferences.avoidNarrowAlleys = false }
+        UserDefaults.standard.set(mode.rawValue, forKey: Self.savedVehicleDefaultsKey)
         themeManager.onVehicleModeChanged(mode)
         if driveMode == .activeNavigation, let dest = destinationCoordinate {
             Task { await startNavigation(to: dest, title: destinationName) }
@@ -263,6 +284,7 @@ public final class NavSessionController {
         activeRouteLinkIndex = 0
         consecutiveOffRouteSamples = 0
         lastSpokenStepStage.removeAll()
+        spokenStepPromptCount.removeAll()
         spokenCameraStages.removeAll()
         loadedJunctionImageName = nil
         dismissedJunctionImageName = nil
@@ -298,11 +320,20 @@ public final class NavSessionController {
         cumulativeRemainingMeters = []
         lastDoorplateUpdateTimestamp = 0
         lastSpokenStepStage.removeAll()
+        spokenStepPromptCount.removeAll()
         spokenCameraStages.removeAll()
         loadedJunctionImageName = nil
         dismissedJunctionImageName = nil
         activeJunctionImage = nil
         approachingCameras = []
+        activeSectionSpeedZone = nil
+        pendingSectionStartCam = nil
+        sectionStartTimestamp = 0
+        sectionTraveledMeters = 0
+        sectionLastCoord = nil
+        currentRouteNumber = ""
+        currentRouteDirection = ""
+        currentRouteMileageKm = nil
         destinationEtaWeather = nil
         showParallelLayerSwitchButton = false
         preferences.startLayer = .automatic
@@ -399,6 +430,9 @@ public final class NavSessionController {
         }
         if !snap.roadName.isEmpty { currentRoadName = snap.roadName }
         currentLaneLabel = snap.laneLabel
+        currentRouteNumber = snap.routeNumber
+        currentRouteDirection = snap.routeDirection
+        currentRouteMileageKm = snap.routeMileageKm
         // Req #15 Fix: Update nearby doorplate at most once every 1.0 second to avoid rapid churn
         if lastDoorplateUpdateTimestamp == 0 || (sampleTimestamp - lastDoorplateUpdateTimestamp) >= 1.0 {
             if currentNearbyDoorplate != snap.nearbyDoorplate {
@@ -432,7 +466,13 @@ public final class NavSessionController {
         activePolylineSegmentFraction = 0.0
         activeRouteLinkIndex = 0
         lastSpokenStepStage.removeAll()
+        spokenStepPromptCount.removeAll()
         spokenCameraStages.removeAll()
+        activeSectionSpeedZone = nil
+        pendingSectionStartCam = nil
+        sectionStartTimestamp = 0
+        sectionTraveledMeters = 0
+        sectionLastCoord = nil
         lastSnappedLinkID = nil
         lastCommittedSnap = nil
         pendingSwitchLinkID = nil
@@ -595,6 +635,18 @@ public final class NavSessionController {
             previousLinkID: lastSnappedLinkID,
             activeRouteLinkIDs: routeLinksForAffinity
         )
+        // Bug #33 Fix: If inferred elevation/lane lock yielded nil snap while automatic, retry with .automatic lock
+        if rawMatchedSnap == nil && sample.inferredLayerLock != .automatic && preferences.startLayer == .automatic {
+            rawMatchedSnap = await routingClient.snapLocation(
+                sample.coordinate,
+                headingDegrees: effectiveHeadingHint,
+                vehicle: preferences.vehicle,
+                layerLock: .automatic,
+                unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
+                previousLinkID: lastSnappedLinkID,
+                activeRouteLinkIDs: routeLinksForAffinity
+            )
+        }
         // If previous-link/route affinity accidentally contributed to a wrong-way snap, re-snap fresh without history
         if rawMatchedSnap?.isWrongWay == true && lastSnappedLinkID != nil {
             if let freshLegalSnap = await routingClient.snapLocation(
@@ -638,13 +690,18 @@ public final class NavSessionController {
                     effectiveSnap = candidate
                 }
             } else {
-                // Bug #17 Parallel-Road Debounce Gate: Require 3 consecutive consistent samples before switching
-                // to a topologically unconnected parallel road unless overwhelmingly closer!
+                // Bug #17 + Bug #33 Parallel-Road & Cruise Off-Road Debounce Gate: Require 3 consecutive consistent
+                // samples before switching to a topologically unconnected parallel road unless overwhelmingly closer!
                 let connected = await routingClient.areLinksConnected(prevID, candidate.globalLinkID)
                 if connected || (candidate.distanceMeters < 3.0 && prevSnap.distanceMeters > 14.0) {
                     pendingSwitchLinkID = nil
                     pendingSwitchCount = 0
                     effectiveSnap = candidate
+                } else if driveMode != .activeNavigation &&
+                          candidate.distanceMeters > 32.0 &&
+                          prevSnap.distanceMeters < 18.0 {
+                    // Bug #33 Fix: Ignore noisy off-road parallel jumps in cruise/browse while safely on current link
+                    effectiveSnap = prevSnap
                 } else {
                     let samePendingCorridor: Bool
                     if let pendingID = pendingSwitchLinkID {
@@ -693,7 +750,17 @@ public final class NavSessionController {
                     currentLinkID: snap.globalLinkID
                 )
             }
+        } else if let prevSnap = lastCommittedSnap,
+                  !sample.isDeadReckoningInTunnel,
+                  Self.planarApproxDistanceMeters(prevSnap.snappedCoordinate, sample.coordinate) <= 65.0 {
+            // Bug #33 Fix: Hold last road-matched position instead of flickering off-road during brief snap dropouts!
+            currentCoordinate = prevSnap.snappedCoordinate
+            if let fallback = effectiveHeadingHint {
+                currentHeading = fallback
+            }
         } else {
+            lastSnappedLinkID = nil
+            lastCommittedSnap = nil
             currentCoordinate = sample.coordinate
             if let fallback = effectiveHeadingHint {
                 currentHeading = fallback
@@ -765,7 +832,8 @@ public final class NavSessionController {
         if driveMode != .idle,
            themeManager.enableVoiceGuidance,
            let nearestCam = cams.first,
-           nearestCam.distanceMeters <= maxCamDist {
+           nearestCam.distanceMeters <= maxCamDist,
+           Self.shouldSpeakEnforcementAlert(for: nearestCam, snap: effectiveSnap) {
             let tol = Double(themeManager.overspeedToleranceKmh)
             let exceedsWithTol = nearestCam.speedLimitKmh > 0 &&
                 currentSpeedKmh > (Double(nearestCam.speedLimitKmh) + tol)
@@ -777,8 +845,7 @@ public final class NavSessionController {
             }
 
             let prevCamStage = spokenCameraStages[nearestCam.id] ?? 0
-            // Bug #22 Fix: Speak distance prefix + camera/enforcement type + speed limit!
-            // Stage 1: Initial announcement on entering alert window; Stage 2: Close ~200m reminder if initial alert was >= 420m.
+            // Bug #22 + Bug #38(2) Fix: HUD banner shows early; voice fires ONLY after entering enforced corridor!
             let shouldAnnounceFar = (prevCamStage == 0)
             let shouldAnnounceClose = (prevCamStage == 1 && nearestCam.distanceMeters <= 230.0 && nearestCam.distanceMeters >= 80.0)
 
@@ -812,8 +879,9 @@ public final class NavSessionController {
             }
         }
 
+        var gateEvents: [NKVirtualGateEvent] = []
         if let prev = previousSample, driveMode != .idle {
-            let gateEvents = await routingClient.evaluateVirtualGate(
+            gateEvents = await routingClient.evaluateVirtualGate(
                 from: prev.coordinate,
                 prevTime: prev.timestamp,
                 prevSpeedKmh: prev.speedKmh,
@@ -827,6 +895,12 @@ public final class NavSessionController {
                 virtualGateEvents: gateEvents
             )
         }
+        updateSectionSpeedZoneMonitor(
+            rawCams: rawCams,
+            gateEvents: gateEvents,
+            snap: effectiveSnap,
+            timestamp: sample.timestamp
+        )
         previousSample = sample
 
         // Update Dynamic Island & Lock Screen Live Activity in Cruise Radar mode too!
@@ -903,6 +977,8 @@ public final class NavSessionController {
         }
 
         guard !route.steps.isEmpty else { return }
+        let startStepIndex = currentStepIndex
+        var lastCompletedStep: NKRouteStep?
         while currentStepIndex + 1 < route.steps.count {
             let step = route.steps[currentStepIndex]
             let radialDist = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
@@ -915,6 +991,7 @@ public final class NavSessionController {
                                        proj.segmentIndex + 2 >= step.polylineVertexIndex &&
                                        radialDist < 16.0)
             if passedAlongPolyline || allowRadialShortcut {
+                lastCompletedStep = step
                 currentStepIndex += 1
                 loadedJunctionImageName = nil
                 dismissedJunctionImageName = nil
@@ -926,6 +1003,43 @@ public final class NavSessionController {
                 }
             } else {
                 break
+            }
+        }
+
+        // Bug #38 (1) Fix: Post-turn immediate preview of the NEXT maneuver ("在1.2公里後，靠左，上匝道")!
+        if currentStepIndex > startStepIndex,
+           themeManager.enableVoiceGuidance,
+           let prevDone = lastCompletedStep,
+           prevDone.maneuver != .depart,
+           prevDone.voiceSemanticCode != 900003,
+           currentStepIndex < route.steps.count {
+            let newStep = route.steps[currentStepIndex]
+            let existingCount = spokenStepPromptCount[currentStepIndex] ?? 0
+            if newStep.voiceSemanticCode != 900003,
+               newStep.maneuver != .depart,
+               existingCount == 0 {
+                let newStepVtx = min(newStep.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
+                let rawRemToNew: Double = (newStepVtx < cumulativeRemainingMeters.count)
+                    ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[newStepVtx])
+                    : Self.planarApproxDistanceMeters(currentCoordinate, newStep.coordinate)
+                let newIsHighway = (newStep.roadFRC <= 1)
+                let newStopOffset: Double = (newIsHighway || newStep.maneuver == .arrive) ? 0.0 : 14.0
+                let distToNew = max(0.0, rawRemToNew - newStopOffset)
+                let immediateThresh: Double = newIsHighway ? 150.0 : 52.0
+                let advanceThresh: Double = newIsHighway ? 800.0 : 300.0
+                if distToNew > immediateThresh {
+                    let postPhrase = Self.buildNextStepPostTurnPhrase(
+                        step: newStep,
+                        distanceMeters: distToNew,
+                        isHighway: newIsHighway
+                    )
+                    audioManager.enqueueGuidedTurnSpeech(postPhrase, urgent: false)
+                    if distToNew <= advanceThresh {
+                        // Already inside Stage 1 window: consume Stage 1 so only Immediate Execution remains (max 2 prompts)
+                        lastSpokenStepStage[currentStepIndex] = 1
+                        spokenStepPromptCount[currentStepIndex] = 1
+                    }
+                }
             }
         }
 
@@ -945,16 +1059,19 @@ public final class NavSessionController {
         let distToStopLine = max(0.0, rawDistToTurn - stopLineOffset - gpsLagPredictM)
         distanceToNextManeuverMeters = distToStopLine
 
-        // Bug #19, Mod 10m1, Req #11 & Req #12: Predictive voice timing compensating for GPS lag + Bluetooth wake + prompt duration!
+        // Bug #38 (1) + Req #17 Fix: Strict MAX 2 prompts per maneuver:
+        // Stage 1: Advance preview (<= 300m local / <= 800m highway); Stage 2: Immediate execution (~52m local / ~150m highway).
+        // Signalized turns strictly say 「在前方紅綠燈，…」 without duplicating Stages.
         let voiceLeadSeconds: Double = isHighwayStep ? 3.2 : 2.8
         let voiceDist = max(0.0, distToStopLine - speedMps * voiceLeadSeconds)
 
         let shouldSpeakStep = themeManager.enableVoiceGuidance && currentStepIndex > 0 && step.voiceSemanticCode != 900003
         if shouldSpeakStep {
             let prevStage = lastSpokenStepStage[currentStepIndex] ?? 0
-            let immediateThreshold: Double = isHighwayStep ? 90.0 : 58.0
+            let promptCount = spokenStepPromptCount[currentStepIndex] ?? 0
+            let immediateThreshold: Double = isHighwayStep ? 150.0 : 52.0
+            let advanceThreshold: Double = isHighwayStep ? 800.0 : 300.0
 
-            // Count signalized traffic-light vertices between current position and this maneuver vertex
             let tlCountAhead = route.trafficLightVertexIndices.reduce(0) { acc, vIdx in
                 (vIdx > proj.segmentIndex && vIdx <= step.polylineVertexIndex + 1) ? (acc + 1) : acc
             }
@@ -966,14 +1083,12 @@ public final class NavSessionController {
                 step.maneuver != .enterRampLeft &&
                 step.maneuver != .enterTunnel
 
-            // Bug #29 + New Req #11: Only speak lane guidance within final approach corridor where lane markings begin
-            let maxLaneVoiceDist: Double = isHighwayStep ? 650.0 : 380.0
+            let maxLaneVoiceDist: Double = isHighwayStep ? 700.0 : 300.0
             let laneText = (distToStopLine <= maxLaneVoiceDist)
                 ? Self.laneGuidanceText(laneCount: step.laneCount, mask: step.recommendedLaneMask)
                 : nil
             let action1 = Self.turnActionSpeechText(for: step)
 
-            // New Req #12: Detect close consecutive maneuver to chain with 「然後」 (e.g. 「在前方紅綠燈，請右轉，然後，請靠左進匝道」)
             let consecutiveNextStep: NKRouteStep? = {
                 let nextIdx = currentStepIndex + 1
                 guard nextIdx < route.steps.count else { return nil }
@@ -991,78 +1106,52 @@ public final class NavSessionController {
                 return (gapMeters <= maxGap) ? candidate : nil
             }()
 
-            if voiceDist <= immediateThreshold && distToStopLine > 6.0 {
-                // Stage 5: Immediate execution prompt (preempts any stale preview!)
-                if prevStage < 5 {
-                    lastSpokenStepStage[currentStepIndex] = 5
-                    if let nextSt = consecutiveNextStep {
-                        let action2 = Self.turnActionSpeechText(for: nextSt)
-                        audioManager.enqueueGuidedTurnSpeech("\(action1)，然後，\(action2)", urgent: true)
-                    } else {
-                        audioManager.enqueuePromptSequence([step.voiceSemanticCode], urgent: true)
-                    }
+            let actionWithLaneEntry: String = {
+                if let nextSt = consecutiveNextStep {
+                    let action2 = Self.turnActionSpeechText(for: nextSt)
+                    let nextLaneEntry = Self.laneEntrySuffix(for: nextSt).map { "，然後，\($0)" } ?? ""
+                    return "\(action1)，然後，\(action2)\(nextLaneEntry)"
+                } else {
+                    let curLaneEntry = Self.laneEntrySuffix(for: step).map { "，然後，\($0)" } ?? ""
+                    return "\(action1)\(curLaneEntry)"
                 }
-            } else if voiceDist > immediateThreshold && voiceDist <= 195.0 {
-                // Stage 4: Mid-range guidance — Mod 10m1 (「在前方紅綠燈」) + Req #11 (lane) + Req #12 (「然後」) + Bug #19 floor buckets!
-                if prevStage < 4 {
-                    lastSpokenStepStage[currentStepIndex] = 4
-                    let laneClause = laneText.map { "\($0)，" } ?? ""
-                    if isNextTrafficLightTurn {
-                        if let nextSt = consecutiveNextStep {
-                            let action2 = Self.turnActionSpeechText(for: nextSt)
-                            audioManager.enqueueGuidedTurnSpeech("在前方紅綠燈，\(laneClause)\(action1)，然後，\(action2)")
-                        } else if let lane = laneText {
-                            audioManager.enqueueGuidedTurnSpeech("在前方紅綠燈，\(lane)，\(action1)")
+            }()
+
+            if promptCount < 2 {
+                if voiceDist <= immediateThreshold && distToStopLine > 4.0 {
+                    // Prompt #2 (or #1 if route started close): Immediate Turn Execution
+                    if prevStage < 2 {
+                        lastSpokenStepStage[currentStepIndex] = 2
+                        spokenStepPromptCount[currentStepIndex] = promptCount + 1
+                        if prevStage == 0 && isNextTrafficLightTurn {
+                            audioManager.enqueueGuidedTurnSpeech("在前方紅綠燈，\(actionWithLaneEntry)", urgent: true)
+                        } else if consecutiveNextStep != nil || step.entersFastLane || step.entersSlowLane {
+                            audioManager.enqueueGuidedTurnSpeech(actionWithLaneEntry, urgent: true)
                         } else {
-                            audioManager.enqueueTrafficLightTurnPrompt(
-                                turnSlotID: step.voiceSemanticCode,
-                                turnSpeechText: action1
-                            )
+                            audioManager.enqueuePromptSequence([step.voiceSemanticCode], urgent: true)
                         }
-                    } else if let nextSt = consecutiveNextStep {
-                        let action2 = Self.turnActionSpeechText(for: nextSt)
-                        if let distSpeech = Self.midTurnDistanceSpeechText(forMeters: voiceDist) {
-                            audioManager.enqueueGuidedTurnSpeech("\(distSpeech)，\(laneClause)\(action1)，然後，\(action2)")
+                    }
+                } else if voiceDist > immediateThreshold && voiceDist <= advanceThreshold {
+                    // Prompt #1: Single Advance Preview (<= 300m local / <= 800m highway)
+                    if prevStage < 1 {
+                        lastSpokenStepStage[currentStepIndex] = 1
+                        spokenStepPromptCount[currentStepIndex] = promptCount + 1
+                        let laneClause = laneText.map { "\($0)，" } ?? ""
+                        if isNextTrafficLightTurn {
+                            if laneText == nil && consecutiveNextStep == nil && !step.entersFastLane && !step.entersSlowLane {
+                                audioManager.enqueueTrafficLightTurnPrompt(
+                                    turnSlotID: step.voiceSemanticCode,
+                                    turnSpeechText: action1
+                                )
+                            } else {
+                                audioManager.enqueueGuidedTurnSpeech("在前方紅綠燈，\(laneClause)\(actionWithLaneEntry)")
+                            }
+                        } else if let distSpeech = Self.advanceDistanceSpeechText(forMeters: voiceDist, isHighway: isHighwayStep) {
+                            audioManager.enqueueGuidedTurnSpeech("\(distSpeech)，\(laneClause)\(actionWithLaneEntry)")
                         } else {
-                            audioManager.enqueueGuidedTurnSpeech("\(laneClause)\(action1)，然後，\(action2)")
+                            audioManager.enqueueGuidedTurnSpeech("\(laneClause)\(actionWithLaneEntry)")
                         }
-                    } else if let lane = laneText {
-                        if let distSpeech = Self.midTurnDistanceSpeechText(forMeters: voiceDist) {
-                            audioManager.enqueueGuidedTurnSpeech("\(distSpeech)，\(lane)，\(action1)")
-                        } else {
-                            audioManager.enqueueGuidedTurnSpeech("\(lane)，\(action1)")
-                        }
-                    } else if let distSlot = Self.midTurnDistanceVoiceSlot(forMeters: voiceDist) {
-                        audioManager.enqueuePromptSequence([distSlot, step.voiceSemanticCode])
-                    } else {
-                        audioManager.enqueuePromptSequence([step.voiceSemanticCode])
                     }
-                }
-            } else if !isHighwayStep && voiceDist > 210.0 && voiceDist <= 295.0 {
-                // Stage 3: Local road 300m advance preview (Bug #19 conservative threshold + Req #11 lane guidance)
-                if prevStage < 3 {
-                    lastSpokenStepStage[currentStepIndex] = 3
-                    if let lane = laneText {
-                        audioManager.enqueueGuidedTurnSpeech("300公尺後，\(lane)，\(action1)")
-                    } else {
-                        audioManager.enqueuePromptSequence([300300, step.voiceSemanticCode])
-                    }
-                }
-            } else if isHighwayStep && voiceDist > 340.0 && voiceDist <= 490.0 {
-                // Stage 2: Highway 500m preview
-                if prevStage < 2 {
-                    lastSpokenStepStage[currentStepIndex] = 2
-                    if let lane = laneText {
-                        audioManager.enqueueGuidedTurnSpeech("500公尺後，\(lane)，\(action1)")
-                    } else {
-                        audioManager.enqueuePromptSequence([300500, step.voiceSemanticCode])
-                    }
-                }
-            } else if isHighwayStep && voiceDist > 750.0 && voiceDist <= 980.0 {
-                // Stage 1: Highway 1km preview
-                if prevStage < 1 {
-                    lastSpokenStepStage[currentStepIndex] = 1
-                    audioManager.enqueuePromptSequence([301000, step.voiceSemanticCode])
                 }
             }
         }
@@ -1151,6 +1240,191 @@ public final class NavSessionController {
         if meters >= 135.0 { return 300215 }       // 一百五十公尺後
         if meters >= 85.0  { return 300210 }       // 一百公尺後
         return nil
+    }
+
+    private func updateSectionSpeedZoneMonitor(
+        rawCams: [NKSpeedCameraAlert],
+        gateEvents: [NKVirtualGateEvent],
+        snap: NKRoadSnapInfo?,
+        timestamp: TimeInterval
+    ) {
+        guard driveMode != .idle else {
+            activeSectionSpeedZone = nil
+            pendingSectionStartCam = nil
+            return
+        }
+
+        // Remember upcoming Section Speed Start Gate when close
+        if let startCandidate = rawCams.first(where: { ($0.category == 2 || $0.camType == 4) && $0.extraZoneLengthMeters > 0 && $0.distanceMeters <= 120.0 }) {
+            pendingSectionStartCam = startCandidate
+        }
+
+        // Exit current zone if we crossed the End Gate or exceeded zone length by >= 140m
+        if var zone = activeSectionSpeedZone {
+            let crossedEndGate = zone.endCameraID > 0 && gateEvents.contains(where: { $0.cameraID == zone.endCameraID })
+            let nearEndGateCam = zone.endCameraID > 0 && sectionTraveledMeters >= Double(zone.zoneLengthMeters) * 0.55 &&
+                rawCams.contains(where: { $0.id == zone.endCameraID && $0.distanceMeters <= 16.0 })
+            if crossedEndGate || nearEndGateCam || sectionTraveledMeters >= Double(zone.zoneLengthMeters) + 140.0 {
+                activeSectionSpeedZone = nil
+                pendingSectionStartCam = nil
+                sectionLastCoord = nil
+                return
+            }
+
+            if let prevC = sectionLastCoord {
+                let delta = min(150.0, Self.planarApproxDistanceMeters(prevC, currentCoordinate))
+                sectionTraveledMeters += delta
+            }
+            sectionLastCoord = currentCoordinate
+            let elapsed = max(0.5, timestamp - sectionStartTimestamp)
+            zone.traveledMeters = sectionTraveledMeters
+            zone.elapsedSeconds = elapsed
+            zone.averageSpeedKmh = (sectionTraveledMeters / elapsed) * 3.6
+            zone.remainingMeters = max(0.0, Double(zone.zoneLengthMeters) - sectionTraveledMeters)
+            activeSectionSpeedZone = zone
+            return
+        }
+
+        // Entry trigger 1: Virtual gate line crossed on a Section Speed gate
+        if let sectionGate = gateEvents.first(where: { $0.category == 2 && $0.zoneLengthMeters > 0 }) {
+            let matchingPending = (pendingSectionStartCam?.id == sectionGate.cameraID) ? pendingSectionStartCam : nil
+            startSectionSpeedZone(
+                startCameraID: sectionGate.cameraID,
+                endCameraID: matchingPending?.endCameraID ?? 0,
+                speedLimitKmh: sectionGate.speedLimitKmh > 0 ? sectionGate.speedLimitKmh : (snap?.speedLimitKmh ?? 0),
+                zoneLengthMeters: sectionGate.zoneLengthMeters,
+                roadName: matchingPending?.roadName.isEmpty == false ? (matchingPending?.roadName ?? currentRoadName) : currentRoadName,
+                coordinate: CLLocationCoordinate2D(latitude: sectionGate.latitude, longitude: sectionGate.longitude),
+                timestamp: timestamp
+            )
+            pendingSectionStartCam = nil
+            return
+        }
+
+        // Entry trigger 2: Pending start gate passed closely (<= 22m or just dropped behind vehicle)
+        if let pending = pendingSectionStartCam {
+            let stillAhead = rawCams.contains(where: { $0.id == pending.id })
+            let veryClose = pending.distanceMeters <= 22.0
+            let justPassed = !stillAhead && Self.planarApproxDistanceMeters(currentCoordinate, pending.coordinate) <= 90.0 && currentSpeedKmh >= 8.0
+            if veryClose || justPassed {
+                startSectionSpeedZone(
+                    startCameraID: pending.id,
+                    endCameraID: pending.endCameraID,
+                    speedLimitKmh: pending.speedLimitKmh > 0 ? pending.speedLimitKmh : (snap?.speedLimitKmh ?? 0),
+                    zoneLengthMeters: pending.extraZoneLengthMeters,
+                    roadName: pending.roadName.isEmpty ? currentRoadName : pending.roadName,
+                    coordinate: pending.coordinate,
+                    timestamp: timestamp
+                )
+                pendingSectionStartCam = nil
+            }
+        }
+    }
+
+    private func startSectionSpeedZone(
+        startCameraID: Int32,
+        endCameraID: Int32,
+        speedLimitKmh: Int,
+        zoneLengthMeters: Int,
+        roadName: String,
+        coordinate: CLLocationCoordinate2D,
+        timestamp: TimeInterval
+    ) {
+        sectionStartTimestamp = timestamp
+        sectionTraveledMeters = 0.0
+        sectionLastCoord = currentCoordinate
+        activeSectionSpeedZone = NKSectionSpeedZoneState(
+            startCameraID: startCameraID,
+            endCameraID: endCameraID,
+            speedLimitKmh: speedLimitKmh,
+            zoneLengthMeters: zoneLengthMeters,
+            roadName: roadName,
+            traveledMeters: 0.0,
+            elapsedSeconds: 0.5,
+            averageSpeedKmh: currentSpeedKmh,
+            remainingMeters: Double(zoneLengthMeters),
+            coordinate: coordinate
+        )
+    }
+
+    /// Bug #38 (2) Fix: Show enforcement visually early on HUD, but defer spoken warning until entering that enforced corridor
+    /// (unless it is intersection / red-light enforcement `category 3 or 6` which applies approaching the intersection).
+    private static func shouldSpeakEnforcementAlert(for cam: NKSpeedCameraAlert, snap: NKRoadSnapInfo?) -> Bool {
+        if cam.category == 3 || cam.category == 6 || cam.camType == 3 || cam.camType == 6 {
+            return true
+        }
+        guard let snap else { return false }
+        if cam.globalLinkID != 0 && cam.globalLinkID == snap.globalLinkID {
+            return true
+        }
+        let camBase = normalizeRoadBaseName(cam.roadName)
+        let snapBase = normalizeRoadBaseName(snap.roadName)
+        if !camBase.isEmpty && !snapBase.isEmpty {
+            return camBase == snapBase || camBase.contains(snapBase) || snapBase.contains(camBase)
+        }
+        // Fallback when legacy camera record lacks road_name
+        return cam.distanceMeters <= 250.0
+    }
+
+    private static func normalizeRoadBaseName(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in ["快車道", "慢車道", "高架道", "高架", "平面", "(高架)", "一段", "二段", "三段", "四段", "五段", "六段", "七段", "八段", "九段", "十段"] {
+            if s.hasSuffix(suffix) && s.count > suffix.count {
+                s.removeLast(suffix.count)
+            }
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func laneEntrySuffix(for step: NKRouteStep) -> String? {
+        if step.entersFastLane { return "進入快車道" }
+        if step.entersSlowLane { return "進入慢車道" }
+        return nil
+    }
+
+    private static func advanceDistanceSpeechText(forMeters meters: Double, isHighway: Bool) -> String? {
+        if isHighway {
+            if meters >= 720.0 { return "800公尺後" }
+            if meters >= 620.0 { return "700公尺後" }
+            if meters >= 520.0 { return "600公尺後" }
+            if meters >= 420.0 { return "500公尺後" }
+            if meters >= 320.0 { return "400公尺後" }
+            if meters >= 220.0 { return "300公尺後" }
+            return "200公尺後"
+        }
+        if meters >= 250.0 { return "300公尺後" }
+        if meters >= 175.0 { return "200公尺後" }
+        if meters >= 125.0 { return "150公尺後" }
+        return "100公尺後"
+    }
+
+    private static func postTurnDistanceSpeechText(forMeters meters: Double) -> String {
+        if meters >= 1950.0 {
+            let km = (meters / 100.0).rounded() / 10.0
+            return String(format: "%.1f公里後", km)
+        }
+        if meters >= 1000.0 {
+            let km = (meters / 100.0).rounded() / 10.0
+            if Swift.abs(km - 1.0) < 0.05 { return "1公里後" }
+            return String(format: "%.1f公里後", km)
+        }
+        let rounded100 = max(100, Int((meters / 100.0).rounded() * 100))
+        return "\(rounded100)公尺後"
+    }
+
+    private static func buildNextStepPostTurnPhrase(
+        step: NKRouteStep,
+        distanceMeters: Double,
+        isHighway: Bool
+    ) -> String {
+        let distText = postTurnDistanceSpeechText(forMeters: distanceMeters)
+        let action = turnActionSpeechText(for: step)
+        let laneEntry = laneEntrySuffix(for: step).map { "，然後，\($0)" } ?? ""
+        if distanceMeters <= (isHighway ? 700.0 : 300.0),
+           let laneText = laneGuidanceText(laneCount: step.laneCount, mask: step.recommendedLaneMask) {
+            return "\(distText)，\(laneText)，\(action)\(laneEntry)"
+        }
+        return "\(distText)，\(action)\(laneEntry)"
     }
 
     private static func midTurnDistanceSpeechText(forMeters meters: Double) -> String? {

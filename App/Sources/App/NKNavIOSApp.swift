@@ -119,13 +119,22 @@ public struct RootNavigationShellView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("nknav.hasCompletedWelcomeIntro") private var hasCompletedWelcomeIntro: Bool = false
 
-    private enum ActiveSheet: String, Identifiable {
+    private enum ActiveSheet: Identifiable {
         case search
         case voiceStudio
         case cctvNearMe
         case settings
+        case enforcementDetail(NKEnforcementDetailItem)
 
-        var id: Self { self }
+        var id: String {
+            switch self {
+            case .search: return "search"
+            case .voiceStudio: return "voiceStudio"
+            case .cctvNearMe: return "cctvNearMe"
+            case .settings: return "settings"
+            case .enforcementDetail(let item): return "enforcement-\(item.id)"
+            }
+        }
     }
 
     @State private var activeSheet: ActiveSheet?
@@ -224,6 +233,12 @@ public struct RootNavigationShellView: View {
                         recorder: recorder,
                         nav: nav
                     )
+                case .enforcementDetail(let item):
+                    EnforcementDetailSheetView(
+                        item: item,
+                        activeSectionZone: nav.activeSectionSpeedZone,
+                        theme: theme
+                    )
                 }
             }
             .modelContainer(modelContainer)
@@ -258,6 +273,9 @@ public struct RootNavigationShellView: View {
                             title: String(format: "自選座標 (%.4f, %.4f)", coord.latitude, coord.longitude)
                         )
                     }
+                },
+                onSelectEnforcement: { item in
+                    presentEnforcementDetail(item)
                 }
             )
 
@@ -268,7 +286,10 @@ public struct RootNavigationShellView: View {
                 isNorthUpCamera: $isNorthUpCamera,
                 onOpenSearch: { activeSheet = .search },
                 onOpenCctvNearMe: { activeSheet = .cctvNearMe },
-                onOpenSettings: { activeSheet = .settings }
+                onOpenSettings: { activeSheet = .settings },
+                onInspectEnforcement: { item in
+                    presentEnforcementDetail(item)
+                }
             )
 
             // Subtle non-blocking top pill when map is still mounting / extracting / not yet configured
@@ -448,6 +469,29 @@ public struct RootNavigationShellView: View {
                     .font(.caption)
                     .foregroundStyle(Color.white.opacity(0.72))
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func presentEnforcementDetail(_ item: NKEnforcementDetailItem) {
+        activeSheet = .enforcementDetail(item)
+        if item.cameraID != 0 && (item.roadName.isEmpty || (item.category == 2 && item.zoneLengthMeters == 0)) {
+            Task {
+                if let enriched = await nav.routingClient.cameraDetails(id: item.cameraID) {
+                    let merged = NKEnforcementDetailItem(
+                        cameraID: enriched.cameraID,
+                        category: enriched.category,
+                        camType: enriched.camType,
+                        speedLimitKmh: enriched.speedLimitKmh > 0 ? enriched.speedLimitKmh : item.speedLimitKmh,
+                        zoneLengthMeters: enriched.zoneLengthMeters > 0 ? enriched.zoneLengthMeters : item.zoneLengthMeters,
+                        roadName: !enriched.roadName.isEmpty ? enriched.roadName : item.roadName,
+                        distanceMeters: item.distanceMeters,
+                        coordinate: enriched.coordinate
+                    )
+                    if case .enforcementDetail(let current) = activeSheet, current.cameraID == item.cameraID {
+                        activeSheet = .enforcementDetail(merged)
+                    }
+                }
             }
         }
     }

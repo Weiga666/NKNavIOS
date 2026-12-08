@@ -45,7 +45,7 @@ struct NKNavLiveActivityWidget: Widget {
                         HStack(alignment: .firstTextBaseline, spacing: 2) {
                             Text("\(state.speedKmh)")
                                 .font(.title2.bold().monospacedDigit())
-                                .foregroundStyle(isOverspeed ? .red : .white)
+                                .foregroundStyle(isOverspeed ? .orange : .white)
                             Text("km/h")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -55,7 +55,7 @@ struct NKNavLiveActivityWidget: Widget {
                                 .font(.caption2.bold().monospacedDigit())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(isOverspeed ? Color.red : Color.white.opacity(0.18), in: Capsule())
+                                .background(isOverspeed ? Color.orange : Color.white.opacity(0.18), in: Capsule())
                                 .foregroundStyle(.white)
                         }
                     }
@@ -108,11 +108,11 @@ struct NKNavLiveActivityWidget: Widget {
                 } else if state.etaMinutes > 0 && state.distanceMeters > 0 {
                     Text(Self.formatDistance(state.distanceMeters))
                         .font(.caption2.bold().monospacedDigit())
-                        .foregroundStyle(isOverspeed ? .red : .white)
+                        .foregroundStyle(isOverspeed ? .orange : .white)
                 } else {
                     Text("\(state.speedKmh) km/h")
                         .font(.caption2.bold().monospacedDigit())
-                        .foregroundStyle(isOverspeed ? .red : .cyan)
+                        .foregroundStyle(isOverspeed ? .orange : .cyan)
                 }
             } minimal: {
                 Image(systemName: isStale ? "location.slash" : (hasCamera ? "camera.metering.spot" : state.maneuverSymbol))
@@ -188,13 +188,13 @@ private struct NKLockScreenLiveBanner: View {
             VStack(alignment: .trailing, spacing: 2) {
                 Text("\(state.speedKmh)")
                     .font(.system(size: 24, weight: .heavy, design: .rounded).monospacedDigit())
-                    .foregroundStyle(isOverspeed ? .red : .white)
+                    .foregroundStyle(isOverspeed ? .orange : .white)
                 if state.speedLimitKmh > 0 {
                     Text("限 \(state.speedLimitKmh)")
                         .font(.caption2.bold().monospacedDigit())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(isOverspeed ? Color.red : Color.white.opacity(0.18), in: Capsule())
+                        .background(isOverspeed ? Color.orange : Color.white.opacity(0.18), in: Capsule())
                         .foregroundStyle(.white)
                 } else {
                     Text("km/h")

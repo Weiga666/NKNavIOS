@@ -757,6 +757,114 @@ int main(int argc, char** argv) {
                   << " | Taipei Main->101 lane_guided_steps=" << lane_guided_steps << "\n";
     }
 
+    // ------------------------------------------------------------------------
+    // 13. v1.0.11 Regression Suite (Bugs #31/#32, Reqs #17/#18/#19m1/#19/#20)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[13] v1.0.11 Regression Suite:\n";
+
+        // Req 19m1: Doorplate strip must contain clean road/number without "鄰近" or duplicated road prefix
+        const auto dunhua_snap = ctx.snapLocation({121.5489, 25.0418}, VehicleType::Car, RoadLayerFilter::Auto, true, 180.0, false);
+        CHECK(dunhua_snap.distance_m >= 0.0);
+        CHECK_MSG(dunhua_snap.nearby_doorplate.find("\xE9\x84\xB0\xE8\xBF\x91") == std::string::npos,
+                  "nearby_doorplate still contained forbidden '鄰近' prefix!");
+        CHECK_MSG(dunhua_snap.route_number.empty(),
+                  "Unnumbered Taipei city street unexpectedly reported a route_number!");
+        std::cout << "    - [Req 19m1] Clean doorplate: '" << dunhua_snap.road_name
+                  << "' • '" << dunhua_snap.nearby_doorplate << "'\n";
+
+        // Req #19: Numbered freeway/expressway returns route_number, direction & RoadMileageInfo mileage
+        // Probe National Freeway 1 / Civic Blvd / Provincial Highway 1 around Taipei (Keelung Interchange / Yuanshan: 121.530, 25.075)
+        bool found_numbered_route = false;
+        bool found_mileage_km = false;
+        const Wgs84Coord highway_probes[] = {
+            {121.5305, 25.0754}, // National Freeway 1 Yuanshan / Jiantan
+            {121.5778, 25.0695}, // National Freeway 1 Neihu / Chenggong
+            {121.6135, 25.0615}, // National Freeway 1 / 3 Donghu-Nangang
+            {121.4648, 25.0372}, // 台64線 / 新北板橋
+        };
+        RoadSnapResult sample_hw_snap{};
+        for (const auto& probe : highway_probes) {
+            const auto s = ctx.snapLocation(probe, VehicleType::Car, RoadLayerFilter::ElevatedOnly, true, 90.0, false);
+            if (s.distance_m >= 0.0 && !s.route_number.empty() && !s.route_direction.empty()) {
+                found_numbered_route = true;
+                sample_hw_snap = s;
+                if (s.route_mileage_km >= 0.0) {
+                    found_mileage_km = true;
+                    sample_hw_snap = s;
+                    break;
+                }
+            }
+        }
+        CHECK_MSG(found_numbered_route, "Freeway/Expressway probe returned empty route_number/direction!");
+        std::cout << "    - [Req #19] Highway snap: " << sample_hw_snap.route_number
+                  << " (" << sample_hw_snap.route_direction << ", "
+                  << (sample_hw_snap.route_mileage_km >= 0.0 ? sample_hw_snap.route_mileage_km : -1.0)
+                  << "K) | mileage_hit=" << (found_mileage_km ? "YES" : "partial") << "\n";
+
+        // Bug #31: Pre-turn road-modeling flare / micro-kink must NOT produce bogus SlightLeft/SlightRight (< 65m before turn)
+        const auto r_kink = ctx.calculateRoute({121.5335, 25.0332}, {121.5522, 25.0416}, {VehicleType::Car});
+        CHECK(r_kink.success);
+        size_t bogus_preturn_flares = 0;
+        for (size_t i = 0; i + 1 < r_kink.steps.size(); ++i) {
+            const auto& st = r_kink.steps[i];
+            const auto& nxt = r_kink.steps[i + 1];
+            if ((st.maneuver == ManeuverType::SlightLeft || st.maneuver == ManeuverType::SlightRight) &&
+                nxt.distance_m < 65.0 &&
+                nxt.maneuver != ManeuverType::Arrive && nxt.maneuver != ManeuverType::Continue) {
+                ++bogus_preturn_flares;
+            }
+        }
+        CHECK_MSG(bogus_preturn_flares == 0, "Pre-turn road-modeling flare was not suppressed before intersection!");
+        std::cout << "    - [Bug #31] Pre-turn flare count=" << bogus_preturn_flares << " (steps=" << r_kink.steps.size() << ")\n";
+
+        // Bug #32: Divided-road U-turn on Renai / Dunhua must classify as ManeuverType::UTurn rather than SharpLeft
+        RouteOptions uturn_opts{};
+        uturn_opts.vehicle = VehicleType::Car;
+        uturn_opts.has_origin_heading = true;
+        uturn_opts.origin_heading_deg = 270.0; // Facing West on Renai Rd Sec 4, destination back East behind median
+        const auto r_uturn = ctx.calculateRoute({121.5525, 25.0377}, {121.5565, 25.0377}, uturn_opts);
+        CHECK(r_uturn.success);
+        bool has_sharp_left_uturn = false;
+        bool has_proper_uturn = false;
+        for (const auto& st : r_uturn.steps) {
+            if (st.maneuver == ManeuverType::UTurn) has_proper_uturn = true;
+            if (st.maneuver == ManeuverType::SharpLeft && st.distance_m < 90.0) has_sharp_left_uturn = true;
+        }
+        CHECK_MSG(!has_sharp_left_uturn, "Divided-road turnaround fell back to short SharpLeft instead of UTurn!");
+        std::cout << "    - [Bug #32] Divided U-turn check: has_UTurn=" << (has_proper_uturn ? "YES" : "no-uturn-needed")
+                  << ", bogus_SharpLeft=" << (has_sharp_left_uturn ? "YES" : "NO") << "\n";
+
+        // Req #17: Fast/slow lane entry flag propagation on arterial turns (Renai / Zhongxiao / Dunhua fast-lane corridors)
+        const auto r_lane_entry = ctx.calculateRoute({121.5435, 25.0377}, {121.5645, 25.0416}, {VehicleType::Car});
+        CHECK(r_lane_entry.success);
+        size_t fast_slow_entries = 0;
+        for (const auto& st : r_lane_entry.steps) {
+            if (st.enters_fast_lane || st.enters_slow_lane) ++fast_slow_entries;
+        }
+        std::cout << "    - [Req #17] Arterial fast/slow lane entry flags triggered=" << fast_slow_entries << "\n";
+
+        // Req #18 + Req #20: Paired end_camera_id on Section Speed start gates & getCameraById lookup
+        size_t section_starts_with_end = 0;
+        int32_t sample_cam_id = 0;
+        for (const auto& nc : ctx.roadNetwork().netCameras()) {
+            if (sample_cam_id == 0 && nc.camera_id > 0 && nc.speed_limit_kmh > 0) {
+                sample_cam_id = nc.camera_id;
+            }
+            if (nc.cam_type == 4 && nc.end_camera_id > 0) {
+                ++section_starts_with_end;
+                if (sample_cam_id == 0) sample_cam_id = nc.camera_id;
+            }
+        }
+        CHECK_MSG(section_starts_with_end > 0, "No Section Speed start gate paired with end_camera_id!");
+        CHECK(sample_cam_id != 0);
+        const auto fetched_cam = ctx.getCameraById(sample_cam_id);
+        CHECK_MSG(fetched_cam.camera_id == sample_cam_id, "NKMapContext::getCameraById failed to return camera!");
+        std::cout << "    - [Req #18/#20] Paired Section Speed gates=" << section_starts_with_end
+                  << " | getCameraById(" << sample_cam_id << ") road='" << fetched_cam.road_name
+                  << "' limit=" << static_cast<int>(fetched_cam.speed_limit_kmh) << "\n";
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";

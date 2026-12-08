@@ -43,6 +43,7 @@ public struct NKMapLibreView: View {
     public let theme: ThemeManager
     public let performanceMode: NKPerformanceMode
     public var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
+    public var onSelectEnforcement: ((NKEnforcementDetailItem) -> Void)?
 
     public init(
         userCoordinate: CLLocationCoordinate2D,
@@ -62,7 +63,8 @@ public struct NKMapLibreView: View {
         approachingCameras: [NKSpeedCameraAlert] = [],
         theme: ThemeManager,
         performanceMode: NKPerformanceMode = .balanced,
-        onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)? = nil
+        onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)? = nil,
+        onSelectEnforcement: ((NKEnforcementDetailItem) -> Void)? = nil
     ) {
         self.userCoordinate = userCoordinate
         self.userHeading = userHeading
@@ -82,6 +84,7 @@ public struct NKMapLibreView: View {
         self.theme = theme
         self.performanceMode = performanceMode
         self.onLongPressCoordinate = onLongPressCoordinate
+        self.onSelectEnforcement = onSelectEnforcement
     }
 
     public var body: some View {
@@ -106,7 +109,8 @@ public struct NKMapLibreView: View {
             routeGlowHex: theme.effectiveRouteHex,
             highContrast: theme.isSunlightHighContrast,
             performanceMode: performanceMode,
-            onLongPressCoordinate: onLongPressCoordinate
+            onLongPressCoordinate: onLongPressCoordinate,
+            onSelectEnforcement: onSelectEnforcement
         )
         .ignoresSafeArea()
         #else
@@ -175,6 +179,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
     let highContrast: Bool
     let performanceMode: NKPerformanceMode
     var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
+    var onSelectEnforcement: ((NKEnforcementDetailItem) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -228,6 +233,10 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
         let lp = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
         mapView.addGestureRecognizer(lp)
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleMapTap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.require(toFail: lp)
+        mapView.addGestureRecognizer(tap)
         return mapView
     }
 
@@ -991,6 +1000,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 core.lineCap = NSExpression(forConstantValue: "round")
                 core.lineJoin = NSExpression(forConstantValue: "round")
                 style.addLayer(core)
+                enforceOverlayZOrder(in: style)
             }
         }
 
@@ -1021,7 +1031,65 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 arrowLayer.iconIgnoresPlacement = NSExpression(forConstantValue: true)
                 arrowLayer.iconScale = NSExpression(forConstantValue: 0.92)
                 style.addLayer(arrowLayer)
+                enforceOverlayZOrder(in: style)
             }
+        }
+
+        /// Bug #35 Strict Z-order (top -> bottom):
+        /// 定位點 > 測速/科技執法/目的地 > 紅綠燈 > 路名 > 區間測速半透層 > 導航路徑 > 3D建築/道路
+        private func enforceOverlayZOrder(in style: MLNStyle) {
+            func moveLayer(_ layerID: String, below anchorID: String) {
+                guard let layer = style.layer(withIdentifier: layerID),
+                      let anchor = style.layer(withIdentifier: anchorID) else { return }
+                let layers = style.layers
+                if let li = layers.firstIndex(where: { $0.identifier == layerID }),
+                   let ai = layers.firstIndex(where: { $0.identifier == anchorID }),
+                   li < ai {
+                    return
+                }
+                style.removeLayer(layer)
+                style.insertLayer(layer, below: anchor)
+            }
+
+            func moveLayer(_ layerID: String, above anchorID: String) {
+                guard let layer = style.layer(withIdentifier: layerID),
+                      let anchor = style.layer(withIdentifier: anchorID) else { return }
+                let layers = style.layers
+                if let li = layers.firstIndex(where: { $0.identifier == layerID }),
+                   let ai = layers.firstIndex(where: { $0.identifier == anchorID }),
+                   li > ai {
+                    return
+                }
+                style.removeLayer(layer)
+                style.insertLayer(layer, above: anchor)
+            }
+
+            func bringToTop(_ layerID: String) {
+                guard let layer = style.layer(withIdentifier: layerID) else { return }
+                if style.layers.last?.identifier == layerID { return }
+                style.removeLayer(layer)
+                style.addLayer(layer)
+            }
+
+            // Route sits ABOVE roads/3D buildings, BELOW translucent section speed underlay
+            let sectionOrLabelAnchor: String? = ["section-zones-underlay-halo", "road-labels", "traffic-lights-symbol"]
+                .first(where: { style.layer(withIdentifier: $0) != nil })
+            if let anchor = sectionOrLabelAnchor {
+                moveLayer("nk-route-glow", below: anchor)
+                moveLayer("nk-route-core", below: anchor)
+            }
+
+            // Active cameras & destination pin sit ABOVE speed-cameras-symbol / traffic-lights-symbol
+            let enforcementTopAnchor: String? = ["speed-cameras-symbol", "traffic-lights-symbol", "road-labels"]
+                .first(where: { style.layer(withIdentifier: $0) != nil })
+            if let anchor = enforcementTopAnchor {
+                moveLayer("nk-cam-layer", above: anchor)
+                moveLayer("nk-dest-layer", above: anchor)
+            }
+
+            // Vehicle location puck ALWAYS renders topmost on the map!
+            bringToTop("nk-user-puck-halo")
+            bringToTop("nk-user-puck-arrow")
         }
 
         // DEF-10b + Bug #18 + New Req #8 Fix: Sync route, destination pin, cameras, & smooth vehicle puck!
@@ -1069,6 +1137,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                     destLayer.iconAllowsOverlap = NSExpression(forConstantValue: true)
                     destLayer.iconIgnoresPlacement = NSExpression(forConstantValue: true)
                     style.addLayer(destLayer)
+                    enforceOverlayZOrder(in: style)
                 }
             }
 
@@ -1079,6 +1148,14 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 let features: [MLNPointFeature] = parent.approachingCameras.map { alert in
                     let f = MLNPointFeature()
                     f.coordinate = alert.coordinate
+                    f.attributes = [
+                        "camera_id": NSNumber(value: alert.id),
+                        "category": NSNumber(value: alert.category),
+                        "cam_type": NSNumber(value: alert.camType),
+                        "speed_limit": NSNumber(value: alert.speedLimitKmh),
+                        "extra_length": NSNumber(value: alert.extraZoneLengthMeters),
+                        "road_name": alert.roadName
+                    ]
                     return f
                 }
                 let collection = MLNShapeCollectionFeature(shapes: features)
@@ -1093,6 +1170,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                     circle.circleStrokeWidth = NSExpression(forConstantValue: 2.5)
                     circle.circleStrokeColor = NSExpression(forConstantValue: UIColor.white)
                     style.addLayer(circle)
+                    enforceOverlayZOrder(in: style)
                 }
             }
 
@@ -1100,6 +1178,67 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             if force || !hasInitialPosition {
                 let activePuckHdg = hasInitialPosition ? displayedHeading : parent.userHeading
                 updatePuckOverlay(on: mapView, coordinate: activePuckCoord, heading: activePuckHdg)
+            }
+            if force {
+                enforceOverlayZOrder(in: style)
+            }
+        }
+
+        @objc func handleMapTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended,
+                  let mapView = recognizer.view as? MLNMapView,
+                  let callback = parent.onSelectEnforcement else {
+                return
+            }
+            let pt = recognizer.location(in: mapView)
+            let hitRect = CGRect(x: pt.x - 16, y: pt.y - 16, width: 32, height: 32)
+            let features = mapView.visibleFeatures(
+                in: hitRect,
+                styleLayerIdentifiers: Set(["nk-cam-layer", "speed-cameras-symbol"])
+            )
+            if let feature = features.first {
+                let attrs = feature.attributes
+                let camID = (attrs["camera_id"] as? NSNumber)?.int32Value ?? 0
+                let category = UInt8(clamping: (attrs["category"] as? NSNumber)?.intValue ?? 5)
+                let camType = UInt8(clamping: (attrs["cam_type"] as? NSNumber)?.intValue ?? 0)
+                let limit = (attrs["speed_limit"] as? NSNumber)?.intValue ?? 0
+                let zoneLen = (attrs["extra_length"] as? NSNumber)?.intValue ?? 0
+                let road = (attrs["road_name"] as? String) ?? ""
+                let coord = feature.coordinate
+                let matchedAlert = parent.approachingCameras.first { alert in
+                    (camID != 0 && alert.id == camID) || Self.planarDistanceMeters(alert.coordinate, coord) <= 25.0
+                }
+                let item = NKEnforcementDetailItem(
+                    cameraID: matchedAlert?.id ?? camID,
+                    category: matchedAlert?.category ?? category,
+                    camType: matchedAlert?.camType ?? camType,
+                    speedLimitKmh: matchedAlert?.speedLimitKmh ?? limit,
+                    zoneLengthMeters: matchedAlert?.extraZoneLengthMeters ?? zoneLen,
+                    roadName: !(matchedAlert?.roadName.isEmpty ?? true) ? (matchedAlert?.roadName ?? road) : road,
+                    distanceMeters: matchedAlert?.distanceMeters,
+                    coordinate: matchedAlert?.coordinate ?? coord
+                )
+                callback(item)
+                return
+            }
+
+            // Fallback screen-space hit test for approaching camera alerts
+            for alert in parent.approachingCameras {
+                let screenPt = mapView.convert(alert.coordinate, toPointTo: mapView)
+                if hypot(screenPt.x - pt.x, screenPt.y - pt.y) <= 24.0 {
+                    let item = NKEnforcementDetailItem(
+                        cameraID: alert.id,
+                        category: alert.category,
+                        camType: alert.camType,
+                        speedLimitKmh: alert.speedLimitKmh,
+                        zoneLengthMeters: alert.extraZoneLengthMeters,
+                        roadName: alert.roadName,
+                        distanceMeters: alert.distanceMeters,
+                        coordinate: alert.coordinate
+                    )
+                    callback(item)
+                    return
+                }
             }
         }
 

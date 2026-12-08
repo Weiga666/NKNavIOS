@@ -1094,6 +1094,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
     std::string cur_rname;
     size_t last_turn_vtx_idx = 0;
     size_t consumed_until_idx = 0;
+    double suppressed_flare_pre_brg = -1.0;
 
     for (size_t i = 0; i < n_links; ++i) {
         const uint32_t st = state_seq[i];
@@ -1123,31 +1124,37 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         const bool prev_forward_se = ((prev_st & 1u) == 0);
         const auto& prev_cl = prev_exists ? net_.link(prev_gl) : cl;
 
-        // Bug #20 & #28 Fix: Compute 22m lookback/lookahead chord bearings along route_twd97,
-        // peeking through up to 2 short wide-boulevard intersection connectors (<= 28m) so turn
+        // Bug #20, #28, #31 & #32 Fix: Compute 22m lookback/lookahead chord bearings along route_twd97,
+        // peeking through up to 2 wide-boulevard intersection connectors (<= 55m, sum <= 65m) so turn
         // icons reflect the real outgoing corridor instead of an internal intersection box angle!
         double delta = 0.0;
         double prev_bearing = -1.0;
+        double cur_bearing = -1.0;
         size_t lookthrough_end_idx = i;
         if (prev_exists) {
-            prev_bearing = walkRouteChordBearing(route_twd97, step_vtx_idx, last_turn_vtx_idx, step_vtx_idx, false, 22.0);
-            if (prev_bearing < 0.0) {
-                prev_bearing = polylineChordBearing(link_polys[i - 1], false, 22.0);
+            if (suppressed_flare_pre_brg >= 0.0) {
+                prev_bearing = suppressed_flare_pre_brg;
+            } else {
+                prev_bearing = walkRouteChordBearing(route_twd97, step_vtx_idx, last_turn_vtx_idx, step_vtx_idx, false, 22.0);
+                if (prev_bearing < 0.0) {
+                    prev_bearing = polylineChordBearing(link_polys[i - 1], false, 22.0);
+                }
             }
             size_t forward_limit = link_end_vtx[i];
-            if (cl.length_m <= 28u && !cl.isRamp() && !cl.isRoundabout() && i + 1 < n_links &&
-                (cl.rawFacilityCode() == 11u || rname.empty() || normalizeRoadBaseName(rname) == normalizeRoadBaseName(cur_rname))) {
+            if (cl.length_m <= 55u && !cl.isRamp() && !cl.isRoundabout() && i + 1 < n_links &&
+                (cl.rawFacilityCode() == 11u || rname.empty() ||
+                 normalizeRoadBaseName(rname) == normalizeRoadBaseName(cur_rname) || prev_cl.isRoundabout())) {
                 lookthrough_end_idx = i + 1;
                 forward_limit = link_end_vtx[i + 1];
                 const auto& next_cl = net_.link(state_seq[i + 1] >> 1);
                 const std::string next_rname = net_.roadName(next_cl.rname_idx);
-                if (cl.length_m + next_cl.length_m <= 38u && !next_cl.isRamp() && !next_cl.isRoundabout() &&
+                if (cl.length_m + next_cl.length_m <= 65u && !next_cl.isRamp() && !next_cl.isRoundabout() &&
                     i + 2 < n_links && (next_cl.rawFacilityCode() == 11u || next_rname.empty())) {
                     lookthrough_end_idx = i + 2;
                     forward_limit = link_end_vtx[i + 2];
                 }
             }
-            double cur_bearing = walkRouteChordBearing(route_twd97, step_vtx_idx, step_vtx_idx, forward_limit, true, 22.0);
+            cur_bearing = walkRouteChordBearing(route_twd97, step_vtx_idx, step_vtx_idx, forward_limit, true, 22.0);
             if (cur_bearing < 0.0) {
                 cur_bearing = polylineChordBearing(poly, true, 22.0);
             }
@@ -1165,9 +1172,36 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
 
         // Suppress duplicate turn on the immediate exit link already accounted for via short connector lookthrough
         const bool skip_dup_turn = (i <= consumed_until_idx);
+
+        // Bug #32 Fix: Detect multi-link divided median cutout U-turns (two ~80-100 deg turns summing to >=135 deg
+        // across a median cutout <= 70m, returning to same base road name or opposite carriageway heading)
+        bool is_divided_uturn = false;
+        if (prev_exists && !skip_dup_turn && prev_bearing >= 0.0 && !cl.isRamp() && !cl.isRoundabout() &&
+            std::abs(delta) >= 55.0) {
+            double cutout_len = static_cast<double>(cl.length_m);
+            for (size_t k = i + 1; k < n_links && k <= i + 2 && cutout_len <= 70.0; ++k) {
+                const auto& kcl = net_.link(state_seq[k] >> 1);
+                if (kcl.isRamp() || kcl.isRoundabout()) break;
+                const double k_brg = walkRouteChordBearing(
+                    route_twd97, link_start_vtx[k], link_start_vtx[k], link_end_vtx[k], true, 22.0);
+                if (k_brg >= 0.0) {
+                    const double net_delta_k = std::abs(signedAngleDeltaDeg(prev_bearing, k_brg));
+                    const std::string k_rname = net_.roadName(kcl.rname_idx);
+                    const bool same_base = (!k_rname.empty() && !cur_rname.empty() &&
+                                            normalizeRoadBaseName(k_rname) == normalizeRoadBaseName(cur_rname));
+                    if (net_delta_k >= 135.0 && (same_base || net_delta_k >= 150.0)) {
+                        is_divided_uturn = true;
+                        lookthrough_end_idx = k;
+                        break;
+                    }
+                }
+                cutout_len += static_cast<double>(kcl.length_m);
+            }
+        }
+
         // Align turn thresholds with original Naviking make_snd_dir_by_angle (0x5ac52d: 30 deg = 0x1e straight deadband!)
         const bool significant_turn = !skip_dup_turn &&
-            (std::abs(delta) >= 45.0 || (std::abs(delta) > 30.0 && (has_fork || base_name_changed)));
+            (is_divided_uturn || std::abs(delta) >= 45.0 || (std::abs(delta) > 30.0 && (has_fork || base_name_changed)));
         const bool entered_tunnel = cl.isTunnel() && !prev_cl.isTunnel();
         const bool entered_ramp = cl.isRamp() && !prev_cl.isRamp();
         const bool entered_roundabout = cl.isRoundabout() && !prev_cl.isRoundabout();
@@ -1199,7 +1233,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             res.steps.push_back({ManeuverType::Depart, rname, {}, seg_dist, seg_dur,
                                  GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y),
                                  step_vtx_idx, 900003u, cl.isElevated(), cl.isTunnel(),
-                                 step_vtx_idx, false, cl.frc});
+                                 step_vtx_idx, false, cl.frc, 0, 0, false, false});
         } else if (significant_turn || is_hook || entered_tunnel || entered_ramp ||
                    entered_roundabout || entered_freeway || exited_freeway ||
                    entered_expressway || switched_fast_slow || !junc_img.empty() || name_changed) {
@@ -1208,6 +1242,9 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             if (is_hook) {
                 mtype = ManeuverType::TwoStageLeftTurn;
                 vcode = 900050u; // 請兩段式左轉
+            } else if (is_divided_uturn) {
+                mtype = ManeuverType::UTurn;
+                vcode = 400300u; // 請迴轉
             } else if (entered_tunnel) {
                 mtype = ManeuverType::EnterTunnel;
                 vcode = cl.isUnderpass() ? 500201u : 500300u; // 請進入地下道 / 請進入隧道
@@ -1266,7 +1303,12 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     mtype = (delta < -15.0) ? ManeuverType::SlightLeft : ManeuverType::SlightRight;
                     vcode = 500505u; // 請進入慢車道 (慢車道在右側)
                 }
-            } else if (!skip_dup_turn && std::abs(delta) >= 150.0) {
+            } else if (!skip_dup_turn &&
+                       (std::abs(delta) >= 140.0 ||
+                        (std::abs(delta) >= 122.0 && !has_fork && !cl.isRamp() &&
+                         !rname.empty() && !cur_rname.empty() &&
+                         normalizeRoadBaseName(rname) == normalizeRoadBaseName(cur_rname)))) {
+                // Bug #32 Fix: U-turns returning to same road name or diagonal boulevard (>=122 deg) must be UTurn
                 mtype = ManeuverType::UTurn;
                 vcode = 400300u; // 請迴轉
             } else if (!skip_dup_turn && delta > 120.0) {
@@ -1289,6 +1331,39 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 vcode = 900007u; // 請往左前方行駛
             }
 
+            // Bug #31 Fix: Suppress pre-turn road-modeling flare/kink ("往右前方行駛" right before turning left)
+            // when a sharp turn (>=48 deg) or counter-bend follows within <= 75m! Preserve pre-flare bearing!
+            bool suppress_flare_kink = false;
+            if ((mtype == ManeuverType::SlightRight || mtype == ManeuverType::SlightLeft) &&
+                junc_img.empty() && !switched_fast_slow && !entered_ramp && !entered_tunnel &&
+                !entered_roundabout && prev_bearing >= 0.0 && cur_bearing >= 0.0) {
+                double fwd_acc = seg_dist;
+                for (size_t k = i + 1; k < n_links && fwd_acc <= 75.0; ++k) {
+                    const double k_brg = walkRouteChordBearing(
+                        route_twd97, link_start_vtx[k], link_start_vtx[k], link_end_vtx[k], true, 22.0);
+                    if (k_brg >= 0.0) {
+                        const double step_turn_k = signedAngleDeltaDeg(cur_bearing, k_brg);
+                        const double total_from_pre = signedAngleDeltaDeg(prev_bearing, k_brg);
+                        if (std::abs(step_turn_k) >= 48.0 ||
+                            ((delta > 0.0 && step_turn_k < -25.0) && std::abs(total_from_pre) < 35.0) ||
+                            ((delta < 0.0 && step_turn_k > 25.0) && std::abs(total_from_pre) < 35.0)) {
+                            suppress_flare_kink = true;
+                            break;
+                        }
+                    }
+                    fwd_acc += link_seg_dist[k];
+                }
+            }
+
+            if (suppress_flare_kink) {
+                if (suppressed_flare_pre_brg < 0.0) suppressed_flare_pre_brg = prev_bearing;
+                if (!rname.empty()) cur_rname = rname;
+                res.steps.back().distance_m += seg_dist;
+                res.steps.back().duration_sec += seg_dur;
+                continue;
+            }
+            suppressed_flare_pre_brg = -1.0;
+
             // If we peeked through short intersection connector(s) to emit this turn, display the destination road
             // name of lookthrough_end_idx and suppress duplicate turn creation for intermediate connector links!
             std::string display_rname = rname;
@@ -1301,6 +1376,14 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 consumed_until_idx = lookthrough_end_idx;
             }
 
+            // Req #17: Detect turning/merging onto a boulevard fast lane (facil_type==12) or slow lane (facil_type==13)
+            const auto& dest_cl = (lookthrough_end_idx > i && lookthrough_end_idx < n_links)
+                                      ? net_.link(state_seq[lookthrough_end_idx] >> 1)
+                                      : cl;
+            const bool is_real_turn_for_lane = (vcode != 900003u && vcode != 500504u && vcode != 500505u && !entered_tunnel);
+            const bool enters_fast = is_real_turn_for_lane && dest_cl.frc > 1 && dest_cl.isFastLane() && !prev_cl.isFastLane();
+            const bool enters_slow = is_real_turn_for_lane && dest_cl.frc > 1 && dest_cl.isSlowLane() && !prev_cl.isSlowLane();
+
             if (vcode != 900003u) {
                 last_turn_vtx_idx = step_vtx_idx;
             }
@@ -1311,7 +1394,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                                  GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y),
                                  step_vtx_idx, vcode, cl.isElevated(), cl.isTunnel(),
                                  junc_end_vtx, approach_has_tl, display_frc,
-                                 step_lanes, step_lane_mask});
+                                 step_lanes, step_lane_mask, enters_fast, enters_slow});
         } else {
             if (!rname.empty()) cur_rname = rname;
             res.steps.back().distance_m += seg_dist;
@@ -1322,7 +1405,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
     if (!res.geometry.empty()) {
         const uint32_t last_vtx = static_cast<uint32_t>(res.geometry.size() - 1);
         res.steps.push_back({ManeuverType::Arrive, cur_rname, {}, 0.0, 0.0, res.geometry.back(),
-                             last_vtx, 900016u, false, false, last_vtx, false, 5});
+                             last_vtx, 900016u, false, false, last_vtx, false, 5, 0, 0, false, false});
     }
 
     res.success = true;

@@ -246,7 +246,22 @@ public enum MapStyleGenerator {
                 ]
             ],
 
-            // --- Item #11 Enhancement: Subtle Translucent Underlay for Real Section Speed Corridors (z >= 11) ---
+            // --- 3D Extruded Buildings (z >= 15) ---
+            [
+                "id": "buildings-3d",
+                "type": "fill-extrusion",
+                "source": "nkmap",
+                "source-layer": "buildings",
+                "minzoom": 15,
+                "paint": [
+                    "fill-extrusion-color": bldColor,
+                    "fill-extrusion-height": ["coalesce", ["get", "height"], 10],
+                    "fill-extrusion-base": 0,
+                    "fill-extrusion-opacity": isDark ? 0.72 : 0.62
+                ]
+            ],
+
+            // --- Bug #35 + Item #11: Translucent Underlay for Section Speed Corridors ABOVE 3D buildings/route & BELOW road-labels ---
             [
                 "id": "section-zones-underlay-halo",
                 "type": "line",
@@ -272,21 +287,6 @@ public enum MapStyleGenerator {
                     "line-width": ["interpolate", ["linear"], ["zoom"], 13, 2.0, 16, 3.2],
                     "line-dasharray": [2.5, 2.0],
                     "line-opacity": isDark ? 0.45 : 0.36
-                ]
-            ],
-
-            // --- 3D Extruded Buildings (z >= 15) ---
-            [
-                "id": "buildings-3d",
-                "type": "fill-extrusion",
-                "source": "nkmap",
-                "source-layer": "buildings",
-                "minzoom": 15,
-                "paint": [
-                    "fill-extrusion-color": bldColor,
-                    "fill-extrusion-height": ["coalesce", ["get", "height"], 10],
-                    "fill-extrusion-base": 0,
-                    "fill-extrusion-opacity": isDark ? 0.72 : 0.62
                 ]
             ],
 
