@@ -213,9 +213,38 @@ private struct VoiceSettingsContainerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Toggle(isOn: $theme.enableVoiceGuidance) {
-                Label("啟用導航與測速語音播報", systemImage: theme.enableVoiceGuidance ? "speaker.wave.2.fill" : "speaker.slash.fill")
-                    .font(.subheadline.bold())
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: $theme.enableVoiceGuidance) {
+                    Label("啟用導航與測速語音播報", systemImage: theme.enableVoiceGuidance ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                        .font(.subheadline.bold())
+                }
+
+                // Bug #50 Fix: User-selectable music mixing behavior & uniform navigation voice volume
+                HStack {
+                    Label("同時播放音樂行為", systemImage: "music.note.list")
+                        .font(.subheadline)
+                    Spacer()
+                    Picker("同時播放音樂行為", selection: $audio.musicMixMode) {
+                        ForEach(NKNavigationMusicMixMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                }
+                Text(audio.musicMixMode.descriptionText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 10) {
+                    Label("語音播報音量", systemImage: "speaker.wave.3.fill")
+                        .font(.subheadline)
+                    Slider(value: $audio.voiceVolume, in: 0.2...1.0, step: 0.05)
+                    Text("\(Int((audio.voiceVolume * 100).rounded()))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(width: 40, alignment: .trailing)
+                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)

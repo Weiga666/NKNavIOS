@@ -99,6 +99,8 @@ public final class NavSessionController {
     private var simTask: Task<Void, Never>?
     private var simDistanceAlongRouteMeters: Double = 0.0
     private var simTotalPolylineLengthMeters: Double = 0.0
+    /// Bug #55 Fix: Deterministic simulated clock so section-speed average matches simulated cruise speed!
+    private var simClockTimestamp: TimeInterval = 0.0
 
     // Dedup & Cooldown for spoken prompts (DEF-08, Bug #19, Bug #22, Bug #38)
     private static let savedVehicleDefaultsKey = "nknav.prefs.selectedVehicle"
@@ -464,6 +466,7 @@ public final class NavSessionController {
         simulationSpeedMultiplier = max(0.5, min(3.0, multiplier))
         isSimulating = true
         simDistanceAlongRouteMeters = 0.0
+        simClockTimestamp = Date().timeIntervalSince1970
         if cumulativeRemainingMeters.isEmpty {
             cumulativeRemainingMeters = Self.buildCumulativeRemainingTable(for: route.coordinates)
         }
@@ -559,6 +562,7 @@ public final class NavSessionController {
 
         let stepMeters = (cruiseKmh / 3.6) * dtSeconds * simulationSpeedMultiplier
         simDistanceAlongRouteMeters = min(simTotalPolylineLengthMeters, simDistanceAlongRouteMeters + stepMeters)
+        simClockTimestamp += dtSeconds * simulationSpeedMultiplier
 
         let targetRemaining = max(0.0, simTotalPolylineLengthMeters - simDistanceAlongRouteMeters)
         let (coord, brg) = Self.sampleAlongRoute(
@@ -568,7 +572,7 @@ public final class NavSessionController {
         )
 
         let fakeSample = NKFusedTelemetrySample(
-            timestamp: Date().timeIntervalSince1970,
+            timestamp: simClockTimestamp,
             coordinate: coord,
             altitudeMeters: 15.0,
             relativeClimb8sMeters: 0.0,
@@ -837,14 +841,14 @@ public final class NavSessionController {
         }
         approachingCameras = cams
 
-        // Bug #41 Fix: Wait until passing an announced enforcement camera before announcing the next one,
-        // and play a passing chime when clearing the announced camera!
+        // Bug #41 + #53 Fix: Wait until passing an announced enforcement camera before announcing the next one,
+        // and play a passing chime for normal cameras (skip chime on camType == 4 Section Speed Start Gate so start speech plays cleanly).
         if let announced = activeAnnouncedCamera {
             let stillAhead = cams.contains(where: { $0.id == announced.id })
             let distToAnnounced = Self.planarApproxDistanceMeters(currentCoordinate, announced.coordinate)
             if !stillAhead {
-                // Only play passing chime if we physically passed nearby (not a route reset or mode switch)
-                if driveMode != .idle && distToAnnounced <= 180.0 &&
+                // Only play passing chime if we physically passed nearby (not a route reset, mode switch, or Section Speed Start Gate)
+                if driveMode != .idle && announced.camType != 4 && distToAnnounced <= 180.0 &&
                    themeManager.enableVoiceGuidance &&
                    (sample.timestamp - lastCameraPassedChimeTimestamp) >= 2.0 {
                     lastCameraPassedChimeTimestamp = sample.timestamp
@@ -1167,13 +1171,15 @@ public final class NavSessionController {
             let tlCountAhead = route.trafficLightVertexIndices.reduce(0) { acc, vIdx in
                 (vIdx > proj.segmentIndex && vIdx <= step.polylineVertexIndex + 1) ? (acc + 1) : acc
             }
-            let isNextTrafficLightTurn = step.hasTrafficLight &&
-                tlCountAhead <= 1 &&
-                !isHighwayStep &&
+            // Bug #56 & Req #22 Fix: Use current surface approach road FRC (rather than outgoing ramp FRC) so
+            // surface signalized turns onto ramps still announce 「在前方紅綠燈…」, and support two-lights-ahead phrasing!
+            let isOnSurfaceApproach = (lastCommittedSnap?.roadFRC ?? (isHighwayStep ? 1 : 4)) >= 2
+            let isSignalizedEligible = step.hasTrafficLight &&
+                isOnSurfaceApproach &&
                 step.maneuver != .arrive &&
-                step.maneuver != .enterRamp &&
-                step.maneuver != .enterRampLeft &&
                 step.maneuver != .enterTunnel
+            let isNextTrafficLightTurn = isSignalizedEligible && tlCountAhead <= 1
+            let isTwoLightsAheadTurn = isSignalizedEligible && tlCountAhead == 2 && distToStopLine <= 360.0
 
             let maxLaneVoiceDist: Double = isHighwayStep ? 700.0 : 300.0
             let laneText = (distToStopLine <= maxLaneVoiceDist)
@@ -1215,8 +1221,11 @@ public final class NavSessionController {
                     if prevStage < 2 {
                         lastSpokenStepStage[currentStepIndex] = 2
                         spokenStepPromptCount[currentStepIndex] = promptCount + 1
-                        if prevStage == 0 && isNextTrafficLightTurn {
-                            audioManager.enqueueGuidedTurnSpeech("在前方紅綠燈，\(actionWithLaneEntry)", urgent: true)
+                        let laneClause = laneText.map { "\($0)，" } ?? ""
+                        if prevStage == 0 && isTwoLightsAheadTurn {
+                            audioManager.enqueueGuidedTurnSpeech("經過這個紅綠燈，在下一個紅綠燈，\(laneClause)\(actionWithLaneEntry)", urgent: true)
+                        } else if prevStage == 0 && isNextTrafficLightTurn {
+                            audioManager.enqueueGuidedTurnSpeech("在前方紅綠燈，\(laneClause)\(actionWithLaneEntry)", urgent: true)
                         } else if consecutiveNextStep != nil || step.entersFastLane || step.entersSlowLane {
                             audioManager.enqueueGuidedTurnSpeech(actionWithLaneEntry, urgent: true)
                         } else {
@@ -1229,7 +1238,9 @@ public final class NavSessionController {
                         lastSpokenStepStage[currentStepIndex] = 1
                         spokenStepPromptCount[currentStepIndex] = promptCount + 1
                         let laneClause = laneText.map { "\($0)，" } ?? ""
-                        if isNextTrafficLightTurn {
+                        if isTwoLightsAheadTurn {
+                            audioManager.enqueueGuidedTurnSpeech("經過這個紅綠燈，在下一個紅綠燈，\(laneClause)\(actionWithLaneEntry)")
+                        } else if isNextTrafficLightTurn {
                             if laneText == nil && consecutiveNextStep == nil && !step.entersFastLane && !step.entersSlowLane {
                                 audioManager.enqueueTrafficLightTurnPrompt(
                                     turnSlotID: step.voiceSemanticCode,
@@ -1378,8 +1389,7 @@ public final class NavSessionController {
             let corridorTimeout = sectionTraveledMeters >= Double(zone.zoneLengthMeters) + 500.0
             if crossedEndGate || nearEndGateCam || passedEndGate || corridorTimeout {
                 if (crossedEndGate || nearEndGateCam || passedEndGate) && themeManager.enableVoiceGuidance {
-                    lastCameraPassedChimeTimestamp = timestamp
-                    audioManager.playCameraPassedChime()
+                    // Bug #54 Fix: Play spoken end-gate announcement ONLY (never play ordinary camera chime at section exit)
                     audioManager.enqueueSpokenText("已通過區間測速終點")
                 }
                 activeSectionSpeedZone = nil
@@ -1480,10 +1490,8 @@ public final class NavSessionController {
             remainingMeters: Double(zoneLengthMeters),
             coordinate: coordinate
         )
-        // Bug #43 Fix: Strictly announce entering Section Speed Zone upon crossing Start Gate
+        // Bug #43 + #53 Fix: Strictly announce entering Section Speed Zone upon crossing Start Gate with clean speech ONLY
         if themeManager.enableVoiceGuidance {
-            lastCameraPassedChimeTimestamp = timestamp
-            audioManager.playCameraPassedChime()
             let limitText = speedLimitKmh > 0 ? "，限速\(speedLimitKmh)公里" : ""
             audioManager.enqueueSpokenText("進入區間測速\(limitText)")
         }

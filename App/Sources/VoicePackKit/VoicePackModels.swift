@@ -23,6 +23,26 @@ private enum NKQueuedAudioItem: Equatable {
     case speech(String)
 }
 
+/// Bug #50 Fix: Configurable background music behavior during navigation voice prompts.
+public enum NKNavigationMusicMixMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case duckMusic = "壓低音樂音量"
+    case mixWithMusic = "與音樂同時播放"
+    case pauseSpokenAudio = "暫停音樂／節目"
+
+    public var id: String { rawValue }
+
+    public var descriptionText: String {
+        switch self {
+        case .duckMusic:
+            return "播報時暫時降低背景音樂音量，播報結束後自動恢復原音量（預設）"
+        case .mixWithMusic:
+            return "維持音樂原本音量不降音，適合不希望音樂忽大忽小的騎士"
+        case .pauseSpokenAudio:
+            return "播報時暫停 Podcast 或有聲書，音樂仍維持正常播放"
+        }
+    }
+}
+
 /// Manages custom `.nvpack` voice packs, automatic per-slot fallback to `MAP/SND/SOUND.GSD`,
 /// native `zh-TW` TTS for signalized traffic-light turn guidance (`800111`), urgent turn preemption,
 /// background music ducking (`.duckOthers`), and helmet Bluetooth intercom anti-clipping lead-in silence (`0~500ms`).
@@ -37,10 +57,22 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public var bluetoothLeadInSilenceMs: Int {
         didSet { UserDefaults.standard.set(bluetoothLeadInSilenceMs, forKey: "nknav.voice.btLeadInMs") }
     }
+    /// Bug #50 Fix: User-configurable background music mix behavior & uniform navigation voice volume.
+    public var musicMixMode: NKNavigationMusicMixMode {
+        didSet {
+            UserDefaults.standard.set(musicMixMode.rawValue, forKey: "nknav.voice.musicMixMode")
+            lastAppliedMixMode = nil
+        }
+    }
+    public var voiceVolume: Double {
+        didSet { UserDefaults.standard.set(voiceVolume, forKey: "nknav.voice.volume") }
+    }
     public var isMuted: Bool = false
 
     @ObservationIgnored private var promptQueue: [NKQueuedAudioItem] = []
     @ObservationIgnored private var isPlayingQueue: Bool = false
+    @ObservationIgnored private var playbackEpoch: UInt64 = 0
+    @ObservationIgnored private var lastAppliedMixMode: NKNavigationMusicMixMode?
     @ObservationIgnored private var activePlayer: AVAudioPlayer?
     @ObservationIgnored private var leadInPlayer: AVAudioPlayer?
     @ObservationIgnored private var chimePlayer: AVAudioPlayer?
@@ -55,6 +87,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public override init() {
         let savedMs = UserDefaults.standard.object(forKey: "nknav.voice.btLeadInMs") as? Int
         self.bluetoothLeadInSilenceMs = savedMs ?? 220
+        self.musicMixMode = UserDefaults.standard.string(forKey: "nknav.voice.musicMixMode")
+            .flatMap(NKNavigationMusicMixMode.init(rawValue:)) ?? .duckMusic
+        let savedVol = UserDefaults.standard.object(forKey: "nknav.voice.volume") as? Double
+        self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.2, savedVol!)) : 0.85
         if let savedStr = UserDefaults.standard.string(forKey: "nknav.voice.activePackID") {
             self.activePackID = UUID(uuidString: savedStr)
         }
@@ -212,31 +248,38 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         enqueueItems([.speech(text)], urgent: urgent)
     }
 
-    /// Bug #41 Fix: Plays a crisp two-tone passing chime (`880Hz -> 1319Hz`) when clearing an enforcement point
-    /// or crossing a section speed gate, using an independent player so ongoing voice prompts are not clipped.
+    /// Bug #41 + #50 + #53 Fix: Plays a crisp two-tone passing chime (`880Hz -> 1319Hz`) when clearing an
+    /// ordinary enforcement camera, using uniform volume & delegate-tracked session deactivation.
+    /// Skipped if a voice prompt is already queued/speaking to prevent overlapping audio or ducking glitches.
     public func playCameraPassedChime() {
         guard !isMuted else { return }
+        guard !isPlayingQueue && promptQueue.isEmpty && !speechSynthesizer.isSpeaking else { return }
         let chimeData = Self.cachedCameraPassedChimeWav
-        activateDuckingAudioSession()
+        activateAudioSession()
         if let player = try? AVAudioPlayer(data: chimeData) {
-            player.volume = 0.85
+            player.delegate = self
+            player.volume = Float(min(1.0, max(0.2, voiceVolume)))
             chimePlayer = player
             player.play()
         }
     }
 
     public func stopAllPlayback() {
+        playbackEpoch &+= 1
         promptQueue.removeAll()
         isPlayingQueue = false
         leadInPlayer?.stop()
         leadInPlayer = nil
+        chimePlayer?.delegate = nil
+        chimePlayer?.stop()
+        chimePlayer = nil
         activePlayer?.delegate = nil
         activePlayer?.stop()
         activePlayer = nil
         if speechSynthesizer.isSpeaking {
             speechSynthesizer.stopSpeaking(at: .immediate)
         }
-        deactivateDuckingAudioSession()
+        deactivateAudioSessionIfIdle()
     }
 
     private func enqueueItems(_ items: [NKQueuedAudioItem], urgent: Bool) {
@@ -245,9 +288,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             return
         }
         if urgent {
+            playbackEpoch &+= 1
             promptQueue.removeAll()
             // Interrupt stale long preview if currently playing so urgent turn guidance fires immediately
-            if isPlayingQueue {
+            if isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil {
+                leadInPlayer?.stop()
+                leadInPlayer = nil
                 activePlayer?.delegate = nil
                 activePlayer?.stop()
                 activePlayer = nil
@@ -261,7 +307,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
         promptQueue.append(contentsOf: items)
         if !isPlayingQueue {
-            Task { await playNextInQueue(needsBluetoothWakeLeadIn: true) }
+            let epoch = playbackEpoch
+            Task { await playNextInQueue(needsBluetoothWakeLeadIn: true, expectedEpoch: epoch) }
         }
     }
 
@@ -272,9 +319,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             return
         }
         guard let wavData = await NKMapEngine.shared.defaultVoiceWavData(semanticCode: slotID) else { return }
-        activateDuckingAudioSession()
-        activePlayer = try? AVAudioPlayer(data: wavData)
-        activePlayer?.play()
+        activateAudioSession()
+        if let player = try? AVAudioPlayer(data: wavData) {
+            player.delegate = self
+            player.volume = Float(min(1.0, max(0.2, voiceVolume)))
+            activePlayer = player
+            player.play()
+        }
     }
 
     public func previewCustomSlot(_ slotID: UInt32, in packID: UUID) {
@@ -282,20 +333,25 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         guard let pack = installedPacks.first(where: { $0.id == packID }),
               let rel = pack.slotFiles[slotID] else { return }
         let fileURL = folderURL(for: packID).appendingPathComponent(rel)
-        activateDuckingAudioSession()
-        activePlayer = try? AVAudioPlayer(contentsOf: fileURL)
-        activePlayer?.play()
+        activateAudioSession()
+        if let player = try? AVAudioPlayer(contentsOf: fileURL) {
+            player.delegate = self
+            player.volume = Float(min(1.0, max(0.2, voiceVolume)))
+            activePlayer = player
+            player.play()
+        }
     }
 
-    private func playNextInQueue(needsBluetoothWakeLeadIn: Bool) async {
-        guard !promptQueue.isEmpty else {
+    private func playNextInQueue(needsBluetoothWakeLeadIn: Bool, expectedEpoch: UInt64) async {
+        guard expectedEpoch == playbackEpoch else { return }
+        guard !isMuted, !promptQueue.isEmpty else {
             isPlayingQueue = false
-            deactivateDuckingAudioSession()
+            deactivateAudioSessionIfIdle()
             return
         }
         isPlayingQueue = true
         let nextItem = promptQueue.removeFirst()
-        activateDuckingAudioSession()
+        activateAudioSession()
 
         // Wake sleeping helmet Bluetooth headset with configurable silent PCM lead-in (0~500ms)
         if needsBluetoothWakeLeadIn && bluetoothLeadInSilenceMs > 0 {
@@ -303,14 +359,21 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             leadInPlayer = try? AVAudioPlayer(data: silenceData)
             leadInPlayer?.play()
             try? await Task.sleep(nanoseconds: UInt64(bluetoothLeadInSilenceMs) * 1_000_000)
+            guard expectedEpoch == playbackEpoch, !isMuted else {
+                isPlayingQueue = false
+                deactivateAudioSessionIfIdle()
+                return
+            }
         }
 
+        let targetVol = Float(min(1.0, max(0.2, voiceVolume)))
         switch nextItem {
         case .speech(let phrase):
             let utterance = AVSpeechUtterance(string: phrase)
             utterance.voice = AVSpeechSynthesisVoice(language: "zh-TW")
             utterance.rate = 0.52
             utterance.pitchMultiplier = 1.0
+            utterance.volume = targetVol
             speechSynthesizer.speak(utterance)
             return
 
@@ -322,6 +385,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 let customURL = folderURL(for: packID).appendingPathComponent(relFile)
                 if let player = try? AVAudioPlayer(contentsOf: customURL) {
                     player.delegate = self
+                    player.volume = targetVol
                     activePlayer = player
                     player.play()
                     return
@@ -329,49 +393,100 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             }
 
             // 2. Automatic fallback to default MAP/SND/SOUND.GSD clip!
-            if let defaultWav = await NKMapEngine.shared.defaultVoiceWavData(semanticCode: slotID),
-               let player = try? AVAudioPlayer(data: defaultWav) {
-                player.delegate = self
-                activePlayer = player
-                player.play()
-                return
+            if let defaultWav = await NKMapEngine.shared.defaultVoiceWavData(semanticCode: slotID) {
+                guard expectedEpoch == playbackEpoch, !isMuted else {
+                    isPlayingQueue = false
+                    deactivateAudioSessionIfIdle()
+                    return
+                }
+                if let player = try? AVAudioPlayer(data: defaultWav) {
+                    player.delegate = self
+                    player.volume = targetVol
+                    activePlayer = player
+                    player.play()
+                    return
+                }
             }
 
-            await playNextInQueue(needsBluetoothWakeLeadIn: false)
+            await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
         }
     }
 
     nonisolated public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor in
-            await self.playNextInQueue(needsBluetoothWakeLeadIn: false)
+            if player === self.chimePlayer {
+                self.chimePlayer = nil
+                self.deactivateAudioSessionIfIdle()
+                return
+            }
+            if player === self.activePlayer {
+                self.activePlayer = nil
+            }
+            guard !self.isMuted else {
+                self.isPlayingQueue = false
+                self.deactivateAudioSessionIfIdle()
+                return
+            }
+            if self.isPlayingQueue {
+                await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: self.playbackEpoch)
+            } else {
+                self.deactivateAudioSessionIfIdle()
+            }
         }
     }
 
     nonisolated public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor in
-            await self.playNextInQueue(needsBluetoothWakeLeadIn: false)
+            guard !self.isMuted else {
+                self.isPlayingQueue = false
+                self.deactivateAudioSessionIfIdle()
+                return
+            }
+            await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: self.playbackEpoch)
         }
     }
 
     nonisolated public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
         Task { @MainActor in
-            if !self.promptQueue.isEmpty && !self.isPlayingQueue {
-                await self.playNextInQueue(needsBluetoothWakeLeadIn: false)
+            if !self.isMuted && !self.promptQueue.isEmpty && !self.isPlayingQueue {
+                await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: self.playbackEpoch)
+            } else if self.promptQueue.isEmpty && !self.speechSynthesizer.isSpeaking {
+                self.isPlayingQueue = false
+                self.deactivateAudioSessionIfIdle()
             }
         }
     }
 
-    private func activateDuckingAudioSession() {
+    private func activateAudioSession() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(
-            .playback,
-            mode: .voicePrompt,
-            options: [.duckOthers, .allowBluetoothA2DP]
-        )
+        if lastAppliedMixMode != musicMixMode {
+            let mode: AVAudioSession.Mode
+            let options: AVAudioSession.CategoryOptions
+            switch musicMixMode {
+            case .duckMusic:
+                mode = .voicePrompt
+                options = [.duckOthers, .allowBluetoothA2DP]
+            case .mixWithMusic:
+                mode = .default
+                options = [.mixWithOthers, .allowBluetoothA2DP]
+            case .pauseSpokenAudio:
+                mode = .spokenAudio
+                options = [.interruptSpokenAudioAndMixWithOthers, .allowBluetoothA2DP]
+            }
+            try? session.setCategory(.playback, mode: mode, options: options)
+            lastAppliedMixMode = musicMixMode
+        }
         try? session.setActive(true)
     }
 
-    private func deactivateDuckingAudioSession() {
+    private func deactivateAudioSessionIfIdle() {
+        guard !isPlayingQueue,
+              promptQueue.isEmpty,
+              chimePlayer == nil,
+              activePlayer == nil,
+              !speechSynthesizer.isSpeaking else {
+            return
+        }
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 

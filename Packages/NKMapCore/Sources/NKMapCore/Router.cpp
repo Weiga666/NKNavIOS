@@ -1218,14 +1218,27 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                                   (std::abs(delta) > 30.0 ||
                                    (cl.frc != prev_cl.frc && (cl.frc <= 1 || prev_cl.frc <= 1)));
 
-        // New Req #10: Determine whether this maneuver intersection is signalized (TrafficLight.dat)
+        // Bug #56 Fix: Determine whether this maneuver intersection is signalized (TrafficLight.dat)
+        // Check incoming link, short divided-intersection approach link (<= 55m), and any link incident at transition_node.
         bool approach_has_tl = false;
         if (prev_exists) {
             approach_has_tl = prev_forward_se ? prev_cl.hasTrafficLightSE() : prev_cl.hasTrafficLightES();
-            if (!approach_has_tl && prev_cl.length_m <= 25 && i >= 2) {
+            if (!approach_has_tl && prev_cl.length_m <= 55 && i >= 2) {
                 const uint32_t prev2_st = state_seq[i - 2];
                 const auto& prev2_cl = net_.link(prev2_st >> 1);
                 approach_has_tl = ((prev2_st & 1u) == 0) ? prev2_cl.hasTrafficLightSE() : prev2_cl.hasTrafficLightES();
+            }
+            if (!approach_has_tl && transition_node < net_.nodeCount()) {
+                const auto& tnd = net_.node(transition_node);
+                const auto& tedges = net_.adjEdges();
+                for (uint32_t ei = tnd.adj_begin; ei < tnd.adj_end; ++ei) {
+                    const auto& te = tedges[ei];
+                    const auto& tcl = net_.link(te.global_link_id);
+                    if (te.forward_se ? tcl.hasTrafficLightES() : tcl.hasTrafficLightSE()) {
+                        approach_has_tl = true;
+                        break;
+                    }
+                }
             }
             if (!approach_has_tl && cl.rawFacilityCode() == 11) {
                 approach_has_tl = forward_se ? cl.hasTrafficLightSE() : cl.hasTrafficLightES();
@@ -1255,13 +1268,6 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             } else if (entered_roundabout) {
                 mtype = ManeuverType::EnterRoundabout;
                 vcode = 200009u; // 請進入圓環
-            } else if (entered_freeway) {
-                vcode = (delta < -35.0) ? 500533u : ((delta > 35.0) ? 500534u : 500501u); // 請進入高速公路
-                mtype = (delta < -15.0)
-                    ? ManeuverType::EnterRampLeft
-                    : ((!cl.isRamp() && !has_fork && std::abs(delta) <= 15.0)
-                           ? ManeuverType::Continue
-                           : ManeuverType::EnterRamp);
             } else if (exited_freeway) {
                 vcode = (delta < -12.0) ? 500518u : ((delta > 12.0) ? 500519u : 500500u); // 請離開高速公路
                 mtype = (delta < -12.0)
@@ -1269,20 +1275,17 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     : ((delta > 12.0 || cl.isRamp() || has_fork)
                            ? ManeuverType::EnterRamp
                            : ManeuverType::Continue);
-            } else if (entered_expressway) {
-                vcode = (delta < -35.0) ? 500529u : ((delta > 35.0) ? 500530u : 500503u); // 請進入快速道路
-                mtype = (delta < -15.0)
-                    ? ManeuverType::EnterRampLeft
-                    : ((!cl.isRamp() && !has_fork && std::abs(delta) <= 15.0)
-                           ? ManeuverType::Continue
-                           : ManeuverType::EnterRamp);
             } else if (entered_ramp) {
-                // Bug #46 Fix: Measure total ramp curvature ahead (up to ~65m) so channelized right-turn-only
-                // lanes/ramps that start shallow and curve right are NEVER misclassified as straight!
+                // Bug #51 Fix: Evaluate entered_ramp BEFORE entered_freeway/entered_expressway so entering a ramp
+                // whose own FRC is 0 or 1 (e.g. Xiulang Bridge -> Xindian expressway ramp) announces "靠右/靠左進匝道"
+                // instead of being swallowed by "請進入快速道路"!
+                // Bug #46 + #51 Fix: Measure total ramp curvature ahead (up to ~180m) so long parallel
+                // bridge/expressway entry ramps (e.g. Xiulang Bridge -> Xindian) that split shallowly
+                // before curving right are NEVER misclassified as straight "請出匝道"!
                 double ramp_net_delta = delta;
                 if (prev_bearing >= 0.0) {
                     double ramp_acc = seg_dist;
-                    for (size_t k = i + 1; k < n_links && ramp_acc <= 65.0; ++k) {
+                    for (size_t k = i + 1; k < n_links && ramp_acc <= 180.0; ++k) {
                         const auto& kcl = net_.link(state_seq[k] >> 1);
                         const double k_brg = walkRouteChordBearing(
                             route_twd97, link_start_vtx[k], link_start_vtx[k], link_end_vtx[k], true, 22.0);
@@ -1302,16 +1305,30 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 } else if (delta < -48.0 || ramp_net_delta < -48.0) {
                     mtype = ManeuverType::TurnLeft;
                     vcode = 500525u; // 請左轉進匝道
-                } else if (delta > 12.0 || ramp_net_delta > 20.0) {
+                } else if (delta > 12.0 || ramp_net_delta > 20.0 || (has_fork && delta > 3.0)) {
                     mtype = ManeuverType::EnterRamp;
                     vcode = 500511u; // 請靠右進匝道
-                } else if (delta < -12.0 || ramp_net_delta < -20.0) {
+                } else if (delta < -12.0 || ramp_net_delta < -20.0 || (has_fork && delta < -3.0)) {
                     mtype = ManeuverType::EnterRampLeft;
                     vcode = 500522u; // 請靠左進匝道
                 } else {
                     mtype = ManeuverType::Continue;
                     vcode = 500502u; // 請出匝道 (直行進/出匝道不誤用右轉圖示)
                 }
+            } else if (entered_freeway) {
+                vcode = (delta < -35.0) ? 500533u : ((delta > 35.0) ? 500534u : 500501u); // 請進入高速公路
+                mtype = (delta < -15.0)
+                    ? ManeuverType::EnterRampLeft
+                    : ((!cl.isRamp() && !has_fork && std::abs(delta) <= 15.0)
+                           ? ManeuverType::Continue
+                           : ManeuverType::EnterRamp);
+            } else if (entered_expressway) {
+                vcode = (delta < -35.0) ? 500529u : ((delta > 35.0) ? 500530u : 500503u); // 請進入快速道路
+                mtype = (delta < -15.0)
+                    ? ManeuverType::EnterRampLeft
+                    : ((!cl.isRamp() && !has_fork && std::abs(delta) <= 15.0)
+                           ? ManeuverType::Continue
+                           : ManeuverType::EnterRamp);
             } else if (switched_fast_slow) {
                 if (cl.isFastLane()) {
                     mtype = (delta > 15.0) ? ManeuverType::SlightRight : ManeuverType::SlightLeft;

@@ -395,25 +395,32 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
         private func applyThermalFrameRateRange(to link: CADisplayLink) {
             let thermal = ProcessInfo.processInfo.thermalState
+            let isStationary = parent.speedKmh < 1.5
             switch parent.performanceMode {
             case .powerSaver:
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 24, preferred: 24)
             case .balanced:
-                if thermal == .serious || thermal == .critical {
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+                if thermal == .serious || thermal == .critical || isStationary {
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 24)
+                } else if thermal == .fair {
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
                 } else {
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 45, preferred: 30)
                 }
             case .highRefresh:
                 switch thermal {
-                case .nominal, .fair:
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                case .nominal:
+                    link.preferredFrameRateRange = isStationary
+                        ? CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
+                        : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 90)
+                case .fair:
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
                 case .serious:
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 40, preferred: 30)
                 case .critical:
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 24, preferred: 24)
                 @unknown default:
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 45, preferred: 30)
                 }
             }
         }
@@ -488,7 +495,9 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             let targetDeltaM = Self.planarDistanceMeters(targetCoordinate, coordinate)
             let headingDeltaDeg = Swift.abs(Self.shortestAngleDelta(from: targetHeading, to: heading))
             let zoomDeltaM = Swift.abs(targetCam.acrossDistance - smoothedAcrossDistance)
-            if targetDeltaM >= 0.08 || headingDeltaDeg >= 0.35 || zoomDeltaM > 25.0 {
+            let minPosDelta = (speedKmh < 1.5) ? 0.35 : 0.12
+            let minHdgDelta = (speedKmh < 1.5) ? 1.0 : 0.45
+            if targetDeltaM >= minPosDelta || headingDeltaDeg >= minHdgDelta || zoomDeltaM > 28.0 {
                 let elapsed = (lastTargetUpdateTime > 0) ? (now - lastTargetUpdateTime) : 0.95
                 interpDuration = min(1.08, max(0.11, elapsed * 1.05))
                 startCoordinate = displayedCoordinate
@@ -706,23 +715,24 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 applyThermalFrameRateRange(to: dl)
             }
             let thermal = ProcessInfo.processInfo.thermalState
+            let isStationary = parent.speedKmh < 1.5
             switch parent.performanceMode {
             case .powerSaver:
                 mapView.preferredFramesPerSecond = .lowPower // 30 FPS 省電模式
             case .balanced:
-                if thermal == .serious || thermal == .critical {
-                    mapView.preferredFramesPerSecond = .lowPower // 高溫降頻保護
+                if thermal != .nominal || isStationary {
+                    mapView.preferredFramesPerSecond = .lowPower // 靜止或發熱時自動降為 30 FPS
                 } else {
-                    mapView.preferredFramesPerSecond = .default  // 60 FPS 一般模式
+                    mapView.preferredFramesPerSecond = .default
                 }
             case .highRefresh:
                 switch thermal {
-                case .nominal, .fair:
-                    mapView.preferredFramesPerSecond = .maximum  // 120Hz ProMotion
-                case .serious:
-                    mapView.preferredFramesPerSecond = .default  // 60Hz thermal step-down
-                case .critical:
-                    mapView.preferredFramesPerSecond = .lowPower // 30Hz emergency sun protection
+                case .nominal:
+                    mapView.preferredFramesPerSecond = isStationary ? .lowPower : .maximum
+                case .fair:
+                    mapView.preferredFramesPerSecond = .default
+                case .serious, .critical:
+                    mapView.preferredFramesPerSecond = .lowPower
                 @unknown default:
                     mapView.preferredFramesPerSecond = .default
                 }
@@ -927,13 +937,14 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             }
         }
 
-        // Bug #18 Fix: Dynamically trims traveled polyline behind the moving vehicle puck!
+        // Bug #18 + #52 Fix: Dynamically trims traveled polyline behind the moving vehicle puck,
+        // throttled to >= 6m intervals to avoid rebuilding & uploading GeoJSON to Metal every frame!
         func updateRouteOverlay(on mapView: MLNMapView, puckCoordinate: CLLocationCoordinate2D, force: Bool) {
             guard let style = mapView.style else { return }
             let routeChanged = (renderedRouteID != parent.activeRouteID)
             let segChanged = (lastTrimmedSegmentIndex != parent.activeRouteSegmentIndex)
             let movedEnough = !CLLocationCoordinate2DIsValid(lastTrimmedRouteCoord) ||
-                Self.planarDistanceMeters(lastTrimmedRouteCoord, puckCoordinate) >= 0.8
+                Self.planarDistanceMeters(lastTrimmedRouteCoord, puckCoordinate) >= 6.0
 
             guard force || routeChanged || (parent.activeRouteID != nil && (segChanged || movedEnough)) else {
                 return

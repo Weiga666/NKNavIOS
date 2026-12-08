@@ -865,6 +865,41 @@ int main(int argc, char** argv) {
                   << "' limit=" << static_cast<int>(fetched_cam.speed_limit_kmh) << "\n";
     }
 
+    // ------------------------------------------------------------------------
+    // 14. v1.0.14 Regression Suite (Bug #51 Xiulang->Xindian Ramp, Bug #56 TL)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[14] v1.0.14 Regression Suite:\n";
+        // Bug #51: Xiulang Bridge (121.5280, 24.9892) -> Xindian Expressway / Huanhe Expy (121.5315, 24.9650)
+        RouteOptions ramp_opts{};
+        ramp_opts.vehicle = VehicleType::Car;
+        ramp_opts.has_origin_heading = true;
+        ramp_opts.origin_heading_deg = 120.0;
+        const auto r_ramp = ctx.calculateRoute({121.5280, 24.9892}, {121.5315, 24.9650}, ramp_opts);
+        CHECK_MSG(r_ramp.success, "Xiulang Bridge -> Xindian route failed!");
+        bool has_ramp_entry_voice = false;
+        bool misclassified_500502 = false;
+        for (const auto& st : r_ramp.steps) {
+            if (st.road_name.find("\xE5\x8C\x99\xE9\x81\x93") != std::string::npos ||
+                st.maneuver == ManeuverType::EnterRamp || st.maneuver == ManeuverType::EnterRampLeft ||
+                st.voice_semantic_code == 500511u || st.voice_semantic_code == 500526u ||
+                st.voice_semantic_code == 500502u) {
+                if (st.voice_semantic_code == 500511u || st.voice_semantic_code == 500526u ||
+                    st.voice_semantic_code == 500522u || st.voice_semantic_code == 500525u) {
+                    has_ramp_entry_voice = true;
+                }
+                if (st.voice_semantic_code == 500502u && st.road_name.find("\xE5\x85\xA5\xE5\x8F\xA3\xE5\x8C\x99\xE9\x81\x93") != std::string::npos) {
+                    misclassified_500502 = true;
+                }
+            }
+        }
+        CHECK_MSG(has_ramp_entry_voice, "Xiulang Bridge -> Xindian did not emit ramp entry prompt (500511/500526)!");
+        CHECK_MSG(!misclassified_500502, "Xiulang Bridge entry ramp was misclassified as 500502!");
+        std::cout << "    - [Bug #51] Xiulang->Xindian steps=" << r_ramp.steps.size()
+                  << ", has_ramp_entry=" << (has_ramp_entry_voice ? "YES" : "NO")
+                  << ", misclassified_500502=" << (misclassified_500502 ? "YES" : "NO") << "\n";
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";
