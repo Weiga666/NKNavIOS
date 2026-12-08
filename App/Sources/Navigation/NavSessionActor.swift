@@ -130,8 +130,8 @@ public final class NavSessionController {
         self.liveClient = liveClient
 
         // Bug #37 Fix: Restore persisted vehicle mode across launches
-        if let savedRaw = UserDefaults.standard.string(forKey: Self.savedVehicleDefaultsKey),
-           let savedMode = NKVehicleMode(rawValue: savedRaw) {
+        if let savedNum = UserDefaults.standard.object(forKey: Self.savedVehicleDefaultsKey) as? NSNumber,
+           let savedMode = NKVehicleMode(rawValue: savedNum.uint8Value) {
             self.preferences.vehicle = savedMode
             if savedMode == .scooter {
                 self.preferences.avoidNarrowAlleys = false
@@ -180,7 +180,7 @@ public final class NavSessionController {
     public func setVehicleMode(_ mode: NKVehicleMode) {
         preferences.vehicle = mode
         if mode == .scooter { preferences.avoidNarrowAlleys = false }
-        UserDefaults.standard.set(mode.rawValue, forKey: Self.savedVehicleDefaultsKey)
+        UserDefaults.standard.set(Int(mode.rawValue), forKey: Self.savedVehicleDefaultsKey)
         themeManager.onVehicleModeChanged(mode)
         if driveMode == .activeNavigation, let dest = destinationCoordinate {
             Task { await startNavigation(to: dest, title: destinationName) }
