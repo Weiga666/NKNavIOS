@@ -1012,9 +1012,9 @@ public final class NavSessionController {
                 if reroutePrefs.startLayer == .automatic, let snap = effectiveSnap {
                     if snap.isElevated {
                         reroutePrefs.startLayer = .elevatedOnly
-                    } else if snap.isFastLane {
+                    } else if snap.laneLabel == "快車道" {
                         reroutePrefs.startLayer = .fastLaneOnly
-                    } else if snap.isSlowLane {
+                    } else if snap.laneLabel == "慢車道" {
                         reroutePrefs.startLayer = .slowLaneOnly
                     } else {
                         reroutePrefs.startLayer = .surfaceOnly

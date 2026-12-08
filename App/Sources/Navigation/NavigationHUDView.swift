@@ -124,8 +124,8 @@ public struct NavigationHUDView: View {
     }
 
     private var landscapeHUDLayout: some View {
-        let cruiseBadgeInTopRow = (nav.driveMode == .cruiseRadar && nav.approachingCameras.isEmpty && nav.activeSectionSpeedZone == nil)
         VStack(spacing: 8) {
+            let cruiseBadgeInTopRow = (nav.driveMode == .cruiseRadar && nav.approachingCameras.isEmpty && nav.activeSectionSpeedZone == nil)
             if nav.driveMode == .activeNavigation {
                 TopUnifiedNavAndSpeedBannerCard(nav: nav, theme: theme, compact: true, onInspectEnforcement: onInspectEnforcement)
             } else {
