@@ -413,13 +413,14 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     nonisolated public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let finishedPlayerID = ObjectIdentifier(player)
         Task { @MainActor in
-            if player === self.chimePlayer {
+            if self.chimePlayer.map({ ObjectIdentifier($0) }) == finishedPlayerID {
                 self.chimePlayer = nil
                 self.deactivateAudioSessionIfIdle()
                 return
             }
-            if player === self.activePlayer {
+            if self.activePlayer.map({ ObjectIdentifier($0) }) == finishedPlayerID {
                 self.activePlayer = nil
             }
             guard !self.isMuted else {
