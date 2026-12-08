@@ -985,11 +985,21 @@ public final class NavSessionController {
         activePolylineSegmentIndex = proj.segmentIndex
         activePolylineSegmentFraction = proj.segmentFraction
 
-        if !isSimulating && !isInTunnel && sample.speedKmh > 8.0 && proj.perpendicularDistanceMeters > 48.0 {
+        // Bug #47 Fix: Decisive off-route detection when snapped onto a non-route road link OR > 42m off polyline,
+        // and lock reroute `startLayer` to the driver's actual current elevated/surface layer so viaducts (e.g. 台64)
+        // NEVER reroute onto the surface road underneath!
+        let snappedOffRouteLink: Bool = {
+            guard let snap = effectiveSnap, !route.linkIDs.isEmpty, snap.distanceMeters <= 22.0 else { return false }
+            return !route.linkIDs.contains(snap.globalLinkID) && proj.perpendicularDistanceMeters > 20.0
+        }()
+        let isClearlyOffRoute = (proj.perpendicularDistanceMeters > 42.0) || snappedOffRouteLink
+        let requiredOffRouteSamples = snappedOffRouteLink ? 2 : 3
+
+        if !isSimulating && !isInTunnel && sample.speedKmh > 8.0 && isClearlyOffRoute {
             consecutiveOffRouteSamples += 1
-            if consecutiveOffRouteSamples >= 3 &&
+            if consecutiveOffRouteSamples >= requiredOffRouteSamples &&
                !isRerouting &&
-               (sample.timestamp - lastRerouteTimestamp) >= 6.0,
+               (sample.timestamp - lastRerouteTimestamp) >= 4.0,
                let dest = destinationCoordinate {
                 isRerouting = true
                 lastRerouteTimestamp = sample.timestamp
@@ -997,13 +1007,25 @@ public final class NavSessionController {
                 if themeManager.enableVoiceGuidance {
                     audioManager.enqueuePrompt(slotID: 900013) // Verified: 「偏離行程，重新規劃路線」
                 }
-                // Bug #23 Fix: Provide reaction runway buffer (`>= 45m` or `3.0s` of travel) & strongly deter U-turns!
+                // Bug #23 + #47 Fix: Preserve actual elevated/surface layer on reroute so viaduct stays on viaduct!
+                var reroutePrefs = preferences
+                if reroutePrefs.startLayer == .automatic, let snap = effectiveSnap {
+                    if snap.isElevated {
+                        reroutePrefs.startLayer = .elevatedOnly
+                    } else if snap.isFastLane {
+                        reroutePrefs.startLayer = .fastLaneOnly
+                    } else if snap.isSlowLane {
+                        reroutePrefs.startLayer = .slowLaneOnly
+                    } else {
+                        reroutePrefs.startLayer = .surfaceOnly
+                    }
+                }
                 let rerouteBufferM = max(45.0, (currentSpeedKmh / 3.6) * 3.0)
                 if let rerouted = await routingClient.calculateRoute(
                     from: currentCoordinate,
                     to: dest,
                     originHeadingDegrees: currentHeading,
-                    preferences: preferences,
+                    preferences: reroutePrefs,
                     strategyLabel: "偏航重算",
                     isReroute: true,
                     rerouteBufferMeters: rerouteBufferM
@@ -1249,7 +1271,9 @@ public final class NavSessionController {
                     let distToFinalFork = (endVtx < cumulativeRemainingMeters.count)
                         ? (remainingDistanceMeters - cumulativeRemainingMeters[endVtx])
                         : distToFirstFork
-                    if distToFirstFork <= 420.0 && distToFinalFork >= 12.0 {
+                    // Bug #49 Fix: Show junction real-view popup at 260m on highways/expressways or 160m on surface streets
+                    let maxPopupDist: Double = (s.roadFRC <= 1) ? 260.0 : 160.0
+                    if distToFirstFork <= maxPopupDist && distToFinalFork >= 12.0 {
                         candidateJunctionImg = img
                         break
                     }

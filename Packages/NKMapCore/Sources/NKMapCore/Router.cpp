@@ -1199,9 +1199,13 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             }
         }
 
-        // Align turn thresholds with original Naviking make_snd_dir_by_angle (0x5ac52d: 30 deg = 0x1e straight deadband!)
+        // Bug #46 Fix: Also detect shallow-fork channelized right-turn lanes (`>= 20 deg` with fork onto a different road)
+        const bool is_channelized_turn_lane = (std::abs(delta) >= 20.0 && has_fork && base_name_changed &&
+                                               (cl.rawFacilityCode() == 11u || cl.length_m <= 85u));
         const bool significant_turn = !skip_dup_turn &&
-            (is_divided_uturn || std::abs(delta) >= 45.0 || (std::abs(delta) > 30.0 && (has_fork || base_name_changed)));
+            (is_divided_uturn || std::abs(delta) >= 45.0 ||
+             (std::abs(delta) > 30.0 && (has_fork || base_name_changed)) ||
+             is_channelized_turn_lane);
         const bool entered_tunnel = cl.isTunnel() && !prev_cl.isTunnel();
         const bool entered_ramp = cl.isRamp() && !prev_cl.isRamp();
         const bool entered_roundabout = cl.isRoundabout() && !prev_cl.isRoundabout();
@@ -1273,16 +1277,35 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                            ? ManeuverType::Continue
                            : ManeuverType::EnterRamp);
             } else if (entered_ramp) {
-                if (delta > 48.0) {
+                // Bug #46 Fix: Measure total ramp curvature ahead (up to ~65m) so channelized right-turn-only
+                // lanes/ramps that start shallow and curve right are NEVER misclassified as straight!
+                double ramp_net_delta = delta;
+                if (prev_bearing >= 0.0) {
+                    double ramp_acc = seg_dist;
+                    for (size_t k = i + 1; k < n_links && ramp_acc <= 65.0; ++k) {
+                        const auto& kcl = net_.link(state_seq[k] >> 1);
+                        const double k_brg = walkRouteChordBearing(
+                            route_twd97, link_start_vtx[k], link_start_vtx[k], link_end_vtx[k], true, 22.0);
+                        if (k_brg >= 0.0) {
+                            const double nd = signedAngleDeltaDeg(prev_bearing, k_brg);
+                            if (std::abs(nd) > std::abs(ramp_net_delta)) {
+                                ramp_net_delta = nd;
+                            }
+                        }
+                        if (!kcl.isRamp()) break;
+                        ramp_acc += link_seg_dist[k];
+                    }
+                }
+                if (delta > 48.0 || ramp_net_delta > 48.0) {
                     mtype = ManeuverType::TurnRight;
                     vcode = 500526u; // 請右轉進匝道
-                } else if (delta < -48.0) {
+                } else if (delta < -48.0 || ramp_net_delta < -48.0) {
                     mtype = ManeuverType::TurnLeft;
                     vcode = 500525u; // 請左轉進匝道
-                } else if (delta > 12.0) {
+                } else if (delta > 12.0 || ramp_net_delta > 20.0) {
                     mtype = ManeuverType::EnterRamp;
                     vcode = 500511u; // 請靠右進匝道
-                } else if (delta < -12.0) {
+                } else if (delta < -12.0 || ramp_net_delta < -20.0) {
                     mtype = ManeuverType::EnterRampLeft;
                     vcode = 500522u; // 請靠左進匝道
                 } else {
@@ -1314,6 +1337,9 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             } else if (!skip_dup_turn && delta > 30.0 && (has_fork || base_name_changed)) {
                 mtype = ManeuverType::SlightRight;
                 vcode = 900004u; // 請往右前方行駛
+            } else if (!skip_dup_turn && delta >= 20.0 && is_channelized_turn_lane) {
+                mtype = ManeuverType::SlightRight;
+                vcode = 900004u; // 右轉專用道／靠右分流
             } else if (!skip_dup_turn && delta < -120.0) {
                 mtype = ManeuverType::SharpLeft;
                 vcode = 900009u; // 請轉左後方行駛
