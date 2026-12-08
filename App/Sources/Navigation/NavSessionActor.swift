@@ -1171,9 +1171,12 @@ public final class NavSessionController {
             let tlCountAhead = route.trafficLightVertexIndices.reduce(0) { acc, vIdx in
                 (vIdx > proj.segmentIndex && vIdx <= step.polylineVertexIndex + 1) ? (acc + 1) : acc
             }
-            // Bug #56 & Req #22 Fix: Use current surface approach road FRC (rather than outgoing ramp FRC) so
+            // Bug #56 & Req #22 Fix: Use current approach road FRC (rather than outgoing ramp FRC) so
             // surface signalized turns onto ramps still announce 「在前方紅綠燈…」, and support two-lights-ahead phrasing!
-            let isOnSurfaceApproach = (lastCommittedSnap?.roadFRC ?? (isHighwayStep ? 1 : 4)) >= 2
+            let approachRoadFRC: Int = (currentStepIndex > 0)
+                ? Int(route.steps[currentStepIndex - 1].roadFRC)
+                : (isOnElevatedRoad ? 1 : 4)
+            let isOnSurfaceApproach = (approachRoadFRC >= 2) && !isOnElevatedRoad
             let isSignalizedEligible = step.hasTrafficLight &&
                 isOnSurfaceApproach &&
                 step.maneuver != .arrive &&
