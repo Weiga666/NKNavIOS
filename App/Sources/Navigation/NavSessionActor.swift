@@ -80,11 +80,13 @@ public final class NavSessionController {
     private var loadedJunctionImageName: String?
     private var dismissedJunctionImageName: String?
     private var cumulativeRemainingMeters: [Double] = []
-    // Req #18: Section speed zone tracking
+    // Req #18 + Bug #43/#44: Section speed zone tracking
     private var pendingSectionStartCam: NKSpeedCameraAlert?
     private var sectionStartTimestamp: TimeInterval = 0
     private var sectionTraveledMeters: Double = 0
     private var sectionLastCoord: CLLocationCoordinate2D?
+    private var sawSectionEndGateAhead: Bool = false
+    private var announcedSectionEndApproaching: Bool = false
 
     // Off-route debounce & reroute guard (DEF-06)
     private var consecutiveOffRouteSamples: Int = 0
@@ -103,6 +105,8 @@ public final class NavSessionController {
     private var lastSpokenStepStage: [Int: Int] = [:]
     private var spokenStepPromptCount: [Int: Int] = [:]
     private var spokenCameraStages: [Int32: Int] = [:]
+    private var activeAnnouncedCamera: NKSpeedCameraAlert?
+    private var lastCameraPassedChimeTimestamp: TimeInterval = 0
     private var lastOverspeedVoiceTimestamp: TimeInterval = 0
     private var previousSample: NKFusedTelemetrySample?
 
@@ -286,6 +290,7 @@ public final class NavSessionController {
         lastSpokenStepStage.removeAll()
         spokenStepPromptCount.removeAll()
         spokenCameraStages.removeAll()
+        activeAnnouncedCamera = nil
         loadedJunctionImageName = nil
         dismissedJunctionImageName = nil
         activeJunctionImage = nil
@@ -331,6 +336,8 @@ public final class NavSessionController {
         sectionStartTimestamp = 0
         sectionTraveledMeters = 0
         sectionLastCoord = nil
+        sawSectionEndGateAhead = false
+        announcedSectionEndApproaching = false
         currentRouteNumber = ""
         currentRouteDirection = ""
         currentRouteMileageKm = nil
@@ -817,7 +824,8 @@ public final class NavSessionController {
         }
 
         let cams = rawCams.filter { cam in
-            guard cam.distanceMeters <= maxCamDist else { return false }
+            // Bug #43/#44: camType == 5 (Section Speed END gate) is tracked internally by updateSectionSpeedZoneMonitor
+            guard cam.camType != 5, cam.distanceMeters <= maxCamDist else { return false }
             switch cam.category {
             case 2:
                 return themeManager.enableSectionSpeedAlerts
@@ -829,52 +837,96 @@ public final class NavSessionController {
         }
         approachingCameras = cams
 
-        if driveMode != .idle,
-           themeManager.enableVoiceGuidance,
-           let nearestCam = cams.first,
-           nearestCam.distanceMeters <= maxCamDist,
-           Self.shouldSpeakEnforcementAlert(for: nearestCam, snap: effectiveSnap) {
-            let tol = Double(themeManager.overspeedToleranceKmh)
-            let exceedsWithTol = nearestCam.speedLimitKmh > 0 &&
-                currentSpeedKmh > (Double(nearestCam.speedLimitKmh) + tol)
+        // Bug #41 Fix: Wait until passing an announced enforcement camera before announcing the next one,
+        // and play a passing chime when clearing the announced camera!
+        if let announced = activeAnnouncedCamera {
+            let stillAhead = cams.contains(where: { $0.id == announced.id })
+            let distToAnnounced = Self.planarApproxDistanceMeters(currentCoordinate, announced.coordinate)
+            if !stillAhead {
+                // Only play passing chime if we physically passed nearby (not a route reset or mode switch)
+                if driveMode != .idle && distToAnnounced <= 180.0 &&
+                   themeManager.enableVoiceGuidance &&
+                   (sample.timestamp - lastCameraPassedChimeTimestamp) >= 2.0 {
+                    lastCameraPassedChimeTimestamp = sample.timestamp
+                    audioManager.playCameraPassedChime()
+                }
+                spokenCameraStages.removeValue(forKey: announced.id)
+                activeAnnouncedCamera = nil
+            }
+        }
 
-            // Prune passed camera IDs so re-approaching later on a loop still alerts
-            let activeIDs = Set(cams.map(\.id))
-            if spokenCameraStages.count > activeIDs.count {
-                spokenCameraStages = spokenCameraStages.filter { activeIDs.contains($0.key) }
+        if driveMode != .idle, themeManager.enableVoiceGuidance {
+            let targetCam: NKSpeedCameraAlert?
+            if let lockedCam = activeAnnouncedCamera {
+                targetCam = cams.first(where: { $0.id == lockedCam.id })
+            } else {
+                targetCam = cams.first(where: { cam in
+                    // Bug #43: While inside a section speed zone, do not announce redundant section-start alerts
+                    if activeSectionSpeedZone != nil && cam.camType == 4 {
+                        return false
+                    }
+                    return cam.distanceMeters <= maxCamDist &&
+                           Self.shouldSpeakEnforcementAlert(for: cam, snap: effectiveSnap)
+                })
             }
 
-            let prevCamStage = spokenCameraStages[nearestCam.id] ?? 0
-            // Bug #22 + Bug #38(2) Fix: HUD banner shows early; voice fires ONLY after entering enforced corridor!
-            let shouldAnnounceFar = (prevCamStage == 0)
-            let shouldAnnounceClose = (prevCamStage == 1 && nearestCam.distanceMeters <= 230.0 && nearestCam.distanceMeters >= 80.0)
+            if let nearestCam = targetCam,
+               nearestCam.distanceMeters <= maxCamDist,
+               Self.shouldSpeakEnforcementAlert(for: nearestCam, snap: effectiveSnap) {
+                let tol = Double(themeManager.overspeedToleranceKmh)
+                let exceedsWithTol = nearestCam.speedLimitKmh > 0 &&
+                    currentSpeedKmh > (Double(nearestCam.speedLimitKmh) + tol)
 
-            if shouldAnnounceFar || shouldAnnounceClose {
-                spokenCameraStages[nearestCam.id] = shouldAnnounceClose ? 2 : (nearestCam.distanceMeters >= 420.0 ? 1 : 2)
-                let camSlot: UInt32
-                if nearestCam.category == 2 {
-                    camSlot = 700804 // 有區間測速
-                } else if nearestCam.category == 1 {
-                    camSlot = 700801 // 常有員警取締超速
-                } else if nearestCam.category == 3 || nearestCam.category == 6 || nearestCam.speedLimitKmh == 0 {
-                    camSlot = 700803 // 有闖紅燈照相 / 科技執法
-                } else {
-                    camSlot = 700800 // 有固定測速照相
-                }
+                let prevCamStage = spokenCameraStages[nearestCam.id] ?? 0
+                let shouldAnnounceFar = (prevCamStage == 0)
+                let shouldAnnounceClose = (prevCamStage == 1 && nearestCam.distanceMeters <= 230.0 && nearestCam.distanceMeters >= 80.0)
 
-                var seq: [UInt32] = []
-                if let distSlot = Self.distanceVoiceSlot(forMeters: nearestCam.distanceMeters) {
-                    seq.append(distSlot)
-                }
-                seq.append(camSlot)
-                if let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh) {
-                    seq.append(limitSlot)
-                }
-                audioManager.enqueuePromptSequence(seq)
-            } else if themeManager.enableOverspeedWarning && exceedsWithTol {
-                if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
-                    lastOverspeedVoiceTimestamp = sample.timestamp
-                    audioManager.enqueuePrompt(slotID: 700006, urgent: true) // 請放慢速度
+                if shouldAnnounceFar || shouldAnnounceClose {
+                    spokenCameraStages[nearestCam.id] = shouldAnnounceClose ? 2 : (nearestCam.distanceMeters >= 420.0 ? 1 : 2)
+                    activeAnnouncedCamera = nearestCam
+                    if nearestCam.camType == 4 {
+                        let distSpeech = Self.distanceVoiceSlot(forMeters: nearestCam.distanceMeters)
+                        let distText: String
+                        switch distSpeech {
+                        case 301000: distText = "1公里後"
+                        case 300800: distText = "800公尺後"
+                        case 300500: distText = "500公尺後"
+                        case 300400: distText = "400公尺後"
+                        case 300300: distText = "300公尺後"
+                        case 300220: distText = "200公尺後"
+                        case 300215: distText = "150公尺後"
+                        case 300210: distText = "100公尺後"
+                        default: distText = "前方"
+                        }
+                        let limitStr = nearestCam.speedLimitKmh > 0 ? "，限速\(nearestCam.speedLimitKmh)公里" : ""
+                        audioManager.enqueueSpokenText("\(distText)，有區間測速起點\(limitStr)")
+                    } else {
+                        let camSlot: UInt32
+                        if nearestCam.category == 2 {
+                            camSlot = 700804 // 有區間測速
+                        } else if nearestCam.category == 1 {
+                            camSlot = 700801 // 常有員警取締超速
+                        } else if nearestCam.category == 3 || nearestCam.category == 6 || nearestCam.speedLimitKmh == 0 {
+                            camSlot = 700803 // 有闖紅燈照相 / 科技執法
+                        } else {
+                            camSlot = 700800 // 有固定測速照相
+                        }
+
+                        var seq: [UInt32] = []
+                        if let distSlot = Self.distanceVoiceSlot(forMeters: nearestCam.distanceMeters) {
+                            seq.append(distSlot)
+                        }
+                        seq.append(camSlot)
+                        if let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh) {
+                            seq.append(limitSlot)
+                        }
+                        audioManager.enqueuePromptSequence(seq)
+                    }
+                } else if themeManager.enableOverspeedWarning && exceedsWithTol {
+                    if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
+                        lastOverspeedVoiceTimestamp = sample.timestamp
+                        audioManager.enqueuePrompt(slotID: 700006, urgent: true) // 請放慢速度
+                    }
                 }
             }
         }
@@ -982,15 +1034,33 @@ public final class NavSessionController {
         while currentStepIndex + 1 < route.steps.count {
             let step = route.steps[currentStepIndex]
             let radialDist = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
-            let passedAlongPolyline = (proj.segmentIndex > step.polylineVertexIndex) ||
-                                      (proj.segmentIndex == step.polylineVertexIndex && proj.segmentFraction > 0.65)
-            // Bug #27 Fix: Never shortcut U-turns or hairpin turns radially before clearing the turn apex along the polyline!
-            let allowRadialShortcut = (step.maneuver != .uTurn &&
-                                       step.maneuver != .sharpLeft &&
-                                       step.maneuver != .sharpRight &&
-                                       proj.segmentIndex + 2 >= step.polylineVertexIndex &&
-                                       radialDist < 16.0)
-            if passedAlongPolyline || allowRadialShortcut {
+            let isTurn = Self.isTurningManeuver(step.maneuver)
+            let passedStep: Bool
+            if isTurn {
+                // Bug #42 Fix: Never advance a turning step while waiting/stopped at an intersection or before
+                // the vehicle actually completes the turn onto the outgoing leg!
+                let outgoingBrg = Self.outgoingStepBearing(polyline: route.coordinates, vertexIndex: step.polylineVertexIndex)
+                let headingAligned = outgoingBrg.map { Self.angleDifferenceDegrees(currentHeading, $0) <= 52.0 } ?? false
+                let clearlyPastIntersection = (proj.segmentIndex >= step.polylineVertexIndex + 2) ||
+                                              (proj.segmentIndex > step.polylineVertexIndex && proj.segmentFraction >= 0.45)
+                let isMoving = (currentSpeedKmh >= 5.0 || isSimulating)
+                let completedTurnAlongPolyline = clearlyPastIntersection ||
+                    (isMoving && proj.segmentIndex > step.polylineVertexIndex && headingAligned)
+                let allowTurnRadialShortcut = (step.maneuver != .uTurn &&
+                                               step.maneuver != .sharpLeft &&
+                                               step.maneuver != .sharpRight &&
+                                               isMoving &&
+                                               headingAligned &&
+                                               proj.segmentIndex >= step.polylineVertexIndex &&
+                                               radialDist < 12.0)
+                passedStep = completedTurnAlongPolyline || allowTurnRadialShortcut
+            } else {
+                let passedAlongPolyline = (proj.segmentIndex > step.polylineVertexIndex) ||
+                                          (proj.segmentIndex == step.polylineVertexIndex && proj.segmentFraction > 0.65)
+                let allowRadialShortcut = (proj.segmentIndex + 2 >= step.polylineVertexIndex && radialDist < 16.0)
+                passedStep = passedAlongPolyline || allowRadialShortcut
+            }
+            if passedStep {
                 lastCompletedStep = step
                 currentStepIndex += 1
                 loadedJunctionImageName = nil
@@ -1251,25 +1321,48 @@ public final class NavSessionController {
         guard driveMode != .idle else {
             activeSectionSpeedZone = nil
             pendingSectionStartCam = nil
+            sawSectionEndGateAhead = false
+            announcedSectionEndApproaching = false
             return
         }
 
-        // Bug #39 Fix: Remember ONLY verified net.camera Section Speed START gates (camType == 4 with paired endCameraID > 0)
-        if let startCandidate = rawCams.first(where: {
-            $0.camType == 4 && $0.endCameraID > 0 && $0.extraZoneLengthMeters > 0 && $0.distanceMeters <= 120.0
-        }) {
+        // Bug #39 + #43/#44 Fix: Track ONLY verified net.camera Section Speed START gates (camType == 4 with paired endCameraID > 0)
+        if activeSectionSpeedZone == nil,
+           let startCandidate = rawCams.first(where: {
+               $0.camType == 4 && $0.endCameraID > 0 && $0.extraZoneLengthMeters > 0 && $0.distanceMeters <= 120.0
+           }) {
             pendingSectionStartCam = startCandidate
         }
 
-        // Exit current zone if we crossed the End Gate or exceeded zone length by >= 140m
+        // Bug #43 & #44 Fix: Strictly stay active from Start Gate until paired End Gate (camType == 5) is crossed!
         if var zone = activeSectionSpeedZone {
+            let endCam = rawCams.first(where: { $0.id == zone.endCameraID })
+            if endCam != nil {
+                sawSectionEndGateAhead = true
+            }
+            if let endC = endCam,
+               endC.distanceMeters <= 250.0,
+               !announcedSectionEndApproaching,
+               themeManager.enableVoiceGuidance {
+                announcedSectionEndApproaching = true
+                audioManager.enqueueSpokenText("前方即將通過區間測速終點")
+            }
+
             let crossedEndGate = zone.endCameraID > 0 && gateEvents.contains(where: { $0.cameraID == zone.endCameraID })
-            let nearEndGateCam = zone.endCameraID > 0 && sectionTraveledMeters >= Double(zone.zoneLengthMeters) * 0.55 &&
-                rawCams.contains(where: { $0.id == zone.endCameraID && $0.distanceMeters <= 16.0 })
-            if crossedEndGate || nearEndGateCam || sectionTraveledMeters >= Double(zone.zoneLengthMeters) + 140.0 {
+            let nearEndGateCam = (endCam?.distanceMeters ?? 9999.0) <= 15.0
+            let passedEndGate = sawSectionEndGateAhead && endCam == nil && (currentSpeedKmh >= 5.0 || isSimulating)
+            let corridorTimeout = sectionTraveledMeters >= Double(zone.zoneLengthMeters) + 500.0
+            if crossedEndGate || nearEndGateCam || passedEndGate || corridorTimeout {
+                if (crossedEndGate || nearEndGateCam || passedEndGate) && themeManager.enableVoiceGuidance {
+                    lastCameraPassedChimeTimestamp = timestamp
+                    audioManager.playCameraPassedChime()
+                    audioManager.enqueueSpokenText("已通過區間測速終點")
+                }
                 activeSectionSpeedZone = nil
                 pendingSectionStartCam = nil
                 sectionLastCoord = nil
+                sawSectionEndGateAhead = false
+                announcedSectionEndApproaching = false
                 return
             }
 
@@ -1282,13 +1375,16 @@ public final class NavSessionController {
             zone.traveledMeters = sectionTraveledMeters
             zone.elapsedSeconds = elapsed
             zone.averageSpeedKmh = (sectionTraveledMeters / elapsed) * 3.6
-            zone.remainingMeters = max(0.0, Double(zone.zoneLengthMeters) - sectionTraveledMeters)
+            if let endC = endCam {
+                zone.remainingMeters = max(0.0, endC.distanceMeters)
+            } else {
+                zone.remainingMeters = max(0.0, Double(zone.zoneLengthMeters) - sectionTraveledMeters)
+            }
             activeSectionSpeedZone = zone
             return
         }
 
         // Bug #39 Fix: Require a verified pending camType == 4 Section Speed Start Gate before entering!
-        // Legacy pNavi_sl.cpf `category == 2` includes regular highway/expressway cameras, so never trigger from virtual gate alone.
         guard let pending = pendingSectionStartCam,
               pending.camType == 4,
               pending.endCameraID > 0,
@@ -1301,7 +1397,7 @@ public final class NavSessionController {
             Self.planarApproxDistanceMeters(
                 pending.coordinate,
                 CLLocationCoordinate2D(latitude: ev.latitude, longitude: ev.longitude)
-            ) <= 45.0
+            ) <= 40.0
         }) {
             startSectionSpeedZone(
                 startCameraID: pending.id,
@@ -1316,10 +1412,10 @@ public final class NavSessionController {
             return
         }
 
-        // Entry trigger 2: Pending start gate passed closely (<= 22m or just dropped behind vehicle)
+        // Entry trigger 2: Pending start gate crossed closely (<= 15m or just dropped behind vehicle)
         let stillAhead = rawCams.contains(where: { $0.id == pending.id })
-        let veryClose = pending.distanceMeters <= 22.0
-        let justPassed = !stillAhead && Self.planarApproxDistanceMeters(currentCoordinate, pending.coordinate) <= 90.0 && currentSpeedKmh >= 8.0
+        let veryClose = pending.distanceMeters <= 15.0
+        let justPassed = !stillAhead && Self.planarApproxDistanceMeters(currentCoordinate, pending.coordinate) <= 85.0 && (currentSpeedKmh >= 5.0 || isSimulating)
         if veryClose || justPassed {
             startSectionSpeedZone(
                 startCameraID: pending.id,
@@ -1346,6 +1442,8 @@ public final class NavSessionController {
         sectionStartTimestamp = timestamp
         sectionTraveledMeters = 0.0
         sectionLastCoord = currentCoordinate
+        sawSectionEndGateAhead = false
+        announcedSectionEndApproaching = false
         activeSectionSpeedZone = NKSectionSpeedZoneState(
             startCameraID: startCameraID,
             endCameraID: endCameraID,
@@ -1358,6 +1456,18 @@ public final class NavSessionController {
             remainingMeters: Double(zoneLengthMeters),
             coordinate: coordinate
         )
+        // Bug #43 Fix: Strictly announce entering Section Speed Zone upon crossing Start Gate
+        if themeManager.enableVoiceGuidance {
+            lastCameraPassedChimeTimestamp = timestamp
+            audioManager.playCameraPassedChime()
+            let limitText = speedLimitKmh > 0 ? "，限速\(speedLimitKmh)公里" : ""
+            audioManager.enqueueSpokenText("進入區間測速\(limitText)")
+        }
+        // Clear pending Start Gate lock so downstream cameras inside the corridor don't stay blocked
+        if activeAnnouncedCamera?.id == startCameraID {
+            spokenCameraStages.removeValue(forKey: startCameraID)
+            activeAnnouncedCamera = nil
+        }
     }
 
     /// Bug #38 (2) Fix: Show enforcement visually early on HUD, but defer spoken warning until entering that enforced corridor
@@ -1664,6 +1774,31 @@ public final class NavSessionController {
         let y = sin(dLon) * cos(lat2)
         let x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon)
         return fmod(atan2(y, x) * 180 / .pi + 360, 360)
+    }
+
+    private static func isTurningManeuver(_ m: NKManeuverKind) -> Bool {
+        switch m {
+        case .slightRight, .turnRight, .sharpRight,
+             .slightLeft, .turnLeft, .sharpLeft,
+             .uTurn, .twoStageLeftTurn,
+             .enterRamp, .enterRampLeft, .enterRoundabout:
+            return true
+        case .depart, .straight, .enterTunnel, .arrive:
+            return false
+        }
+    }
+
+    private static func outgoingStepBearing(polyline: [CLLocationCoordinate2D], vertexIndex: Int) -> Double? {
+        guard polyline.count >= 2, vertexIndex >= 0, vertexIndex + 1 < polyline.count else { return nil }
+        let start = polyline[vertexIndex]
+        var end = polyline[vertexIndex + 1]
+        var idx = vertexIndex + 1
+        while idx + 1 < polyline.count && planarApproxDistanceMeters(start, end) < 18.0 {
+            idx += 1
+            end = polyline[idx]
+        }
+        guard planarApproxDistanceMeters(start, end) >= 2.0 else { return nil }
+        return bearingDegrees(from: start, to: end)
     }
 
     private static func angleDifferenceDegrees(_ a: Double, _ b: Double) -> Double {

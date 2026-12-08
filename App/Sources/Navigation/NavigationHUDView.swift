@@ -78,26 +78,6 @@ public struct NavigationHUDView: View {
                     if nav.driveMode == .cruiseRadar {
                         CruiseActiveStatusBadgeView(theme: theme)
                     }
-                    if let sectionZone = nav.activeSectionSpeedZone {
-                        SectionSpeedMonitorCard(
-                            zone: sectionZone,
-                            toleranceKmh: theme.overspeedToleranceKmh,
-                            enableOverspeed: theme.enableOverspeedWarning,
-                            theme: theme,
-                            onTap: {
-                                onInspectEnforcement?(NKEnforcementDetailItem(
-                                    cameraID: sectionZone.startCameraID,
-                                    category: 2,
-                                    camType: 4,
-                                    speedLimitKmh: sectionZone.speedLimitKmh,
-                                    zoneLengthMeters: sectionZone.zoneLengthMeters,
-                                    roadName: sectionZone.roadName,
-                                    distanceMeters: sectionZone.remainingMeters,
-                                    coordinate: sectionZone.coordinate
-                                ))
-                            }
-                        )
-                    }
                     if nav.activeJunctionImage != nil {
                         JunctionRealViewCard(nav: nav, theme: theme, isLandscape: false)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -153,26 +133,6 @@ public struct NavigationHUDView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if nav.driveMode == .cruiseRadar {
                         CruiseActiveStatusBadgeView(theme: theme)
-                    }
-                    if let sectionZone = nav.activeSectionSpeedZone {
-                        SectionSpeedMonitorCard(
-                            zone: sectionZone,
-                            toleranceKmh: theme.overspeedToleranceKmh,
-                            enableOverspeed: theme.enableOverspeedWarning,
-                            theme: theme,
-                            onTap: {
-                                onInspectEnforcement?(NKEnforcementDetailItem(
-                                    cameraID: sectionZone.startCameraID,
-                                    category: 2,
-                                    camType: 4,
-                                    speedLimitKmh: sectionZone.speedLimitKmh,
-                                    zoneLengthMeters: sectionZone.zoneLengthMeters,
-                                    roadName: sectionZone.roadName,
-                                    distanceMeters: sectionZone.remainingMeters,
-                                    coordinate: sectionZone.coordinate
-                                ))
-                            }
-                        )
                     }
                     if nav.activeJunctionImage != nil {
                         JunctionRealViewCard(nav: nav, theme: theme, isLandscape: true)
@@ -298,7 +258,10 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
     var body: some View {
         let roundedSpeed = Int(nav.currentSpeedKmh.rounded())
         let activeCam = nav.approachingCameras.first
-        let effectiveLimit = (activeCam?.speedLimitKmh ?? 0) > 0 ? (activeCam?.speedLimitKmh ?? 0) : nav.currentSpeedLimitKmh
+        let activeSectionZone = nav.activeSectionSpeedZone
+        let effectiveLimit = (activeCam?.speedLimitKmh ?? 0) > 0
+            ? (activeCam?.speedLimitKmh ?? 0)
+            : ((activeSectionZone?.speedLimitKmh ?? 0) > 0 ? (activeSectionZone?.speedLimitKmh ?? 0) : nav.currentSpeedLimitKmh)
         let tol = theme.overspeedToleranceKmh
         // Mod 9m1 + Req 9m1.1: Exceeds speed limit + grace tolerance -> Orange; over limit within grace -> Yellow; normal -> Primary
         let isOverGrace = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > (effectiveLimit + tol)
@@ -394,6 +357,16 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
                     Rectangle()
                         .fill(Color.white.opacity(0.24))
                         .frame(width: 1, height: 46 * btnScale)
+                } else if let sectionZone = activeSectionZone {
+                    sectionSpeedIntegratedRow(zone: sectionZone)
+                        .transition(AnyTransition.asymmetric(
+                            insertion: AnyTransition.move(edge: .trailing).combined(with: .opacity),
+                            removal: .opacity
+                        ))
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.24))
+                        .frame(width: 1, height: 46 * btnScale)
                 }
 
                 // RIGHT SLOT (`限速時速`): Circular Speed Limit on LEFT + Digital Speedometer on RIGHT
@@ -433,6 +406,20 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
                         removal: .opacity
                     ))
             }
+
+            // Req #21: Integrate Section Speed Monitor + Timer icon directly inside TopUnifiedNavAndSpeedBannerCard
+            if let sectionZone = activeSectionZone, (hasActiveTurnGuidance || activeCam != nil) {
+                Rectangle()
+                    .fill(Color.white.opacity(0.20))
+                    .frame(height: 1)
+
+                sectionSpeedIntegratedRow(zone: sectionZone)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .transition(AnyTransition.asymmetric(
+                        insertion: AnyTransition.move(edge: .top).combined(with: .opacity),
+                        removal: .opacity
+                    ))
+            }
         }
         .padding(.horizontal, compact ? 12 : 14)
         .padding(.vertical, compact ? 8 : 11)
@@ -441,8 +428,9 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
             cardAlertBackground,
             in: RoundedRectangle(cornerRadius: 24, style: .continuous)
         )
-        .nkLiquidGlass(theme, cornerRadius: 24, prominent: hasActiveTurnGuidance || activeCam != nil)
+        .nkLiquidGlass(theme, cornerRadius: 24, prominent: hasActiveTurnGuidance || activeCam != nil || activeSectionZone != nil)
         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activeCam?.id)
+        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activeSectionZone?.startCameraID)
         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: nav.driveMode)
     }
 
@@ -490,61 +478,61 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
         }
         .buttonStyle(.plain)
     }
-}
 
-/// Req #18: Live Section Speed Enforcement monitor card showing elapsed time, live average speed, and remaining meters.
-private struct SectionSpeedMonitorCard: View {
-    let zone: NKSectionSpeedZoneState
-    let toleranceKmh: Int
-    let enableOverspeed: Bool
-    let theme: ThemeManager
-    let onTap: () -> Void
-
-    var body: some View {
+    /// Req #21: Integrated Section Speed row inside TopUnifiedNavAndSpeedBannerCard featuring a timer icon (`timer`),
+    /// elapsed time, live average speed, and remaining distance to the End Gate.
+    @ViewBuilder
+    private func sectionSpeedIntegratedRow(zone: NKSectionSpeedZoneState) -> some View {
         let roundedAvg = Int(zone.averageSpeedKmh.rounded())
-        let isOverGrace = enableOverspeed && zone.speedLimitKmh > 0 && roundedAvg > (zone.speedLimitKmh + toleranceKmh)
-        let isOverLimit = enableOverspeed && zone.speedLimitKmh > 0 && roundedAvg > zone.speedLimitKmh && !isOverGrace
+        let isOverGrace = theme.enableOverspeedWarning && zone.speedLimitKmh > 0 && roundedAvg > (zone.speedLimitKmh + theme.overspeedToleranceKmh)
+        let isOverLimit = theme.enableOverspeedWarning && zone.speedLimitKmh > 0 && roundedAvg > zone.speedLimitKmh && !isOverGrace
         let avgColor: Color = isOverGrace ? .orange : (isOverLimit ? .yellow : .green)
         let elapsedSec = max(0, Int(zone.elapsedSeconds.rounded()))
         let timeStr = String(format: "%d:%02d", elapsedSec / 60, elapsedSec % 60)
 
-        Button(action: onTap) {
-            HStack(spacing: 10) {
-                Image(systemName: "gauge.with.dots.needle.67percent")
-                    .font(.system(size: 16, weight: .bold))
+        Button {
+            onInspectEnforcement?(NKEnforcementDetailItem(
+                cameraID: zone.startCameraID,
+                category: 2,
+                camType: 4,
+                speedLimitKmh: zone.speedLimitKmh,
+                zoneLengthMeters: zone.zoneLengthMeters,
+                roadName: zone.roadName,
+                distanceMeters: zone.remainingMeters,
+                coordinate: zone.coordinate
+            ))
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "timer")
+                    .font(.system(size: 16 * btnScale, weight: .bold))
                     .foregroundStyle(.purple)
+                    .frame(width: 28 * btnScale, height: 28 * btnScale)
+                    .background(Color.purple.opacity(0.22), in: Circle())
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("區間測速均速")
+                HStack(spacing: 6) {
+                    Text("區間均速")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                    Text("\(roundedAvg)")
+                        .font(.subheadline.weight(.heavy).monospacedDigit())
+                        .foregroundStyle(avgColor)
+                    Text("km/h")
                         .font(.caption2.bold())
                         .foregroundStyle(.secondary)
-                    HStack(spacing: 5) {
-                        Text("\(roundedAvg)")
-                            .font(.subheadline.weight(.heavy).monospacedDigit())
-                            .foregroundStyle(avgColor)
-                        if zone.speedLimitKmh > 0 {
-                            Text("/ 限 \(zone.speedLimitKmh)")
-                                .font(.caption2.bold().monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                Rectangle()
-                    .fill(Color.white.opacity(0.20))
-                    .frame(width: 1, height: 24)
-
-                VStack(alignment: .trailing, spacing: 1) {
+                    Text("•")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     Text(timeStr)
                         .font(.caption.weight(.bold).monospacedDigit())
-                    Text("餘 \(max(0, Int(zone.remainingMeters.rounded())))m")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.primary)
+                    Text("• 餘 \(NavigationHUDView.formatDistance(zone.remainingMeters))")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(theme.routeGlowColor)
                 }
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .nkLiquidGlass(theme, cornerRadius: 18, prominent: true)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

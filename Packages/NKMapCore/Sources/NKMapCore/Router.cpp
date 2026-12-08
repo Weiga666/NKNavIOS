@@ -1273,27 +1273,21 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                            ? ManeuverType::Continue
                            : ManeuverType::EnterRamp);
             } else if (entered_ramp) {
-                if (delta > 55.0) {
+                if (delta > 48.0) {
                     mtype = ManeuverType::TurnRight;
                     vcode = 500526u; // 請右轉進匝道
-                } else if (delta > 40.0) {
-                    mtype = ManeuverType::EnterRamp;
-                    vcode = 500526u; // 請右轉進匝道
-                } else if (delta < -55.0) {
+                } else if (delta < -48.0) {
                     mtype = ManeuverType::TurnLeft;
                     vcode = 500525u; // 請左轉進匝道
-                } else if (delta < -40.0) {
-                    mtype = ManeuverType::EnterRampLeft;
-                    vcode = 500525u; // 請左轉進匝道
-                } else if (delta > 10.0) {
+                } else if (delta > 12.0) {
                     mtype = ManeuverType::EnterRamp;
                     vcode = 500511u; // 請靠右進匝道
-                } else if (delta < -10.0) {
+                } else if (delta < -12.0) {
                     mtype = ManeuverType::EnterRampLeft;
                     vcode = 500522u; // 請靠左進匝道
                 } else {
-                    mtype = ManeuverType::EnterRamp;
-                    vcode = 500502u; // 請出匝道
+                    mtype = ManeuverType::Continue;
+                    vcode = 500502u; // 請出匝道 (直行進/出匝道不誤用右轉圖示)
                 }
             } else if (switched_fast_slow) {
                 if (cl.isFastLane()) {

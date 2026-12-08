@@ -1613,8 +1613,7 @@ std::vector<NetCameraMatch> RoadNetwork::findCamerasAlongRoute(
         if (it != cameras_by_state_.end()) {
             for (uint32_t cam_idx : it->second) {
                 const auto& cam = net_cameras_[cam_idx];
-                // Skip Section Speed END gates (cam_type == 5) as approaching alerts; keep all active enforcement!
-                if (cam.cam_type == 5) continue;
+                // Include cam_type == 5 (Section Speed END gate) so Swift can strictly end timing/voice at the paired End Gate!
                 const double cam_frac = cameraTravelFraction(gl, fwd_se, cam.x, cam.y);
                 const double dist_on_link = (cam_frac - veh_travel_frac) * static_cast<double>(cl.length_m);
                 if (i == start_route_idx && dist_on_link < -6.0) continue; // Already passed!
@@ -1679,7 +1678,6 @@ std::vector<NetCameraMatch> RoadNetwork::findCamerasAlongRoadCorridor(
         if (it != cameras_by_state_.end()) {
             for (uint32_t cam_idx : it->second) {
                 const auto& cam = net_cameras_[cam_idx];
-                if (cam.cam_type == 5) continue;
                 const double cam_frac = cameraTravelFraction(cur_gl, cur_se, cam.x, cam.y);
                 const double dist_on_link = (cam_frac - veh_travel_frac) * static_cast<double>(cur_cl.length_m);
                 if (hop == 0 && dist_on_link < -6.0) continue;

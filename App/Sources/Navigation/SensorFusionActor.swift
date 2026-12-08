@@ -125,6 +125,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
     private var ekfLon: Double = 121.564468
     private var ekfSpeedMps: Double = 0.0
     private var ekfHeadingDeg: Double = 0.0
+    private var tunnelEntrySpeedMps: Double?
     private var deadReckoningTask: Task<Void, Never>?
     public var currentRoadIsTunnel: Bool = false
     public var tunnelReferenceHeadingDeg: Double?
@@ -262,7 +263,10 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
             let vertAcc = ax * gx + ay * gy + az * gz
             let hx = ax - vertAcc * gx, hy = ay - vertAcc * gy, hz = az - vertAcc * gz
             let horizMag = sqrt(hx * hx + hy * hy + hz * hz) * 9.80665
-            let signedHorizAccel = min(horizMag, 3.0) * (ay < 0 ? 1.0 : -0.5)
+            // Bug #40 Fix: Dead-band small cradle/engine vibrations (< 0.85 m/s^2) and use symmetric forward-axis sign
+            // so positive vibration magnitude never biases tunnel dead-reckoning upward to 100+ km/h!
+            let effectiveMag = horizMag > 0.85 ? (horizMag - 0.85) : 0.0
+            let signedHorizAccel = min(effectiveMag, 1.8) * (ay < 0 ? 1.0 : -1.0)
             handler(rawPitch, yawRateDegPerSec, signedHorizAccel)
         }
     }
@@ -433,7 +437,17 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         timestamp: TimeInterval
     ) {
         if currentRoadIsTunnel && horizontalAccuracy > 28.0 {
+            // Bug #40 Fix: Even if tunnel GPS position accuracy degrades (>28m), still trust valid Doppler speed
+            // to prevent dead-reckoning speed from drifting high while moving slowly in tunnel traffic!
+            if speed >= 0.0 && speedAccuracy >= 0.0 && speedAccuracy <= 6.0 && horizontalAccuracy <= 55.0 {
+                let clampedSpeed = speed < 0.7 ? 0.0 : speed
+                ekfSpeedMps = ekfSpeedMps * 0.35 + clampedSpeed * 0.65
+                tunnelEntrySpeedMps = ekfSpeedMps
+            }
             return
+        }
+        if !currentRoadIsTunnel {
+            tunnelEntrySpeedMps = nil
         }
 
         // Bug #12 Fix: Compute displacement-checked instantaneous speed & snap stationary jitter (< 2.5 km/h) cleanly to 0!
@@ -472,6 +486,9 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
             ekfSpeedMps = resolvedSpeedMps
         } else {
             ekfSpeedMps = ekfSpeedMps * 0.25 + resolvedSpeedMps * 0.75
+        }
+        if currentRoadIsTunnel {
+            tunnelEntrySpeedMps = ekfSpeedMps
         }
 
         lastValidAltitudeMeters = altitude
@@ -542,9 +559,19 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
             return
         }
 
+        // Bug #40 Fix: Anchor tunnel speed to entry speed with gentle mean-reversion and strict envelope caps
+        // so uncalibrated IMU vibration NEVER integrates from <50 km/h up to 100+ km/h!
+        let anchorSpeed = tunnelEntrySpeedMps ?? ekfSpeedMps
+        if tunnelEntrySpeedMps == nil {
+            tunnelEntrySpeedMps = anchorSpeed
+        }
         let dt = 0.5
-        let dampedAccel = max(-2.0, min(2.0, latestHorizontalAccelMps2 * 0.25))
-        ekfSpeedMps = max(3.0, ekfSpeedMps + dampedAccel * dt)
+        let dampedAccel = max(-1.2, min(1.2, latestHorizontalAccelMps2 * 0.15))
+        let integrated = ekfSpeedMps + dampedAccel * dt
+        let reverted = integrated + (anchorSpeed - integrated) * 0.12
+        let minBound = max(3.0, anchorSpeed * 0.70)
+        let maxBound = min(anchorSpeed + (12.0 / 3.6), max(anchorSpeed * 1.25, 60.0 / 3.6))
+        ekfSpeedMps = max(minBound, min(maxBound, reverted))
         ekfHeadingDeg = fmod(ekfHeadingDeg + latestWorldYawRateDegPerSec * dt + 360.0, 360.0)
 
         if let refHdg = tunnelReferenceHeadingDeg {

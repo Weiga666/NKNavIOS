@@ -43,6 +43,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var isPlayingQueue: Bool = false
     @ObservationIgnored private var activePlayer: AVAudioPlayer?
     @ObservationIgnored private var leadInPlayer: AVAudioPlayer?
+    @ObservationIgnored private var chimePlayer: AVAudioPlayer?
     @ObservationIgnored private let speechSynthesizer = AVSpeechSynthesizer()
 
     public static var voicePacksRootDirectory: URL {
@@ -209,6 +210,19 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public func enqueueSpokenText(_ text: String, urgent: Bool = false) {
         guard !isMuted, !text.isEmpty else { return }
         enqueueItems([.speech(text)], urgent: urgent)
+    }
+
+    /// Bug #41 Fix: Plays a crisp two-tone passing chime (`880Hz -> 1319Hz`) when clearing an enforcement point
+    /// or crossing a section speed gate, using an independent player so ongoing voice prompts are not clipped.
+    public func playCameraPassedChime() {
+        guard !isMuted else { return }
+        let chimeData = Self.cachedCameraPassedChimeWav
+        activateDuckingAudioSession()
+        if let player = try? AVAudioPlayer(data: chimeData) {
+            player.volume = 0.85
+            chimePlayer = player
+            player.play()
+        }
     }
 
     public func stopAllPlayback() {
@@ -387,6 +401,53 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         var pcm = [Int16](repeating: 0, count: numSamples)
         for i in 0..<numSamples {
             pcm[i] = (i & 1 == 0) ? Int16(12) : Int16(-12) // ~ -68 dBFS wake-up tone
+        }
+        pcm.withUnsafeBufferPointer { buf in
+            header.append(UnsafeBufferPointer(
+                start: UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: UInt8.self),
+                count: Int(dataBytes)
+            ))
+        }
+        return header
+    }
+
+    private static let cachedCameraPassedChimeWav: Data = makeCameraPassedChimeWav()
+
+    private static func makeCameraPassedChimeWav() -> Data {
+        let sampleRate = 22_050
+        let tone1Count = Int(Double(sampleRate) * 0.085)
+        let gapCount = Int(Double(sampleRate) * 0.020)
+        let tone2Count = Int(Double(sampleRate) * 0.135)
+        let totalSamples = tone1Count + gapCount + tone2Count
+        let dataBytes = UInt32(totalSamples * 2)
+        let riffSize = 36 + dataBytes
+
+        var header = Data(capacity: 44 + Int(dataBytes))
+        header.append("RIFF".data(using: .ascii)!)
+        withUnsafeBytes(of: riffSize.littleEndian) { header.append(contentsOf: $0) }
+        header.append("WAVEfmt ".data(using: .ascii)!)
+        withUnsafeBytes(of: UInt32(16).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(1).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(1).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt32(sampleRate).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt32(sampleRate * 2).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(2).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(16).littleEndian) { header.append(contentsOf: $0) }
+        header.append("data".data(using: .ascii)!)
+        withUnsafeBytes(of: dataBytes.littleEndian) { header.append(contentsOf: $0) }
+
+        var pcm = [Int16](repeating: 0, count: totalSamples)
+        let amp = 9500.0
+        for i in 0..<tone1Count {
+            let t = Double(i) / Double(sampleRate)
+            let env = sin(Double.pi * Double(i) / Double(tone1Count))
+            pcm[i] = Int16((amp * env * sin(2.0 * Double.pi * 880.0 * t)).rounded())
+        }
+        let tone2Start = tone1Count + gapCount
+        for i in 0..<tone2Count {
+            let t = Double(i) / Double(sampleRate)
+            let env = sin(Double.pi * Double(i) / Double(tone2Count))
+            pcm[tone2Start + i] = Int16((amp * env * sin(2.0 * Double.pi * 1318.5 * t)).rounded())
         }
         pcm.withUnsafeBufferPointer { buf in
             header.append(UnsafeBufferPointer(
