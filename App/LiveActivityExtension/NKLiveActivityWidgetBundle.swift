@@ -55,7 +55,7 @@ struct NKNavLiveActivityWidget: Widget {
                                 .font(.caption2.bold().monospacedDigit())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(isOverspeed ? Color.orange : Color.white.opacity(0.18), in: Capsule())
+                                .background((hasCamera && isOverspeed) ? Color.orange : Color.white.opacity(0.18), in: Capsule())
                                 .foregroundStyle(.white)
                         }
                     }
@@ -194,7 +194,7 @@ private struct NKLockScreenLiveBanner: View {
                         .font(.caption2.bold().monospacedDigit())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(isOverspeed ? Color.orange : Color.white.opacity(0.18), in: Capsule())
+                        .background((hasCamera && isOverspeed) ? Color.orange : Color.white.opacity(0.18), in: Capsule())
                         .foregroundStyle(.white)
                 } else {
                     Text("km/h")

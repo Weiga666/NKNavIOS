@@ -305,10 +305,12 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
         let isWithinGraceOverspeed = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > effectiveLimit && !isOverGrace
         let speedTextColor: Color = isOverGrace ? Color.orange : (isWithinGraceOverspeed ? Color.yellow : Color.primary)
 
-        let isCamOverspeed = theme.enableOverspeedWarning && (activeCam.map { cam in
+        // Req 9m1.2: Never tint banner background when no enforcement camera is ahead — only change speed text color!
+        let hasCamAhead = (activeCam != nil)
+        let isCamOverspeed = hasCamAhead && theme.enableOverspeedWarning && (activeCam.map { cam in
             cam.speedLimitKmh > 0 && roundedSpeed > (cam.speedLimitKmh + tol)
         } ?? false)
-        let isCamWithinGrace = theme.enableOverspeedWarning && !isCamOverspeed && (activeCam.map { cam in
+        let isCamWithinGrace = hasCamAhead && theme.enableOverspeedWarning && !isCamOverspeed && (activeCam.map { cam in
             cam.speedLimitKmh > 0 && roundedSpeed > cam.speedLimitKmh
         } ?? false)
         let cardAlertBackground: Color = isCamOverspeed

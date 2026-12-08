@@ -1254,8 +1254,10 @@ public final class NavSessionController {
             return
         }
 
-        // Remember upcoming Section Speed Start Gate when close
-        if let startCandidate = rawCams.first(where: { ($0.category == 2 || $0.camType == 4) && $0.extraZoneLengthMeters > 0 && $0.distanceMeters <= 120.0 }) {
+        // Bug #39 Fix: Remember ONLY verified net.camera Section Speed START gates (camType == 4 with paired endCameraID > 0)
+        if let startCandidate = rawCams.first(where: {
+            $0.camType == 4 && $0.endCameraID > 0 && $0.extraZoneLengthMeters > 0 && $0.distanceMeters <= 120.0
+        }) {
             pendingSectionStartCam = startCandidate
         }
 
@@ -1285,16 +1287,29 @@ public final class NavSessionController {
             return
         }
 
-        // Entry trigger 1: Virtual gate line crossed on a Section Speed gate
-        if let sectionGate = gateEvents.first(where: { $0.category == 2 && $0.zoneLengthMeters > 0 }) {
-            let matchingPending = (pendingSectionStartCam?.id == sectionGate.cameraID) ? pendingSectionStartCam : nil
+        // Bug #39 Fix: Require a verified pending camType == 4 Section Speed Start Gate before entering!
+        // Legacy pNavi_sl.cpf `category == 2` includes regular highway/expressway cameras, so never trigger from virtual gate alone.
+        guard let pending = pendingSectionStartCam,
+              pending.camType == 4,
+              pending.endCameraID > 0,
+              pending.extraZoneLengthMeters > 0 else {
+            return
+        }
+
+        // Entry trigger 1: Virtual gate crossing physically near the verified Section Speed Start Gate
+        if gateEvents.contains(where: { ev in
+            Self.planarApproxDistanceMeters(
+                pending.coordinate,
+                CLLocationCoordinate2D(latitude: ev.latitude, longitude: ev.longitude)
+            ) <= 45.0
+        }) {
             startSectionSpeedZone(
-                startCameraID: sectionGate.cameraID,
-                endCameraID: matchingPending?.endCameraID ?? 0,
-                speedLimitKmh: sectionGate.speedLimitKmh > 0 ? sectionGate.speedLimitKmh : (snap?.speedLimitKmh ?? 0),
-                zoneLengthMeters: sectionGate.zoneLengthMeters,
-                roadName: matchingPending?.roadName.isEmpty == false ? (matchingPending?.roadName ?? currentRoadName) : currentRoadName,
-                coordinate: CLLocationCoordinate2D(latitude: sectionGate.latitude, longitude: sectionGate.longitude),
+                startCameraID: pending.id,
+                endCameraID: pending.endCameraID,
+                speedLimitKmh: pending.speedLimitKmh > 0 ? pending.speedLimitKmh : (snap?.speedLimitKmh ?? 0),
+                zoneLengthMeters: pending.extraZoneLengthMeters,
+                roadName: pending.roadName.isEmpty ? currentRoadName : pending.roadName,
+                coordinate: pending.coordinate,
                 timestamp: timestamp
             )
             pendingSectionStartCam = nil
@@ -1302,22 +1317,20 @@ public final class NavSessionController {
         }
 
         // Entry trigger 2: Pending start gate passed closely (<= 22m or just dropped behind vehicle)
-        if let pending = pendingSectionStartCam {
-            let stillAhead = rawCams.contains(where: { $0.id == pending.id })
-            let veryClose = pending.distanceMeters <= 22.0
-            let justPassed = !stillAhead && Self.planarApproxDistanceMeters(currentCoordinate, pending.coordinate) <= 90.0 && currentSpeedKmh >= 8.0
-            if veryClose || justPassed {
-                startSectionSpeedZone(
-                    startCameraID: pending.id,
-                    endCameraID: pending.endCameraID,
-                    speedLimitKmh: pending.speedLimitKmh > 0 ? pending.speedLimitKmh : (snap?.speedLimitKmh ?? 0),
-                    zoneLengthMeters: pending.extraZoneLengthMeters,
-                    roadName: pending.roadName.isEmpty ? currentRoadName : pending.roadName,
-                    coordinate: pending.coordinate,
-                    timestamp: timestamp
-                )
-                pendingSectionStartCam = nil
-            }
+        let stillAhead = rawCams.contains(where: { $0.id == pending.id })
+        let veryClose = pending.distanceMeters <= 22.0
+        let justPassed = !stillAhead && Self.planarApproxDistanceMeters(currentCoordinate, pending.coordinate) <= 90.0 && currentSpeedKmh >= 8.0
+        if veryClose || justPassed {
+            startSectionSpeedZone(
+                startCameraID: pending.id,
+                endCameraID: pending.endCameraID,
+                speedLimitKmh: pending.speedLimitKmh > 0 ? pending.speedLimitKmh : (snap?.speedLimitKmh ?? 0),
+                zoneLengthMeters: pending.extraZoneLengthMeters,
+                roadName: pending.roadName.isEmpty ? currentRoadName : pending.roadName,
+                coordinate: pending.coordinate,
+                timestamp: timestamp
+            )
+            pendingSectionStartCam = nil
         }
     }
 
