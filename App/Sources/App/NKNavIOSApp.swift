@@ -124,6 +124,7 @@ public struct RootNavigationShellView: View {
         case voiceStudio
         case cctvNearMe
         case settings
+        case developerDebug
         case enforcementDetail(NKEnforcementDetailItem)
 
         var id: String {
@@ -132,6 +133,7 @@ public struct RootNavigationShellView: View {
             case .voiceStudio: return "voiceStudio"
             case .cctvNearMe: return "cctvNearMe"
             case .settings: return "settings"
+            case .developerDebug: return "developerDebug"
             case .enforcementDetail(let item): return "enforcement-\(item.id)"
             }
         }
@@ -143,6 +145,8 @@ public struct RootNavigationShellView: View {
     @State private var dismissedMapNoticeBanner: Bool = false
     @State private var clipboardResolvedLink: NKResolvedSharedDestination?
     @State private var lastCheckedClipboardChangeCount: Int = -1
+    @State private var transientToastMessage: String?
+    @State private var toastDismissTask: Task<Void, Never>?
 
     public init(
         modelContainer: ModelContainer,
@@ -233,6 +237,22 @@ public struct RootNavigationShellView: View {
                         recorder: recorder,
                         nav: nav
                     )
+                case .developerDebug:
+                    DeveloperDebugSheetView(
+                        nav: nav,
+                        theme: theme,
+                        onPickOriginOnMap: {
+                            activeSheet = nil
+                            nav.isPickingDebugOriginOnMap = true
+                            showTransientToast("請在地圖上長按任意位置以設定虛擬起點")
+                        },
+                        onExitAndRestoreRealGPS: {
+                            activeSheet = nil
+                            nav.exitDeveloperDebugMode()
+                            isFollowingMapCamera = true
+                            showTransientToast("已退出開發者調試，回到真實定位點")
+                        }
+                    )
                 case .enforcementDetail(let item):
                     EnforcementDetailSheetView(
                         item: item,
@@ -268,10 +288,17 @@ public struct RootNavigationShellView: View {
                 onLongPressCoordinate: { coord in
                     Task {
                         isFollowingMapCamera = true
-                        await nav.startNavigation(
-                            to: coord,
-                            title: String(format: "自選座標 (%.4f, %.4f)", coord.latitude, coord.longitude)
-                        )
+                        if nav.isDeveloperDebugMode && nav.isPickingDebugOriginOnMap {
+                            let label = String(format: "自訂起點 (%.4f, %.4f)", coord.latitude, coord.longitude)
+                            await nav.setDeveloperVirtualOrigin(coord, label: label)
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            showTransientToast("已設定虛擬起點：\(nav.currentRoadName.isEmpty ? label : nav.currentRoadName)")
+                        } else {
+                            await nav.startNavigation(
+                                to: coord,
+                                title: String(format: "自選座標 (%.4f, %.4f)", coord.latitude, coord.longitude)
+                            )
+                        }
                     }
                 },
                 onSelectEnforcement: { item in
@@ -287,13 +314,56 @@ public struct RootNavigationShellView: View {
                 onOpenSearch: { activeSheet = .search },
                 onOpenCctvNearMe: { activeSheet = .cctvNearMe },
                 onOpenSettings: { activeSheet = .settings },
+                onLongPressSettings: {
+                    if nav.isDeveloperDebugMode {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        nav.exitDeveloperDebugMode()
+                        isFollowingMapCamera = true
+                        showTransientToast("已退出開發者調試，回到真實定位點")
+                    } else {
+                        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                        nav.enterDeveloperDebugMode()
+                        activeSheet = .developerDebug
+                    }
+                },
+                onOpenDeveloperDebug: {
+                    activeSheet = .developerDebug
+                },
                 onInspectEnforcement: { item in
                     presentEnforcementDetail(item)
                 }
             )
 
+            if let toast = transientToastMessage {
+                VStack {
+                    Text(toast)
+                        .font(.caption.bold())
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .nkLiquidGlass(theme, cornerRadius: 18, prominent: true)
+                        .padding(.top, 14)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
             // Subtle non-blocking top pill when map is still mounting / extracting / not yet configured
             mapStatusFloatingPill
+        }
+    }
+
+    private func showTransientToast(_ message: String) {
+        toastDismissTask?.cancel()
+        withAnimation(.spring(duration: 0.28)) {
+            transientToastMessage = message
+        }
+        toastDismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.6))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                transientToastMessage = nil
+            }
         }
     }
 

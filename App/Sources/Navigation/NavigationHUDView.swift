@@ -21,6 +21,8 @@ public struct NavigationHUDView: View {
     public var onOpenSearch: () -> Void
     public var onOpenCctvNearMe: () -> Void
     public var onOpenSettings: () -> Void
+    public var onLongPressSettings: () -> Void
+    public var onOpenDeveloperDebug: () -> Void
     public var onInspectEnforcement: ((NKEnforcementDetailItem) -> Void)?
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -35,6 +37,8 @@ public struct NavigationHUDView: View {
         onOpenSearch: @escaping () -> Void,
         onOpenCctvNearMe: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
+        onLongPressSettings: @escaping () -> Void = {},
+        onOpenDeveloperDebug: @escaping () -> Void = {},
         onInspectEnforcement: ((NKEnforcementDetailItem) -> Void)? = nil
     ) {
         self.nav = nav
@@ -44,6 +48,8 @@ public struct NavigationHUDView: View {
         self.onOpenSearch = onOpenSearch
         self.onOpenCctvNearMe = onOpenCctvNearMe
         self.onOpenSettings = onOpenSettings
+        self.onLongPressSettings = onLongPressSettings
+        self.onOpenDeveloperDebug = onOpenDeveloperDebug
         self.onInspectEnforcement = onInspectEnforcement
     }
 
@@ -61,27 +67,32 @@ public struct NavigationHUDView: View {
 
     private var portraitHUDLayout: some View {
         VStack(spacing: 10) {
-            // Bug #24 + #34 + #48 Fix:
-            // Row 1 gives TopUnifiedNavAndSpeedBannerCard full width; in Cruise mode when top-left is free,
-            // pin CruiseActiveStatusBadgeView at the very top-left (`置頂`)!
-            let cruiseBadgeInTopRow = (nav.driveMode == .cruiseRadar && nav.approachingCameras.isEmpty && nav.activeSectionSpeedZone == nil)
+            // Cruise Radar is now always-on by default with no status badge clutter!
             if nav.driveMode == .activeNavigation {
                 TopUnifiedNavAndSpeedBannerCard(nav: nav, theme: theme, compact: false, onInspectEnforcement: onInspectEnforcement)
             } else {
                 HStack(alignment: .top, spacing: 8) {
-                    if cruiseBadgeInTopRow {
-                        CruiseActiveStatusBadgeView(theme: theme)
+                    if nav.isDeveloperDebugMode {
+                        DeveloperDebugStatusPillView(
+                            nav: nav,
+                            theme: theme,
+                            onOpenDebugSheet: onOpenDeveloperDebug
+                        )
                     }
                     Spacer(minLength: 0)
                     TopUnifiedNavAndSpeedBannerCard(nav: nav, theme: theme, compact: false, onInspectEnforcement: onInspectEnforcement)
                 }
             }
 
-            // Row 2: Cruise Status Badge (when top banner expanded) / `[ 路線彈窗 ]` on Left + `[ 右側按鈕列 ]` on Right
+            // Row 2: Developer Debug Pill (when navigating) / `[ 路線彈窗 ]` on Left + `[ 右側按鈕列 ]` on Right
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 8) {
-                    if nav.driveMode == .cruiseRadar && !cruiseBadgeInTopRow {
-                        CruiseActiveStatusBadgeView(theme: theme)
+                    if nav.driveMode == .activeNavigation && nav.isDeveloperDebugMode {
+                        DeveloperDebugStatusPillView(
+                            nav: nav,
+                            theme: theme,
+                            onOpenDebugSheet: onOpenDeveloperDebug
+                        )
                     }
                     if nav.activeJunctionImage != nil {
                         JunctionRealViewCard(nav: nav, theme: theme, isLandscape: false)
@@ -98,7 +109,8 @@ public struct NavigationHUDView: View {
                     compactForLandscape: false,
                     onOpenSearch: onOpenSearch,
                     onOpenCctvNearMe: onOpenCctvNearMe,
-                    onOpenSettings: onOpenSettings
+                    onOpenSettings: onOpenSettings,
+                    onLongPressSettings: onLongPressSettings
                 )
             }
 
@@ -125,13 +137,16 @@ public struct NavigationHUDView: View {
 
     private var landscapeHUDLayout: some View {
         VStack(spacing: 8) {
-            let cruiseBadgeInTopRow = (nav.driveMode == .cruiseRadar && nav.approachingCameras.isEmpty && nav.activeSectionSpeedZone == nil)
             if nav.driveMode == .activeNavigation {
                 TopUnifiedNavAndSpeedBannerCard(nav: nav, theme: theme, compact: true, onInspectEnforcement: onInspectEnforcement)
             } else {
                 HStack(alignment: .top, spacing: 8) {
-                    if cruiseBadgeInTopRow {
-                        CruiseActiveStatusBadgeView(theme: theme)
+                    if nav.isDeveloperDebugMode {
+                        DeveloperDebugStatusPillView(
+                            nav: nav,
+                            theme: theme,
+                            onOpenDebugSheet: onOpenDeveloperDebug
+                        )
                     }
                     Spacer(minLength: 0)
                     TopUnifiedNavAndSpeedBannerCard(nav: nav, theme: theme, compact: true, onInspectEnforcement: onInspectEnforcement)
@@ -140,8 +155,12 @@ public struct NavigationHUDView: View {
 
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 8) {
-                    if nav.driveMode == .cruiseRadar && !cruiseBadgeInTopRow {
-                        CruiseActiveStatusBadgeView(theme: theme)
+                    if nav.driveMode == .activeNavigation && nav.isDeveloperDebugMode {
+                        DeveloperDebugStatusPillView(
+                            nav: nav,
+                            theme: theme,
+                            onOpenDebugSheet: onOpenDeveloperDebug
+                        )
                     }
                     if nav.activeJunctionImage != nil {
                         JunctionRealViewCard(nav: nav, theme: theme, isLandscape: true)
@@ -173,7 +192,8 @@ public struct NavigationHUDView: View {
                     compactForLandscape: true,
                     onOpenSearch: onOpenSearch,
                     onOpenCctvNearMe: onOpenCctvNearMe,
-                    onOpenSettings: onOpenSettings
+                    onOpenSettings: onOpenSettings,
+                    onLongPressSettings: onLongPressSettings
                 )
             }
         }
@@ -189,20 +209,51 @@ public struct NavigationHUDView: View {
 
 // MARK: - Granular Observation-Isolated HUD Subviews (`SWUI-01`)
 
-private struct CruiseActiveStatusBadgeView: View {
+/// Compact Developer Debug indicator pill shown ONLY while Developer Debug Mode is active.
+/// Tap to reopen the Debug Console; long-press Settings button again to exit and return to real GPS.
+private struct DeveloperDebugStatusPillView: View {
+    let nav: NavSessionController
     let theme: ThemeManager
+    let onOpenDebugSheet: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
-            Circle()
-                .fill(Color.green)
-                .frame(width: 8, height: 8)
-            Text("巡航測速守護中")
-                .font(.caption.bold())
+            if nav.isPickingDebugOriginOnMap {
+                Image(systemName: "mappin.and.ellipse")
+                    .font(.caption.bold())
+                    .foregroundStyle(.orange)
+                Text("長按地圖設定虛擬起點")
+                    .font(.caption.bold())
+                    .foregroundStyle(.orange)
+                Button {
+                    nav.isPickingDebugOriginOnMap = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button(action: onOpenDebugSheet) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "wrench.and.screwdriver.fill")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.orange)
+                        Text(nav.isDeveloperAutoDriving ? "DEV 虛擬巡航中" : "DEV 調試中")
+                            .font(.caption.bold())
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .nkLiquidGlass(theme, cornerRadius: 18)
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.75), lineWidth: 1.5)
+        )
+        .nkLiquidGlass(theme, cornerRadius: 18, prominent: true)
     }
 }
 
@@ -637,8 +688,8 @@ private struct RecenterCameraButtonView: View {
     }
 }
 
-/// Mod 5m1 + New Req #13: Trailing-edge Liquid Glass icon rail:
-/// 1. 設定  2. CCTV  3. 巡航監視  4. 搜尋  5. 改變模式 (downward drawer)  6. 指北針 (正北 / 前進方向切換)
+/// Streamlined Trailing-Edge Liquid Glass Icon Rail (Cruise Radar always-on by default):
+/// 1. 設定 (長按切換開發者調試)  2. CCTV  3. 搜尋  4. 改變模式 (downward drawer)  5. 指北針 (正北 / 前進方向切換)
 private struct EdgeActionIconRailView: View {
     let nav: NavSessionController
     let theme: ThemeManager
@@ -648,6 +699,7 @@ private struct EdgeActionIconRailView: View {
     let onOpenSearch: () -> Void
     let onOpenCctvNearMe: () -> Void
     let onOpenSettings: () -> Void
+    let onLongPressSettings: () -> Void
 
     @State private var isVehicleDrawerExpanded: Bool = false
 
@@ -663,17 +715,45 @@ private struct EdgeActionIconRailView: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: compactForLandscape ? 6 : 9) {
-            // 1. 設定
-            hudIconButton(
-                symbol: "gearshape.fill",
-                label: "設定",
-                tint: .primary,
-                highlighted: false,
-                action: {
+            // 1. 設定（點擊開設定中心；長按 0.65 秒進入／再次長按退出開發者調試並回到原定位點）
+            ZStack(alignment: .topTrailing) {
+                VStack(spacing: 2) {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 18 * btnScale, weight: .semibold))
+                        .foregroundStyle(nav.isDeveloperDebugMode ? Color.orange : Color.primary)
+                    if theme.isGloveLargeButtonMode {
+                        Text("設定").font(.system(size: 9, weight: .bold))
+                    }
+                }
+                .frame(width: iconFrameSize, height: iconFrameSize)
+
+                if nav.isDeveloperDebugMode {
+                    Text("DEV")
+                        .font(.system(size: 7, weight: .black))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 3.5)
+                        .padding(.vertical, 1)
+                        .background(Color.orange, in: Capsule())
+                        .offset(x: -2, y: 2)
+                }
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(nav.isDeveloperDebugMode ? Color.orange.opacity(0.90) : Color.clear, lineWidth: 2.0)
+            )
+            .nkLiquidGlass(theme, cornerRadius: 16, prominent: nav.isDeveloperDebugMode)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .onTapGesture {
+                collapseVehicleDrawerIfNeeded()
+                onOpenSettings()
+            }
+            .highPriorityGesture(
+                LongPressGesture(minimumDuration: 0.65).onEnded { _ in
                     collapseVehicleDrawerIfNeeded()
-                    onOpenSettings()
+                    onLongPressSettings()
                 }
             )
+            .accessibilityLabel(nav.isDeveloperDebugMode ? "設定（開發者調試中，長按退出並還原定位）" : "設定（長按進入開發者調試）")
 
             // 2. CCTV
             hudIconButton(
@@ -687,26 +767,7 @@ private struct EdgeActionIconRailView: View {
                 }
             )
 
-            // 3. 巡航監視 (hidden during active route navigation)
-            if nav.driveMode != .activeNavigation {
-                let cruising = (nav.driveMode == .cruiseRadar)
-                hudIconButton(
-                    symbol: cruising ? "shield.checkered" : "shield.lefthalf.filled.badge.checkmark",
-                    label: cruising ? "停止巡航" : "巡航",
-                    tint: cruising ? .green : .primary,
-                    highlighted: cruising,
-                    action: {
-                        collapseVehicleDrawerIfNeeded()
-                        if cruising {
-                            nav.stopSession()
-                        } else {
-                            nav.startCruiseRadarMode()
-                        }
-                    }
-                )
-            }
-
-            // 4. 搜尋
+            // 3. 搜尋
             hudIconButton(
                 symbol: "magnifyingglass",
                 label: "搜尋",

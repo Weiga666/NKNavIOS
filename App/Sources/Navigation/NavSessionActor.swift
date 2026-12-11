@@ -20,10 +20,35 @@ public enum NKNavigationDriveMode: String, Sendable, Equatable {
 /// - DEF-12a Fix: Manages `UIApplication.shared.isIdleTimerDisabled` so screen never auto-locks mid-ride.
 /// - ARCH-01 Fix: Constructor dependency injection + `NKMapRoutingClient` / `NKTelemetryProviding` seams (zero cold-start `nil` weak wiring!).
 /// - SWUI-01 Fix: Decodes 800x480 junction PNG (`activeJunctionImage: UIImage?`) ONCE per ramp instead of 10x/sec inside SwiftUI `body`!
+public struct NKVoiceEngineDebugSnapshot: Sendable {
+    public let stateLabel: String
+    public let activeStepIndex: Int
+    public let totalEffectiveSteps: Int
+    public let smoothedSpeedKmh: Double
+    public let dCloseMeters: Double
+    public let dPreMeters: Double
+    public let dPreviewMeters: Double
+    public let snappedLinkID: UInt32?
+    public let roadName: String
+    public let laneLabel: String
+    public let isElevated: Bool
+    public let speedLimitKmh: Int
+    public let lastVoiceSummary: String
+}
+
+public enum NKDeveloperVoiceTestKind: String, Sendable {
+    case p3Preview = "P3 預告"
+    case p2PreManeuver = "P2 動作前"
+    case s10Preempt = "S10 P2 搶斷 P3"
+    case p1Arrival = "P1 抵達右側"
+    case sectionSpeed = "區間測速起點"
+}
+
 @MainActor
 @Observable
 public final class NavSessionController {
-    public private(set) var driveMode: NKNavigationDriveMode = .idle
+    // Default to always-on Cruise Radar protection on app launch!
+    public private(set) var driveMode: NKNavigationDriveMode = .cruiseRadar
     public var preferences = NKRoutePreferences()
 
     // Live Telemetry & Map-Matched Road State
@@ -102,6 +127,18 @@ public final class NavSessionController {
     /// Bug #55 Fix: Deterministic simulated clock so section-speed average matches simulated cruise speed!
     private var simClockTimestamp: TimeInterval = 0.0
 
+    // Developer Debug Mode (Long-press Settings to toggle; virtual origin & mock driving)
+    public private(set) var isDeveloperDebugMode: Bool = false
+    public var isPickingDebugOriginOnMap: Bool = false
+    public private(set) var developerVirtualOriginCoordinate: CLLocationCoordinate2D?
+    public private(set) var developerVirtualOriginLabel: String = ""
+    public var developerMockHeadingDeg: Double = 0.0
+    public var developerMockSpeedKmh: Double = 0.0
+    public private(set) var isDeveloperAutoDriving: Bool = false
+    public private(set) var lastVoiceDebugSummary: String = "尚未播報"
+    private var developerDebugTask: Task<Void, Never>?
+    private var developerClockTimestamp: TimeInterval = 0.0
+
     // Dedup, Cooldown & Spec-Compliant Voice Guidance State Machine (`NavVoiceGuidanceEngine`)
     private static let savedVehicleDefaultsKey = "nknav.prefs.selectedVehicle"
     private var voiceGuidanceEngine = NavVoiceGuidanceEngine()
@@ -147,8 +184,8 @@ public final class NavSessionController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.lastRealHardwareSample = sample
-                // Bug #21 Fix: Never let hardware GPS fight an active route simulation
-                guard !self.isSimulating else { return }
+                // Bug #21 + Developer Debug Fix: Never let hardware GPS fight an active route simulation or virtual origin!
+                guard !self.isSimulating && !self.isDeveloperDebugMode else { return }
                 await self.processTelemetrySample(sample)
             }
         }
@@ -160,12 +197,14 @@ public final class NavSessionController {
         refreshIdleTimerAndPerformanceMode()
     }
 
-    /// Bug #30 & Req #16 Fix: Keeps screen awake when cruising/navigating OR when foreground browsing
-    /// under `一般模式` / `高幀率模式`, while allowing idle sleep under `省電模式`.
+    /// Bug #30 & Req #16 Fix: Keeps screen awake during active navigation/moving/simulation OR when foreground
+    /// under `一般模式` / `高幀率模式`, while allowing stationary sleep under `省電模式`.
     public func refreshIdleTimerAndPerformanceMode() {
         sensorFusion.setPerformanceMode(themeManager.performanceMode)
+        let isActivelyMovingOrNavigating = (driveMode == .activeNavigation) ||
+            isSimulating || isDeveloperAutoDriving || currentSpeedKmh >= 5.0
         let keepAwake = isAppForegroundActive &&
-            (driveMode != .idle || themeManager.performanceMode.keepsScreenAwakeWhileIdleBrowsing)
+            (isActivelyMovingOrNavigating || themeManager.performanceMode.keepsScreenAwakeWhileIdleBrowsing)
         UIApplication.shared.isIdleTimerDisabled = keepAwake
     }
 
@@ -194,12 +233,14 @@ public final class NavSessionController {
 
     // MARK: - Start / Stop Modes
 
-    /// Starts foreground GPS & heading updates immediately on map appear so the user's real location & road speed limit show right away.
+    /// Starts default always-on Cruise Radar location & enforcement protection silently on launch.
     public func startBrowseLocationUpdates() {
-        refreshIdleTimerAndPerformanceMode()
-        if driveMode == .idle {
-            sensorFusion.startBrowseLocation()
+        if driveMode != .activeNavigation {
+            driveMode = .cruiseRadar
         }
+        refreshIdleTimerAndPerformanceMode()
+        sensorFusion.start()
+        tripRecorder.beginTripIfNeeded(modeLabel: "純巡航測速", vehicle: preferences.vehicle, destinationTitle: nil)
     }
 
     public func dismissActiveJunctionImage() {
@@ -213,21 +254,248 @@ public final class NavSessionController {
         refreshIdleTimerAndPerformanceMode()
         sensorFusion.start()
         tripRecorder.beginTripIfNeeded(modeLabel: "純巡航測速", vehicle: preferences.vehicle, destinationTitle: nil)
-        // Verified SOUND.GSD 700007 = 「請小心駕駛」
-        if themeManager.enableVoiceGuidance {
-            audioManager.enqueuePrompt(slotID: 700007)
+    }
+
+    // MARK: - Developer Debug Mode (Long-press Settings to enter / exit & restore real GPS)
+
+    public var voiceEngineDebugSnapshot: NKVoiceEngineDebugSnapshot {
+        let v = voiceGuidanceEngine.smoothedSpeedMps
+        let stateStr: String
+        switch voiceGuidanceEngine.state {
+        case .initCheck:    stateStr = "INIT_CHECK"
+        case .preview:      stateStr = "PREVIEW"
+        case .preManeuver:  stateStr = "PRE_MANEUVER"
+        case .waitComplete: stateStr = "WAIT_COMPLETE"
+        case .postManeuver: stateStr = "POST_MANEUVER"
+        case .arrived:      stateStr = "ARRIVED"
         }
-        NavLiveActivityController.shared.startOrUpdate(
-            destination: "純巡航測速守護",
-            modeLabel: "巡航測速",
-            nextRoad: currentRoadName,
-            maneuverSymbol: "shield.checkered",
-            distanceMeters: 0,
-            etaMinutes: 0,
-            speedKmh: Int(currentSpeedKmh.rounded()),
+        return NKVoiceEngineDebugSnapshot(
+            stateLabel: stateStr,
+            activeStepIndex: voiceGuidanceEngine.activeIndex,
+            totalEffectiveSteps: voiceGuidanceEngine.steps.count,
+            smoothedSpeedKmh: v * 3.6,
+            dCloseMeters: NavVoiceGuidanceEngine.dClose(speedMps: v),
+            dPreMeters: NavVoiceGuidanceEngine.dPre(speedMps: v),
+            dPreviewMeters: NavVoiceGuidanceEngine.dPreview(speedMps: v),
+            snappedLinkID: lastSnappedLinkID,
+            roadName: currentRoadName,
+            laneLabel: currentLaneLabel,
+            isElevated: isOnElevatedRoad,
             speedLimitKmh: currentSpeedLimitKmh,
-            cameraAlertText: nil
+            lastVoiceSummary: lastVoiceDebugSummary
         )
+    }
+
+    public func enterDeveloperDebugMode() {
+        guard !isDeveloperDebugMode else { return }
+        isDeveloperDebugMode = true
+        isPickingDebugOriginOnMap = false
+        isDeveloperAutoDriving = false
+        developerVirtualOriginCoordinate = currentCoordinate
+        developerVirtualOriginLabel = currentRoadName.isEmpty ? "目前位置" : currentRoadName
+        developerMockHeadingDeg = currentHeading
+        developerMockSpeedKmh = 0.0
+        developerClockTimestamp = Date().timeIntervalSince1970
+        startDeveloperDebugTicker()
+        Task { @MainActor [weak self] in
+            await self?.injectDeveloperTelemetryTick(dtSeconds: 0.0)
+        }
+    }
+
+    public func exitDeveloperDebugMode() {
+        guard isDeveloperDebugMode else { return }
+        stopSimulation(restoreRealLocation: false, playEndPrompt: false)
+        isDeveloperAutoDriving = false
+        isPickingDebugOriginOnMap = false
+        isDeveloperDebugMode = false
+        developerDebugTask?.cancel()
+        developerDebugTask = nil
+        developerVirtualOriginCoordinate = nil
+        developerVirtualOriginLabel = ""
+        developerMockSpeedKmh = 0.0
+        refreshIdleTimerAndPerformanceMode()
+
+        // Clear hysteresis & immediately restore live real hardware GPS location
+        resetSnapAndAlertState()
+        if let realSample = lastRealHardwareSample {
+            rawGPSCoordinate = realSample.coordinate
+            currentCoordinate = realSample.coordinate
+            currentHeading = realSample.headingDegrees
+            currentSpeedKmh = realSample.speedKmh
+            Task { @MainActor [weak self] in
+                await self?.processTelemetrySample(realSample)
+            }
+        }
+    }
+
+    public func setDeveloperVirtualOrigin(
+        _ coordinate: CLLocationCoordinate2D,
+        label: String,
+        headingDegrees: Double? = nil,
+        speedKmh: Double? = nil
+    ) async {
+        guard CLLocationCoordinate2DIsValid(coordinate) else { return }
+        if !isDeveloperDebugMode {
+            enterDeveloperDebugMode()
+        }
+        stopSimulation(restoreRealLocation: false, playEndPrompt: false)
+        isPickingDebugOriginOnMap = false
+        developerVirtualOriginCoordinate = coordinate
+        developerVirtualOriginLabel = label
+        if let hdg = headingDegrees {
+            developerMockHeadingDeg = fmod(hdg + 360.0, 360.0)
+        }
+        if let spd = speedKmh {
+            developerMockSpeedKmh = max(0.0, min(140.0, spd))
+        }
+        developerClockTimestamp = Date().timeIntervalSince1970
+        resetSnapAndAlertState()
+        currentCoordinate = coordinate
+        rawGPSCoordinate = coordinate
+        currentHeading = developerMockHeadingDeg
+        currentSpeedKmh = developerMockSpeedKmh
+        await injectDeveloperTelemetryTick(dtSeconds: 0.0)
+    }
+
+    public func applyDeveloperMockKinematics(headingDegrees: Double, speedKmh: Double) {
+        developerMockHeadingDeg = fmod(headingDegrees + 360.0, 360.0)
+        developerMockSpeedKmh = max(0.0, min(140.0, speedKmh))
+        guard isDeveloperDebugMode, !isSimulating else { return }
+        Task { @MainActor [weak self] in
+            await self?.injectDeveloperTelemetryTick(dtSeconds: 0.0)
+        }
+    }
+
+    public func setDeveloperAutoDriving(_ enabled: Bool) {
+        guard isDeveloperDebugMode else { return }
+        isDeveloperAutoDriving = enabled
+        if enabled && developerMockSpeedKmh < 10.0 {
+            developerMockSpeedKmh = 50.0
+        }
+        refreshIdleTimerAndPerformanceMode()
+        startDeveloperDebugTicker()
+    }
+
+    public func triggerDeveloperVoiceTest(_ kind: NKDeveloperVoiceTestKind) {
+        switch kind {
+        case .p3Preview:
+            let tokens: [NKVoiceToken] = [
+                NKVoiceToken(slotID: 300500, text: "前方 500 公尺", pauseAfter: true),
+                NKVoiceToken(slotID: 800202, text: "請靠左側兩線道", pauseAfter: true),
+                NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
+                NKVoiceToken(slotID: 900002, text: "左轉", pauseAfter: false)
+            ]
+            lastVoiceDebugSummary = "[P3] 前方 500 公尺，請靠左側兩線道，在紅綠燈左轉"
+            audioManager.enqueueNavigationTokens(tokens, priority: .p3Preview)
+        case .p2PreManeuver:
+            let tokens: [NKVoiceToken] = [
+                NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
+                NKVoiceToken(slotID: 900001, text: "右轉", pauseAfter: true),
+                NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: false),
+                NKVoiceToken(slotID: 800115, text: "前方", pauseAfter: false),
+                NKVoiceToken(slotID: 500503, text: "進入快速道路", pauseAfter: false)
+            ]
+            lastVoiceDebugSummary = "[P2] 在紅綠燈右轉，然後前方進入快速道路"
+            audioManager.enqueueNavigationTokens(tokens, priority: .p2PreManeuver)
+        case .s10Preempt:
+            let p3Tokens: [NKVoiceToken] = [
+                NKVoiceToken(slotID: 300400, text: "前方 400 公尺", pauseAfter: true),
+                NKVoiceToken(slotID: 400100, text: "請靠右側車道", pauseAfter: true),
+                NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
+                NKVoiceToken(slotID: 900001, text: "右轉", pauseAfter: false)
+            ]
+            audioManager.enqueueNavigationTokens(p3Tokens, priority: .p3Preview)
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(900))
+                guard let self else { return }
+                let p2Tokens: [NKVoiceToken] = [
+                    NKVoiceToken(slotID: 400100, text: "請靠右側車道", pauseAfter: true),
+                    NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
+                    NKVoiceToken(slotID: 900001, text: "右轉", pauseAfter: false)
+                ]
+                self.lastVoiceDebugSummary = "[S10 P2 搶斷 P3] 請靠右側車道，在紅綠燈右轉"
+                self.audioManager.enqueueNavigationTokens(p2Tokens, priority: .p2PreManeuver)
+            }
+        case .p1Arrival:
+            let tokens = NavVoiceGuidanceEngine.buildArrivalAnnouncement(side: .right)
+            lastVoiceDebugSummary = "[P1] 已抵達目的地，位於您的右側"
+            audioManager.enqueueNavigationTokens(tokens, priority: .p1Arrival)
+        case .sectionSpeed:
+            let tokens: [NKVoiceToken] = [
+                NKVoiceToken(slotID: 800401, text: "進入區間測速", pauseAfter: true),
+                NKVoiceToken(slotID: 700060, text: "限速 60 公里", pauseAfter: false)
+            ]
+            lastVoiceDebugSummary = "[安全 P2] 進入區間測速，限速 60 公里"
+            audioManager.enqueueSafetyTokens(tokens, priority: .p2PreManeuver)
+        }
+    }
+
+    private func resetSnapAndAlertState() {
+        lastSnappedLinkID = nil
+        lastCommittedSnap = nil
+        pendingSwitchLinkID = nil
+        pendingSwitchCount = 0
+        lastReliableTravelHeadingDeg = nil
+        lastDoorplateUpdateTimestamp = 0
+        spokenCameraStages.removeAll()
+        activeAnnouncedCamera = nil
+        activeSectionSpeedZone = nil
+        pendingSectionStartCam = nil
+        sectionStartTimestamp = 0
+        sectionTraveledMeters = 0
+        sectionLastCoord = nil
+        sawSectionEndGateAhead = false
+        announcedSectionEndApproaching = false
+    }
+
+    private func startDeveloperDebugTicker() {
+        developerDebugTask?.cancel()
+        guard isDeveloperDebugMode else { return }
+        developerDebugTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.isDeveloperDebugMode else { break }
+                let intervalMs: Int = self.isDeveloperAutoDriving ? 100 : 1000
+                try? await Task.sleep(for: .milliseconds(intervalMs))
+                guard !Task.isCancelled, self.isDeveloperDebugMode else { break }
+                if !self.isSimulating {
+                    await self.injectDeveloperTelemetryTick(dtSeconds: Double(intervalMs) / 1000.0)
+                }
+            }
+        }
+    }
+
+    private func injectDeveloperTelemetryTick(dtSeconds: Double) async {
+        guard isDeveloperDebugMode, var coord = developerVirtualOriginCoordinate else { return }
+        if developerClockTimestamp <= 0 {
+            developerClockTimestamp = Date().timeIntervalSince1970
+        }
+        if isDeveloperAutoDriving && dtSeconds > 0 && developerMockSpeedKmh > 0.5 {
+            // Advance virtual origin along snapped road heading (or user-selected mock heading)
+            let driveHeading = lastCommittedSnap?.roadHeadingDegrees ?? developerMockHeadingDeg
+            developerMockHeadingDeg = driveHeading
+            let moveMeters = (developerMockSpeedKmh / 3.6) * dtSeconds
+            let rad = driveHeading * .pi / 180.0
+            let cosLat = max(0.2, cos(coord.latitude * .pi / 180.0))
+            coord = CLLocationCoordinate2D(
+                latitude: coord.latitude + (cos(rad) * moveMeters) / 111_132.0,
+                longitude: coord.longitude + (sin(rad) * moveMeters) / (111_320.0 * cosLat)
+            )
+            developerVirtualOriginCoordinate = coord
+        }
+        developerClockTimestamp += max(0.05, dtSeconds)
+        let sample = NKFusedTelemetrySample(
+            timestamp: developerClockTimestamp,
+            coordinate: coord,
+            altitudeMeters: 15.0,
+            relativeClimb8sMeters: 0.0,
+            deltaPitchDegrees: 0.0,
+            speedKmh: isDeveloperAutoDriving ? developerMockSpeedKmh : developerMockSpeedKmh,
+            headingDegrees: developerMockHeadingDeg,
+            hasReliableMovementHeading: true,
+            isDeadReckoningInTunnel: false,
+            inferredLayerLock: preferences.startLayer
+        )
+        await processTelemetrySample(sample)
     }
 
     public func startNavigation(
@@ -313,11 +581,11 @@ public final class NavSessionController {
     public func stopSession() {
         stopSimulation(restoreRealLocation: false, playEndPrompt: false)
         audioManager.stopAllPlayback()
-        sensorFusion.stop()
         sensorFusion.clearManualLayerLock()
         tripRecorder.finishActiveTrip()
         NavLiveActivityController.shared.end()
-        driveMode = .idle
+        // Always return seamlessly to default always-on Cruise Radar protection (never drop to unguarded idle!)
+        driveMode = .cruiseRadar
         refreshIdleTimerAndPerformanceMode()
         activeRoute = nil
         destinationCoordinate = nil
@@ -339,20 +607,21 @@ public final class NavSessionController {
         sectionLastCoord = nil
         sawSectionEndGateAhead = false
         announcedSectionEndApproaching = false
-        currentRouteNumber = ""
-        currentRouteDirection = ""
-        currentRouteMileageKm = nil
         destinationEtaWeather = nil
         showParallelLayerSwitchButton = false
         preferences.startLayer = .automatic
         themeManager.setTunnelEnvironment(false)
-        // Bug #21 Fix: Immediately clear hysteresis & snap back to real hardware GPS location!
         lastSnappedLinkID = nil
         lastCommittedSnap = nil
         pendingSwitchLinkID = nil
         pendingSwitchCount = 0
         lastReliableTravelHeadingDeg = nil
-        if let realSample = lastRealHardwareSample {
+        if isDeveloperDebugMode {
+            // Stay pinned at Developer virtual origin until user explicitly exits Debug Mode
+            Task { @MainActor [weak self] in
+                await self?.injectDeveloperTelemetryTick(dtSeconds: 0.0)
+            }
+        } else if let realSample = lastRealHardwareSample {
             rawGPSCoordinate = realSample.coordinate
             currentCoordinate = realSample.coordinate
             currentSpeedKmh = realSample.speedKmh
@@ -360,8 +629,7 @@ public final class NavSessionController {
                 await self?.processTelemetrySample(realSample)
             }
         }
-        // Resume lightweight foreground GPS tracking in browse mode so the location puck stays live!
-        sensorFusion.startBrowseLocation()
+        sensorFusion.start()
     }
 
     // MARK: - Item #5 Refinement: Bottom Road-Strip Parallel Lane / Layer Switcher
@@ -525,7 +793,11 @@ public final class NavSessionController {
                 pendingSwitchLinkID = nil
                 pendingSwitchCount = 0
                 lastReliableTravelHeadingDeg = nil
-                if let realSample = lastRealHardwareSample {
+                if isDeveloperDebugMode {
+                    Task { @MainActor [weak self] in
+                        await self?.injectDeveloperTelemetryTick(dtSeconds: 0.0)
+                    }
+                } else if let realSample = lastRealHardwareSample {
                     rawGPSCoordinate = realSample.coordinate
                     currentCoordinate = realSample.coordinate
                     currentSpeedKmh = realSample.speedKmh
@@ -546,8 +818,11 @@ public final class NavSessionController {
         }
 
         if simDistanceAlongRouteMeters >= simTotalPolylineLengthMeters {
-            if themeManager.enableVoiceGuidance {
-                audioManager.enqueuePrompt(slotID: 900016, urgent: true) // 「已到達目的地」
+            if themeManager.enableVoiceGuidance && voiceGuidanceEngine.state != .arrived {
+                audioManager.enqueueNavigationTokens(
+                    NavVoiceGuidanceEngine.buildArrivalAnnouncement(side: .ahead),
+                    priority: .p1Arrival
+                )
             }
             stopSimulation(restoreRealLocation: true, playEndPrompt: false)
             return
@@ -965,13 +1240,14 @@ public final class NavSessionController {
         )
         previousSample = sample
 
-        // Update Dynamic Island & Lock Screen Live Activity in Cruise Radar mode too!
-        if driveMode == .cruiseRadar {
+        // Update Dynamic Island & Lock Screen Live Activity in Cruise Radar mode only when moving or alerting!
+        if driveMode == .cruiseRadar &&
+           (!approachingCameras.isEmpty || activeSectionSpeedZone != nil || currentSpeedKmh >= 8.0) {
             let camText: String? = approachingCameras.first.map { cam in
                 "\(cam.categoryLabel) \(Int(cam.distanceMeters))m"
             }
             NavLiveActivityController.shared.startOrUpdate(
-                destination: "純巡航測速守護",
+                destination: "測速守護",
                 modeLabel: "巡航測速",
                 nextRoad: currentRoadName,
                 maneuverSymbol: "shield.checkered",
@@ -1139,6 +1415,14 @@ public final class NavSessionController {
             timestamp: sample.timestamp
         ) {
             if themeManager.enableVoiceGuidance {
+                let pTag: String
+                switch voiceEmission.priority {
+                case .p1Arrival: pTag = "P1"
+                case .p2PreManeuver: pTag = "P2"
+                case .p3Preview: pTag = "P3"
+                case .p4PostManeuver: pTag = "P4"
+                }
+                lastVoiceDebugSummary = "[\(pTag)] \(voiceEmission.renderedDefaultText)"
                 audioManager.enqueueNavigationTokens(voiceEmission.tokens, priority: voiceEmission.priority)
             }
         }
