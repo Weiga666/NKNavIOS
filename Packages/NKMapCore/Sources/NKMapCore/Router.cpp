@@ -1095,6 +1095,10 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
     size_t last_turn_vtx_idx = 0;
     size_t consumed_until_idx = 0;
     double suppressed_flare_pre_brg = -1.0;
+    // Voice Spec S3: Track distance and unsignalized intersections passed since the most recent traffic light
+    double dist_since_last_tl = 1e9;
+    int unsig_intersections_since_tl = 0;
+    double last_counted_unsig_dist = -1e9;
 
     for (size_t i = 0; i < n_links; ++i) {
         const uint32_t st = state_seq[i];
@@ -1245,12 +1249,51 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             }
         }
 
+        // Voice Spec S3: Determine if this non-signalized intersection is the FIRST real intersection after a traffic light
+        bool is_real_unsig_intersection_node = false;
+        if (prev_exists && !approach_has_tl && transition_node < net_.nodeCount()) {
+            const auto& tnd = net_.node(transition_node);
+            const auto& tedges = net_.adjEdges();
+            for (uint32_t ei = tnd.adj_begin; ei < tnd.adj_end; ++ei) {
+                const uint32_t egl = tedges[ei].global_link_id;
+                if (egl == prev_gl || egl == gl_id) continue;
+                const auto& ecl = net_.link(egl);
+                if (ecl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) {
+                    is_real_unsig_intersection_node = true;
+                    break;
+                }
+            }
+        }
+        const bool step_is_first_after_signal = prev_exists && !approach_has_tl &&
+            !cl.isRamp() && cl.frc >= 2 &&
+            dist_since_last_tl >= 15.0 && dist_since_last_tl <= 220.0 &&
+            unsig_intersections_since_tl == 0;
+
+        auto advanceSignalTracking = [&]() {
+            if (prev_exists && approach_has_tl) {
+                dist_since_last_tl = seg_dist;
+                unsig_intersections_since_tl = 0;
+                last_counted_unsig_dist = -1e9;
+            } else {
+                if (is_real_unsig_intersection_node &&
+                    dist_since_last_tl >= 18.0 &&
+                    (dist_since_last_tl - last_counted_unsig_dist) >= 18.0) {
+                    unsig_intersections_since_tl += 1;
+                    last_counted_unsig_dist = dist_since_last_tl;
+                }
+                if (dist_since_last_tl < 1e8) {
+                    dist_since_last_tl += seg_dist;
+                }
+            }
+        };
+
         if (i == 0) {
             cur_rname = rname;
             res.steps.push_back({ManeuverType::Depart, rname, {}, seg_dist, seg_dur,
                                  GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y),
                                  step_vtx_idx, 900003u, cl.isElevated(), cl.isTunnel(),
-                                 step_vtx_idx, false, cl.frc, 0, 0, false, false});
+                                 step_vtx_idx, false, cl.frc, 0, 0, false, false, false});
+            advanceSignalTracking();
         } else if (significant_turn || is_hook || entered_tunnel || entered_ramp ||
                    entered_roundabout || entered_freeway || exited_freeway ||
                    entered_expressway || switched_fast_slow || !junc_img.empty() || name_changed) {
@@ -1397,6 +1440,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 if (!rname.empty()) cur_rname = rname;
                 res.steps.back().distance_m += seg_dist;
                 res.steps.back().duration_sec += seg_dur;
+                advanceSignalTracking();
                 continue;
             }
             suppressed_flare_pre_brg = -1.0;
@@ -1431,18 +1475,21 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                                  GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y),
                                  step_vtx_idx, vcode, cl.isElevated(), cl.isTunnel(),
                                  junc_end_vtx, approach_has_tl, display_frc,
-                                 step_lanes, step_lane_mask, enters_fast, enters_slow});
+                                 step_lanes, step_lane_mask, enters_fast, enters_slow,
+                                 step_is_first_after_signal});
+            advanceSignalTracking();
         } else {
             if (!rname.empty()) cur_rname = rname;
             res.steps.back().distance_m += seg_dist;
             res.steps.back().duration_sec += seg_dur;
+            advanceSignalTracking();
         }
     }
 
     if (!res.geometry.empty()) {
         const uint32_t last_vtx = static_cast<uint32_t>(res.geometry.size() - 1);
         res.steps.push_back({ManeuverType::Arrive, cur_rname, {}, 0.0, 0.0, res.geometry.back(),
-                             last_vtx, 900016u, false, false, last_vtx, false, 5, 0, 0, false, false});
+                             last_vtx, 900016u, false, false, last_vtx, false, 5, 0, 0, false, false, false});
     }
 
     res.success = true;

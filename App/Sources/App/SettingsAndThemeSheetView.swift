@@ -52,7 +52,7 @@ public struct SettingsAndThemeSheetView: View {
                             icon: "waveform.badge.mic",
                             tint: .indigo,
                             title: "語音設定與自訂語音包",
-                            subtitle: theme.enableVoiceGuidance ? "語音播報已開啟 • 40 槽位自訂與藍牙延遲" : "語音播報已靜音"
+                            subtitle: theme.enableVoiceGuidance ? "預設 TTS 語音已開啟 • \(NKVoiceSlotCatalog.allSlots.count) 槽位自訂與藍牙延遲" : "語音播報已靜音"
                         )
                     }
                 }

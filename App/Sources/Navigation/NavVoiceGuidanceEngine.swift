@@ -1,0 +1,750 @@
+import Foundation
+import CoreLocation
+import NKMapCoreSwift
+
+/// Broad maneuver classification (Spec Section 1 & 2) so non-intersection events (ramps, expressways,
+/// tunnels, roundabouts) NEVER erroneously speak 「路口」.
+public enum NKManeuverCategory: Sendable, Equatable {
+    case intersectionTurn
+    case rampOrHighway
+    case facilityOrSpecial
+    case destination
+}
+
+/// Destination lateral side relative to final approach vector (Spec Section 5.4 / S12 / S13).
+public enum NKDestinationSide: Sendable, Equatable {
+    case left
+    case right
+    case ahead
+}
+
+/// Strict monotonic voice guidance state machine (Spec Section 3).
+public enum NKVoiceGuidanceState: Sendable, Equatable {
+    case initCheck
+    case preview
+    case preManeuver
+    case waitComplete
+    case postManeuver
+    case arrived
+}
+
+/// Output command emitted by `NavVoiceGuidanceEngine` for `AudioPromptManager` (P1–P4 priority arbitration).
+public struct NKVoiceGuidanceEmission: Sendable, Equatable {
+    public let priority: NKVoicePriority
+    public let tokens: [NKVoiceToken]
+
+    public var renderedDefaultText: String {
+        var out = ""
+        for (idx, part) in tokens.enumerated() {
+            let clean = part.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            out.append(clean)
+            if part.pauseAfter && idx < tokens.count - 1 && !clean.hasSuffix("，") {
+                out.append("，")
+            }
+        }
+        return out.replacingOccurrences(of: "，，", with: "，")
+    }
+}
+
+/// Effective actionable maneuver step with static segment length & irreversible announcement flags (Spec Section 2).
+public struct NKVoiceGuidanceStep: Sendable, Equatable {
+    public let routeStepIndex: Int
+    public let polylineVertexIndex: Int
+    /// Static distance (meters) from previous effective maneuver (or origin) to THIS maneuver point.
+    public let distanceFromPrevMeters: Double
+    public let category: NKManeuverCategory
+    public let isDestination: Bool
+    public let destinationSide: NKDestinationSide
+    public let atSignal: Bool
+    public let isFirstIntersectionAfterSignal: Bool
+    public let roadFRC: UInt8
+    public let actionSlotID: UInt32
+    public let actionText: String
+    public let laneSlotID: UInt32?
+    public let laneText: String?
+    public let laneEntrySlotID: UInt32?
+    public let laneEntryText: String?
+
+    // Irreversible monotonic flags (only reset upon route creation / reroute)
+    public var previewAnnounced: Bool = false
+    public var preAnnounced: Bool = false
+    public var postAnnounced: Bool = false
+}
+
+/// Spec-faithful Navigation Voice Guidance State Machine:
+/// - Dynamic speed-based thresholds (`D_close`, `D_pre`, `D_preview`, `D_buffer`) using 3-second EMA smoothed speed
+/// - Strict monotonic guards preventing step re-entry or duplicate announcements
+/// - Tokenized slot output (default native zh-TW TTS with per-slot custom voice pack override)
+/// - Bounded consecutive maneuver chaining (`depth <= 1`)
+/// - P1 > P2 > P3 > P4 priority outputs
+public struct NavVoiceGuidanceEngine: Sendable {
+    public static let defaultBufferMeters: Double = 80.0
+    public static let arrivalTriggerRadiusMeters: Double = 30.0
+
+    public private(set) var steps: [NKVoiceGuidanceStep] = []
+    public private(set) var activeIndex: Int = 0
+    public private(set) var state: NKVoiceGuidanceState = .initCheck
+
+    // 3-second EMA smoothed speed (m/s)
+    public private(set) var smoothedSpeedMps: Double = 0.0
+    private var lastSpeedTimestamp: TimeInterval?
+
+    public init() {}
+
+    // MARK: - Dynamic Speed Thresholds (Spec Section 4)
+
+    public static func dClose(speedMps v: Double) -> Double {
+        min(180.0, max(50.0, v * 5.0))
+    }
+
+    public static func dPre(speedMps v: Double) -> Double {
+        min(250.0, max(60.0, v * 7.0))
+    }
+
+    public static func dPreview(speedMps v: Double) -> Double {
+        min(600.0, max(200.0, v * 18.0))
+    }
+
+    public mutating func updateSmoothedSpeed(speedKmh: Double, timestamp: TimeInterval) {
+        let rawMps = max(0.0, speedKmh / 3.6)
+        guard let prevT = lastSpeedTimestamp else {
+            smoothedSpeedMps = rawMps
+            lastSpeedTimestamp = timestamp
+            return
+        }
+        let dt = max(0.0, min(5.0, timestamp - prevT))
+        lastSpeedTimestamp = timestamp
+        if dt <= 0.001 {
+            return
+        }
+        // 3-second exponential moving average: alpha = 1 - exp(-dt / 3.0)
+        let alpha = 1.0 - exp(-dt / 3.0)
+        smoothedSpeedMps = smoothedSpeedMps + alpha * (rawMps - smoothedSpeedMps)
+    }
+
+    /// Directly sets smoothed speed (useful for deterministic unit tests & instant simulation start).
+    public mutating func setSmoothedSpeedKmh(_ kmh: Double) {
+        smoothedSpeedMps = max(0.0, kmh / 3.6)
+    }
+
+    // MARK: - Route Reset & Effective Step Extraction
+
+    public mutating func reset(steps newSteps: [NKVoiceGuidanceStep], initialSpeedKmh: Double = 0.0) {
+        self.steps = newSteps
+        self.activeIndex = 0
+        self.state = newSteps.isEmpty ? .arrived : .initCheck
+        self.smoothedSpeedMps = max(0.0, initialSpeedKmh / 3.6)
+        self.lastSpeedTimestamp = nil
+    }
+
+    /// Extracts effective actionable maneuver steps from `NKCalculatedRoute`, filtering out `.depart`
+    /// and silent name-change `Continue` (`900003`) steps while computing exact static inter-step distances.
+    public static func buildSteps(
+        from route: NKCalculatedRoute,
+        cumulativeRemainingMeters: [Double],
+        destinationCoordinate: CLLocationCoordinate2D?
+    ) -> [NKVoiceGuidanceStep] {
+        guard !route.steps.isEmpty else { return [] }
+        let totalLen = cumulativeRemainingMeters.first ?? route.totalDistanceMeters
+        let destSide = computeDestinationSide(polyline: route.coordinates, destination: destinationCoordinate)
+
+        var result: [NKVoiceGuidanceStep] = []
+        var prevCumDistFromStart: Double = 0.0
+
+        for (idx, st) in route.steps.enumerated() {
+            if st.maneuver == .depart { continue }
+            if st.maneuver != .arrive && st.voiceSemanticCode == 900003 { continue }
+
+            let vtx = min(max(0, st.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
+            let distFromStart: Double
+            if vtx < cumulativeRemainingMeters.count {
+                distFromStart = max(0.0, totalLen - cumulativeRemainingMeters[vtx])
+            } else {
+                distFromStart = prevCumDistFromStart + max(0.0, st.distanceMeters)
+            }
+            let segFromPrev = max(0.0, distFromStart - prevCumDistFromStart)
+            prevCumDistFromStart = distFromStart
+
+            let category = classifyCategory(maneuver: st.maneuver, voiceCode: st.voiceSemanticCode)
+            let isDest = (category == .destination)
+            let approachFRC: UInt8 = (idx > 0) ? route.steps[idx - 1].roadFRC : st.roadFRC
+            let onSurfaceApproach = (approachFRC >= 2) && !st.isElevated
+            let atSignal = !isDest && st.hasTrafficLight && onSurfaceApproach && category != .facilityOrSpecial
+
+            let (actionSlot, actionText) = actionTokenInfo(for: st)
+            let laneInfo = laneTokenInfo(laneCount: st.laneCount, mask: st.recommendedLaneMask)
+            let laneEntry: (UInt32, String)? = {
+                if st.entersFastLane { return (500504, "進入快車道") }
+                if st.entersSlowLane { return (500505, "進入慢車道") }
+                return nil
+            }()
+
+            result.append(NKVoiceGuidanceStep(
+                routeStepIndex: idx,
+                polylineVertexIndex: st.polylineVertexIndex,
+                distanceFromPrevMeters: segFromPrev,
+                category: category,
+                isDestination: isDest,
+                destinationSide: isDest ? destSide : .ahead,
+                atSignal: atSignal,
+                isFirstIntersectionAfterSignal: !atSignal && st.isFirstIntersectionAfterSignal && category == .intersectionTurn,
+                roadFRC: st.roadFRC,
+                actionSlotID: actionSlot,
+                actionText: actionText,
+                laneSlotID: laneInfo?.0,
+                laneText: laneInfo?.1,
+                laneEntrySlotID: laneEntry?.0,
+                laneEntryText: laneEntry?.1
+            ))
+        }
+        return result
+    }
+
+    // MARK: - State Machine Tick (Spec Section 3)
+
+    /// Evaluates one telemetry tick and returns zero or one prioritized voice emission (P1–P4).
+    /// - Parameters:
+    ///   - remainingDistanceToStep: Closure returning live remaining distance (meters) from vehicle to `steps[k]`.
+    ///   - currentRouteStepIndex: Current active step index in `route.steps` (already advanced past completed turns via Bug #42).
+    ///   - trafficLightsAheadCount: Number of traffic lights between vehicle and current effective step (for S2 two-signal check).
+    ///   - speedKmh: Current vehicle speed (km/h).
+    ///   - timestamp: Current sample timestamp (seconds).
+    public mutating func evaluateTick(
+        remainingDistanceToStep: (NKVoiceGuidanceStep) -> Double,
+        currentRouteStepIndex: Int,
+        trafficLightsAheadCount: (NKVoiceGuidanceStep) -> Int,
+        speedKmh: Double,
+        timestamp: TimeInterval
+    ) -> NKVoiceGuidanceEmission? {
+        updateSmoothedSpeed(speedKmh: speedKmh, timestamp: timestamp)
+        return evaluateWithCurrentSpeed(
+            remainingDistanceToStep: remainingDistanceToStep,
+            currentRouteStepIndex: currentRouteStepIndex,
+            trafficLightsAheadCount: trafficLightsAheadCount
+        )
+    }
+
+    /// Core deterministic state-machine step using current `smoothedSpeedMps`.
+    public mutating func evaluateWithCurrentSpeed(
+        remainingDistanceToStep: (NKVoiceGuidanceStep) -> Double,
+        currentRouteStepIndex: Int,
+        trafficLightsAheadCount: (NKVoiceGuidanceStep) -> Int
+    ) -> NKVoiceGuidanceEmission? {
+        guard !steps.isEmpty, activeIndex < steps.count, state != .arrived else { return nil }
+
+        let v = smoothedSpeedMps
+        let dCloseVal = Self.dClose(speedMps: v)
+        let dPreVal = Self.dPre(speedMps: v)
+        let dPreviewVal = Self.dPreview(speedMps: v)
+
+        // 1. Check if the vehicle has physically completed the active maneuver step (index advancement)
+        if state != .postManeuver && state != .arrived {
+            let activeStep = steps[activeIndex]
+            let passedActive = !activeStep.isDestination && (currentRouteStepIndex > activeStep.routeStepIndex)
+            if passedActive {
+                // Ensure monotonic flags on passed step before advancing
+                steps[activeIndex].previewAnnounced = true
+                steps[activeIndex].preAnnounced = true
+                // Advance to the first effective step whose routeStepIndex >= currentRouteStepIndex
+                var nextIdx = activeIndex + 1
+                while nextIdx + 1 < steps.count &&
+                      !steps[nextIdx].isDestination &&
+                      currentRouteStepIndex > steps[nextIdx].routeStepIndex {
+                    steps[nextIdx].previewAnnounced = true
+                    steps[nextIdx].preAnnounced = true
+                    steps[nextIdx].postAnnounced = true
+                    nextIdx += 1
+                }
+                if nextIdx < steps.count {
+                    activeIndex = nextIdx
+                    state = .postManeuver
+                } else {
+                    state = .arrived
+                    return nil
+                }
+            }
+        }
+
+        // 2. Run bounded state transitions within this tick (max 4 transitions to prevent loops)
+        for _ in 0..<4 {
+            guard activeIndex < steps.count else {
+                state = .arrived
+                return nil
+            }
+            let step = steps[activeIndex]
+            let nextStep: NKVoiceGuidanceStep? = (activeIndex + 1 < steps.count) ? steps[activeIndex + 1] : nil
+            let rem = max(0.0, remainingDistanceToStep(step))
+
+            switch state {
+            case .initCheck:
+                // Section 3 INIT_CHECK: Route directly into PRE_MANEUVER or PREVIEW without self-announcement
+                if rem < dPreviewVal {
+                    steps[activeIndex].previewAnnounced = true
+                    state = .preManeuver
+                } else {
+                    state = .preview
+                }
+                continue
+
+            case .preview:
+                if step.previewAnnounced || step.preAnnounced {
+                    state = .preManeuver
+                    continue
+                }
+                // Condition A (Staleness Skip): already inside D_pre(v) -> drop P3 and transition to PRE_MANEUVER
+                if rem <= dPreVal {
+                    steps[activeIndex].previewAnnounced = true
+                    state = .preManeuver
+                    continue
+                }
+                // Condition B (Normal Trigger): D_pre(v) < rem <= D_preview(v)
+                if rem <= dPreviewVal {
+                    steps[activeIndex].previewAnnounced = true
+                    state = .preManeuver
+                    let tlAhead = trafficLightsAheadCount(step)
+                    let nearPrevSignal = step.atSignal && (tlAhead == 2) && rem <= 360.0
+                    let tokens = Self.buildPreviewAnnouncement(
+                        step: step,
+                        nextStep: nextStep,
+                        remainingMeters: rem,
+                        nearPreviousSignal: nearPrevSignal,
+                        dCloseMeters: dCloseVal,
+                        depth: 0
+                    )
+                    return NKVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
+                }
+                return nil
+
+            case .preManeuver:
+                if step.preAnnounced {
+                    state = .waitComplete
+                    continue
+                }
+                if rem <= dPreVal {
+                    steps[activeIndex].previewAnnounced = true
+                    steps[activeIndex].preAnnounced = true
+                    state = .waitComplete
+                    if step.isDestination {
+                        if rem <= Self.arrivalTriggerRadiusMeters {
+                            steps[activeIndex].postAnnounced = true
+                            state = .arrived
+                            return NKVoiceGuidanceEmission(
+                                priority: .p1Arrival,
+                                tokens: Self.buildArrivalAnnouncement(side: step.destinationSide)
+                            )
+                        }
+                        let tokens = Self.buildDestinationApproachingAnnouncement(side: step.destinationSide)
+                        let prio: NKVoicePriority = (rem < dCloseVal) ? .p1Arrival : .p2PreManeuver
+                        return NKVoiceGuidanceEmission(priority: prio, tokens: tokens)
+                    } else {
+                        let tokens = Self.buildPreAnnouncement(
+                            step: step,
+                            nextStep: nextStep,
+                            dCloseMeters: dCloseVal,
+                            depth: 0
+                        )
+                        return NKVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
+                    }
+                }
+                return nil
+
+            case .waitComplete:
+                if step.isDestination && rem <= Self.arrivalTriggerRadiusMeters {
+                    steps[activeIndex].postAnnounced = true
+                    state = .arrived
+                    return NKVoiceGuidanceEmission(
+                        priority: .p1Arrival,
+                        tokens: Self.buildArrivalAnnouncement(side: step.destinationSide)
+                    )
+                }
+                return nil
+
+            case .postManeuver:
+                if step.postAnnounced {
+                    state = (rem >= dPreviewVal + Self.defaultBufferMeters) ? .preview : .preManeuver
+                    continue
+                }
+                steps[activeIndex].postAnnounced = true
+
+                // Branch 1: Destination close (P1)
+                if step.isDestination && rem < dCloseVal {
+                    steps[activeIndex].previewAnnounced = true
+                    steps[activeIndex].preAnnounced = true
+                    if rem <= Self.arrivalTriggerRadiusMeters {
+                        state = .arrived
+                        return NKVoiceGuidanceEmission(
+                            priority: .p1Arrival,
+                            tokens: Self.buildArrivalAnnouncement(side: step.destinationSide)
+                        )
+                    } else {
+                        state = .waitComplete
+                        return NKVoiceGuidanceEmission(
+                            priority: .p1Arrival,
+                            tokens: Self.buildDestinationApproachingAnnouncement(side: step.destinationSide)
+                        )
+                    }
+                }
+
+                // Branch 2: Next maneuver close (P2 pre-announcement directly, skip independent PRE_MANEUVER!)
+                if !step.isDestination && rem < dCloseVal {
+                    steps[activeIndex].previewAnnounced = true
+                    steps[activeIndex].preAnnounced = true
+                    state = .waitComplete
+                    let tokens = Self.buildPreAnnouncement(
+                        step: step,
+                        nextStep: nextStep,
+                        dCloseMeters: dCloseVal,
+                        depth: 0
+                    )
+                    return NKVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
+                }
+
+                // Branch 3: Unified P4 ("直行 {L} 後{動作}"), then route by L vs D_preview + D_buffer
+                if rem >= dPreviewVal + Self.defaultBufferMeters {
+                    state = .preview
+                } else {
+                    steps[activeIndex].previewAnnounced = true
+                    state = .preManeuver
+                }
+                let tokens = Self.buildPostDistanceAnnouncement(step: step, remainingMeters: rem)
+                return NKVoiceGuidanceEmission(priority: .p4PostManeuver, tokens: tokens)
+
+            case .arrived:
+                return nil
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Section 5 Phrase Builders (Tokenized for TTS-First + Custom Voice Pack Override)
+
+    /// Section 5.1: `buildPreviewAnnouncement(step, nextStep, depth = 0)` (P3)
+    public static func buildPreviewAnnouncement(
+        step: NKVoiceGuidanceStep,
+        nextStep: NKVoiceGuidanceStep?,
+        remainingMeters: Double,
+        nearPreviousSignal: Bool,
+        dCloseMeters: Double,
+        depth: Int = 0
+    ) -> [NKVoiceToken] {
+        var tokens: [NKVoiceToken] = []
+
+        if step.isDestination {
+            tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: false))
+            tokens.append(NKVoiceToken(slotID: 800301, text: "抵達目的地", pauseAfter: false))
+            return tokens
+        }
+
+        // Mutually exclusive 3-way base body
+        if step.atSignal && nearPreviousSignal {
+            // Dual-signal preview (S2 / S7)
+            if let laneText = step.laneText {
+                tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
+            }
+            tokens.append(NKVoiceToken(slotID: 800112, text: "過下個紅綠燈後，在第二個紅綠燈", pauseAfter: false))
+            tokens.append(NKVoiceToken(slotID: step.actionSlotID, text: step.actionText, pauseAfter: false))
+        } else if !step.atSignal && step.isFirstIntersectionAfterSignal && step.category == .intersectionTurn {
+            // First unsignalized intersection after signal (S3 / S8)
+            if let laneText = step.laneText {
+                tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
+            }
+            tokens.append(NKVoiceToken(slotID: 800113, text: "過紅綠燈後的下個路口", pauseAfter: false))
+            tokens.append(NKVoiceToken(slotID: step.actionSlotID, text: step.actionText, pauseAfter: false))
+        } else {
+            // Standard distance preview (S1 / S5 / S6 / S14 / S15 / S16)
+            let hasLane = (step.laneText != nil)
+            let needsCommaAfterDist = hasLane || step.atSignal
+            tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: needsCommaAfterDist))
+            if let laneText = step.laneText {
+                tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
+            }
+            if step.atSignal {
+                tokens.append(NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false))
+            }
+            tokens.append(NKVoiceToken(slotID: step.actionSlotID, text: step.actionText, pauseAfter: false))
+        }
+
+        // Consecutive maneuver chaining (strictly depth == 0)
+        if depth == 0 {
+            if let next = nextStep, next.distanceFromPrevMeters < dCloseMeters {
+                if let last = tokens.popLast() {
+                    tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
+                }
+                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: false))
+                tokens.append(contentsOf: buildPreAnnouncement(
+                    step: next,
+                    nextStep: nil,
+                    dCloseMeters: dCloseMeters,
+                    depth: depth + 1
+                ))
+            } else if let entryText = step.laneEntryText {
+                if let last = tokens.popLast() {
+                    tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
+                }
+                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: false))
+                tokens.append(NKVoiceToken(slotID: step.laneEntrySlotID, text: entryText, pauseAfter: false))
+            }
+        }
+        return tokens
+    }
+
+    /// Section 5.2: `buildPreAnnouncement(step, nextStep, depth = 0)` (P2)
+    public static func buildPreAnnouncement(
+        step: NKVoiceGuidanceStep,
+        nextStep: NKVoiceGuidanceStep?,
+        dCloseMeters: Double,
+        depth: Int = 0
+    ) -> [NKVoiceToken] {
+        var tokens: [NKVoiceToken] = []
+
+        if step.isDestination {
+            if depth >= 1 {
+                tokens.append(NKVoiceToken(slotID: 800301, text: "抵達目的地", pauseAfter: false))
+            } else {
+                tokens.append(contentsOf: buildDestinationApproachingAnnouncement(side: step.destinationSide))
+            }
+            return tokens
+        }
+
+        // Lane guidance inserted ahead of the action clause
+        if let laneText = step.laneText {
+            tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
+        }
+
+        // Mutually exclusive 2-way prefix respecting maneuverCategory (no 「路口」 for ramps/highways/tunnels!)
+        if step.atSignal {
+            tokens.append(NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false))
+        } else {
+            switch step.category {
+            case .intersectionTurn:
+                tokens.append(NKVoiceToken(slotID: 800114, text: "前方路口", pauseAfter: false))
+            case .rampOrHighway, .facilityOrSpecial:
+                tokens.append(NKVoiceToken(slotID: 800115, text: "前方", pauseAfter: false))
+            case .destination:
+                break
+            }
+        }
+        tokens.append(NKVoiceToken(slotID: step.actionSlotID, text: step.actionText, pauseAfter: false))
+
+        // Consecutive maneuver chaining strictly limited to depth == 0 (depth >= 1 stops recursion!)
+        if depth == 0 {
+            if let next = nextStep, next.distanceFromPrevMeters < dCloseMeters {
+                if let last = tokens.popLast() {
+                    tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
+                }
+                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: false))
+                tokens.append(contentsOf: buildPreAnnouncement(
+                    step: next,
+                    nextStep: nil,
+                    dCloseMeters: dCloseMeters,
+                    depth: depth + 1
+                ))
+            } else if let entryText = step.laneEntryText {
+                if let last = tokens.popLast() {
+                    tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
+                }
+                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: false))
+                tokens.append(NKVoiceToken(slotID: step.laneEntrySlotID, text: entryText, pauseAfter: false))
+            }
+        }
+        return tokens
+    }
+
+    /// Section 5.3 Branch 3: Unified P4 post-maneuver announcement (`直行 {L} 後{動作}`, no lane/chaining)
+    public static func buildPostDistanceAnnouncement(
+        step: NKVoiceGuidanceStep,
+        remainingMeters: Double
+    ) -> [NKVoiceToken] {
+        let distStr = formatPostDistanceAfterText(forMeters: remainingMeters)
+        let actionTok: NKVoiceToken = step.isDestination
+            ? NKVoiceToken(slotID: 800301, text: "抵達目的地", pauseAfter: false)
+            : NKVoiceToken(slotID: step.actionSlotID, text: step.actionText, pauseAfter: false)
+        return [
+            NKVoiceToken(slotID: 800117, text: "直行", pauseAfter: false),
+            NKVoiceToken(slotID: nil, text: distStr, pauseAfter: false),
+            actionTok
+        ]
+    }
+
+    /// Section 5.3 / 5.4: Approaching destination prompt
+    public static func buildDestinationApproachingAnnouncement(side: NKDestinationSide) -> [NKVoiceToken] {
+        switch side {
+        case .left:
+            return [NKVoiceToken(slotID: 800302, text: "目的地就在您的左側", pauseAfter: false)]
+        case .right:
+            return [NKVoiceToken(slotID: 800303, text: "目的地就在您的右側", pauseAfter: false)]
+        case .ahead:
+            return [NKVoiceToken(slotID: 800304, text: "目的地就在前方", pauseAfter: false)]
+        }
+    }
+
+    /// Section 5.4: Final arrival announcement (P1)
+    public static func buildArrivalAnnouncement(side: NKDestinationSide) -> [NKVoiceToken] {
+        switch side {
+        case .left:
+            return [
+                NKVoiceToken(slotID: 900016, text: "已抵達目的地", pauseAfter: true),
+                NKVoiceToken(slotID: nil, text: "位於您的左側", pauseAfter: false)
+            ]
+        case .right:
+            return [
+                NKVoiceToken(slotID: 900016, text: "已抵達目的地", pauseAfter: true),
+                NKVoiceToken(slotID: nil, text: "位於您的右側", pauseAfter: false)
+            ]
+        case .ahead:
+            return [NKVoiceToken(slotID: 900016, text: "已抵達目的地", pauseAfter: false)]
+        }
+    }
+
+    // MARK: - Formatting & Classification Helpers
+
+    public static func distancePrefixToken(forMeters meters: Double, pauseAfter: Bool) -> NKVoiceToken {
+        if meters >= 950.0 {
+            let km = (meters / 100.0).rounded() / 10.0
+            if Swift.abs(km - 1.0) < 0.05 {
+                return NKVoiceToken(slotID: 301000, text: "前方 1 公里", pauseAfter: pauseAfter)
+            }
+            let text = (km.truncatingRemainder(dividingBy: 1.0) == 0)
+                ? "前方 \(Int(km)) 公里"
+                : String(format: "前方 %.1f 公里", km)
+            return NKVoiceToken(slotID: nil, text: text, pauseAfter: pauseAfter)
+        }
+        let rounded100 = max(100, Int((meters / 100.0).rounded()) * 100)
+        switch rounded100 {
+        case 100: return NKVoiceToken(slotID: 300210, text: "前方 100 公尺", pauseAfter: pauseAfter)
+        case 200: return NKVoiceToken(slotID: 300220, text: "前方 200 公尺", pauseAfter: pauseAfter)
+        case 300: return NKVoiceToken(slotID: 300300, text: "前方 300 公尺", pauseAfter: pauseAfter)
+        case 400: return NKVoiceToken(slotID: 300400, text: "前方 400 公尺", pauseAfter: pauseAfter)
+        case 500: return NKVoiceToken(slotID: 300500, text: "前方 500 公尺", pauseAfter: pauseAfter)
+        case 600: return NKVoiceToken(slotID: 300600, text: "前方 600 公尺", pauseAfter: pauseAfter)
+        default:  return NKVoiceToken(slotID: nil, text: "前方 \(rounded100) 公尺", pauseAfter: pauseAfter)
+        }
+    }
+
+    public static func formatPostDistanceAfterText(forMeters meters: Double) -> String {
+        if meters >= 950.0 {
+            let km = (meters / 100.0).rounded() / 10.0
+            if Swift.abs(km - 1.0) < 0.05 { return " 1 公里後" }
+            if km.truncatingRemainder(dividingBy: 1.0) == 0 {
+                return " \(Int(km)) 公里後"
+            }
+            return String(format: " %.1f 公里後", km)
+        }
+        let rounded100 = max(100, Int((meters / 100.0).rounded()) * 100)
+        return " \(rounded100) 公尺後"
+    }
+
+    public static func classifyCategory(maneuver: NKManeuverKind, voiceCode: UInt32) -> NKManeuverCategory {
+        if maneuver == .arrive || voiceCode == 900016 {
+            return .destination
+        }
+        switch voiceCode {
+        case 500201, 500300, 200009:
+            return .facilityOrSpecial
+        case 500101, 500500, 500501, 500502, 500503, 500504, 500505,
+             500511, 500518, 500519, 500522, 500525, 500526, 500529, 500530, 500533, 500534:
+            return .rampOrHighway
+        default:
+            break
+        }
+        switch maneuver {
+        case .enterTunnel, .enterRoundabout:
+            return .facilityOrSpecial
+        case .enterRamp, .enterRampLeft:
+            return .rampOrHighway
+        default:
+            return .intersectionTurn
+        }
+    }
+
+    public static func actionTokenInfo(for step: NKRouteStep) -> (UInt32, String) {
+        let code = step.voiceSemanticCode
+        let fromCatalog = NKVoiceSlotCatalog.defaultText(for: code)
+        if !fromCatalog.isEmpty {
+            return (code, fromCatalog)
+        }
+        switch step.maneuver {
+        case .turnRight:        return (900001, "右轉")
+        case .turnLeft:         return (900002, "左轉")
+        case .slightRight:      return (900004, "微右轉")
+        case .slightLeft:       return (900007, "微左轉")
+        case .sharpRight:       return (900006, "急右轉")
+        case .sharpLeft:        return (900009, "急左轉")
+        case .uTurn:            return (400300, "迴轉")
+        case .twoStageLeftTurn: return (900050, "兩段式左轉")
+        case .enterRamp:        return (500511, "靠右上匝道")
+        case .enterRampLeft:    return (500522, "靠左上匝道")
+        case .enterRoundabout:  return (200009, "進入圓環")
+        case .enterTunnel:      return (500300, "進入隧道")
+        case .arrive:           return (800301, "抵達目的地")
+        default:                return (900003, "繼續直行")
+        }
+    }
+
+    public static func laneTokenInfo(laneCount: UInt8, mask: UInt8) -> (UInt32, String)? {
+        guard laneCount >= 2, mask != 0 else { return nil }
+        let total = Int(min(laneCount, 6))
+        var active: [Int] = []
+        for idx in 0..<total {
+            if (mask & UInt8(1 << idx)) != 0 {
+                active.append(idx)
+            }
+        }
+        guard !active.isEmpty, active.count < total else { return nil }
+        let firstIdx = active.first!
+        let lastIdx = active.last!
+        let count = active.count
+
+        if firstIdx == 0 {
+            switch count {
+            case 1:  return total >= 3 ? (800201, "請靠最左側車道") : (400200, "請靠左側車道")
+            case 2:  return (800202, "請靠左側兩線道")
+            default: return (400200, "請靠左側車道")
+            }
+        } else if lastIdx == total - 1 {
+            switch count {
+            case 1:  return total >= 3 ? (800203, "請靠最右側車道") : (400100, "請靠右側車道")
+            case 2:  return (800204, "請靠右側兩線道")
+            default: return (400100, "請靠右側車道")
+            }
+        } else {
+            return count >= 2 ? (800206, "請靠中間兩線道") : (800205, "請靠中間車道")
+        }
+    }
+
+    public static func computeDestinationSide(
+        polyline: [CLLocationCoordinate2D],
+        destination: CLLocationCoordinate2D?
+    ) -> NKDestinationSide {
+        guard let dest = destination, CLLocationCoordinate2DIsValid(dest), polyline.count >= 2 else {
+            return .ahead
+        }
+        let end = polyline[polyline.count - 1]
+        var prevIdx = polyline.count - 2
+        let cosLat = cos(end.latitude * .pi / 180.0)
+        while prevIdx > 0 {
+            let p = polyline[prevIdx]
+            let dx = (end.longitude - p.longitude) * 111_320.0 * cosLat
+            let dy = (end.latitude - p.latitude) * 111_132.0
+            if hypot(dx, dy) >= 8.0 { break }
+            prevIdx -= 1
+        }
+        let start = polyline[prevIdx]
+        let vx = (end.longitude - start.longitude) * 111_320.0 * cosLat
+        let vy = (end.latitude - start.latitude) * 111_132.0
+        let vLen = hypot(vx, vy)
+        guard vLen > 1.0 else { return .ahead }
+
+        let dx = (dest.longitude - end.longitude) * 111_320.0 * cosLat
+        let dy = (dest.latitude - end.latitude) * 111_132.0
+        // 2D cross product (v x d) / |v|: positive = left of travel vector, negative = right of travel vector
+        let signedLateralMeters = (vx * dy - vy * dx) / vLen
+        if signedLateralMeters >= 3.0 {
+            return .left
+        } else if signedLateralMeters <= -3.0 {
+            return .right
+        }
+        return .ahead
+    }
+}

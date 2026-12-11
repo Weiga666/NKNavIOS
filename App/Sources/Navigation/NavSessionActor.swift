@@ -102,10 +102,9 @@ public final class NavSessionController {
     /// Bug #55 Fix: Deterministic simulated clock so section-speed average matches simulated cruise speed!
     private var simClockTimestamp: TimeInterval = 0.0
 
-    // Dedup & Cooldown for spoken prompts (DEF-08, Bug #19, Bug #22, Bug #38)
+    // Dedup, Cooldown & Spec-Compliant Voice Guidance State Machine (`NavVoiceGuidanceEngine`)
     private static let savedVehicleDefaultsKey = "nknav.prefs.selectedVehicle"
-    private var lastSpokenStepStage: [Int: Int] = [:]
-    private var spokenStepPromptCount: [Int: Int] = [:]
+    private var voiceGuidanceEngine = NavVoiceGuidanceEngine()
     private var spokenCameraStages: [Int32: Int] = [:]
     private var activeAnnouncedCamera: NKSpeedCameraAlert?
     private var lastCameraPassedChimeTimestamp: TimeInterval = 0
@@ -263,10 +262,7 @@ public final class NavSessionController {
 
         sensorFusion.start()
         tripRecorder.beginTripIfNeeded(modeLabel: "導航行程", vehicle: preferences.vehicle, destinationTitle: title)
-        // Verified SOUND.GSD 700007 = 「請小心駕駛」 (old 900001 was 「請右轉」!)
-        if themeManager.enableVoiceGuidance {
-            audioManager.enqueuePrompt(slotID: 700007)
-        }
+        // Voice Spec Principle #2: Do not emit a separate independent start prompt; INIT_CHECK routes directly into PREVIEW / PRE_MANEUVER!
         let firstStep = route.steps[min(currentStepIndex, max(0, route.steps.count - 1))]
         NavLiveActivityController.shared.startOrUpdate(
             destination: title,
@@ -289,14 +285,18 @@ public final class NavSessionController {
         activePolylineSegmentFraction = 0.0
         activeRouteLinkIndex = 0
         consecutiveOffRouteSamples = 0
-        lastSpokenStepStage.removeAll()
-        spokenStepPromptCount.removeAll()
         spokenCameraStages.removeAll()
         activeAnnouncedCamera = nil
         loadedJunctionImageName = nil
         dismissedJunctionImageName = nil
         activeJunctionImage = nil
         cumulativeRemainingMeters = Self.buildCumulativeRemainingTable(for: route.coordinates)
+        let effectiveVoiceSteps = NavVoiceGuidanceEngine.buildSteps(
+            from: route,
+            cumulativeRemainingMeters: cumulativeRemainingMeters,
+            destinationCoordinate: destinationCoordinate
+        )
+        voiceGuidanceEngine.reset(steps: effectiveVoiceSteps, initialSpeedKmh: currentSpeedKmh)
         remainingDistanceMeters = route.totalDistanceMeters
         remainingDurationSeconds = route.expectedTravelTimeSeconds
         if currentStepIndex < route.steps.count {
@@ -326,8 +326,7 @@ public final class NavSessionController {
         activePolylineSegmentFraction = 0.0
         cumulativeRemainingMeters = []
         lastDoorplateUpdateTimestamp = 0
-        lastSpokenStepStage.removeAll()
-        spokenStepPromptCount.removeAll()
+        voiceGuidanceEngine.reset(steps: [])
         spokenCameraStages.removeAll()
         loadedJunctionImageName = nil
         dismissedJunctionImageName = nil
@@ -475,8 +474,12 @@ public final class NavSessionController {
         activePolylineSegmentIndex = 0
         activePolylineSegmentFraction = 0.0
         activeRouteLinkIndex = 0
-        lastSpokenStepStage.removeAll()
-        spokenStepPromptCount.removeAll()
+        let simVoiceSteps = NavVoiceGuidanceEngine.buildSteps(
+            from: route,
+            cumulativeRemainingMeters: cumulativeRemainingMeters,
+            destinationCoordinate: destinationCoordinate
+        )
+        voiceGuidanceEngine.reset(steps: simVoiceSteps, initialSpeedKmh: 50.0)
         spokenCameraStages.removeAll()
         activeSectionSpeedZone = nil
         pendingSectionStartCam = nil
@@ -889,21 +892,16 @@ public final class NavSessionController {
                     spokenCameraStages[nearestCam.id] = shouldAnnounceClose ? 2 : (nearestCam.distanceMeters >= 420.0 ? 1 : 2)
                     activeAnnouncedCamera = nearestCam
                     if nearestCam.camType == 4 {
-                        let distSpeech = Self.distanceVoiceSlot(forMeters: nearestCam.distanceMeters)
-                        let distText: String
-                        switch distSpeech {
-                        case 301000: distText = "1公里後"
-                        case 300800: distText = "800公尺後"
-                        case 300500: distText = "500公尺後"
-                        case 300400: distText = "400公尺後"
-                        case 300300: distText = "300公尺後"
-                        case 300220: distText = "200公尺後"
-                        case 300215: distText = "150公尺後"
-                        case 300210: distText = "100公尺後"
-                        default: distText = "前方"
+                        let distTok = NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true)
+                        var tokens: [NKVoiceToken] = [
+                            distTok,
+                            NKVoiceToken(slotID: 700804, text: "有區間測速起點", pauseAfter: nearestCam.speedLimitKmh > 0)
+                        ]
+                        if nearestCam.speedLimitKmh > 0 {
+                            let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh)
+                            tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(nearestCam.speedLimitKmh) 公里", pauseAfter: false))
                         }
-                        let limitStr = nearestCam.speedLimitKmh > 0 ? "，限速\(nearestCam.speedLimitKmh)公里" : ""
-                        audioManager.enqueueSpokenText("\(distText)，有區間測速起點\(limitStr)")
+                        audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
                     } else {
                         let camSlot: UInt32
                         if nearestCam.category == 2 {
@@ -911,25 +909,33 @@ public final class NavSessionController {
                         } else if nearestCam.category == 1 {
                             camSlot = 700801 // 常有員警取締超速
                         } else if nearestCam.category == 3 || nearestCam.category == 6 || nearestCam.speedLimitKmh == 0 {
-                            camSlot = 700803 // 有闖紅燈照相 / 科技執法
+                            camSlot = 700803 // 有闖紅燈／科技執法
                         } else {
                             camSlot = 700800 // 有固定測速照相
                         }
 
-                        var seq: [UInt32] = []
-                        if let distSlot = Self.distanceVoiceSlot(forMeters: nearestCam.distanceMeters) {
-                            seq.append(distSlot)
+                        var tokens: [NKVoiceToken] = []
+                        if nearestCam.distanceMeters >= 70.0 {
+                            tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true))
                         }
-                        seq.append(camSlot)
-                        if let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh) {
-                            seq.append(limitSlot)
+                        tokens.append(NKVoiceToken(
+                            slotID: camSlot,
+                            text: NKVoiceSlotCatalog.defaultText(for: camSlot),
+                            pauseAfter: nearestCam.speedLimitKmh > 0
+                        ))
+                        if nearestCam.speedLimitKmh > 0 {
+                            let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh)
+                            tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(nearestCam.speedLimitKmh) 公里", pauseAfter: false))
                         }
-                        audioManager.enqueuePromptSequence(seq)
+                        audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
                     }
                 } else if themeManager.enableOverspeedWarning && exceedsWithTol {
                     if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
                         lastOverspeedVoiceTimestamp = sample.timestamp
-                        audioManager.enqueuePrompt(slotID: 700006, urgent: true) // 請放慢速度
+                        audioManager.enqueueSafetyTokens(
+                            [NKVoiceToken(slotID: 700006, text: NKVoiceSlotCatalog.defaultText(for: 700006), pauseAfter: false)],
+                            priority: .p2PreManeuver
+                        )
                     }
                 }
             }
@@ -1055,8 +1061,6 @@ public final class NavSessionController {
         }
 
         guard !route.steps.isEmpty else { return }
-        let startStepIndex = currentStepIndex
-        var lastCompletedStep: NKRouteStep?
         while currentStepIndex + 1 < route.steps.count {
             let step = route.steps[currentStepIndex]
             let radialDist = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
@@ -1087,55 +1091,12 @@ public final class NavSessionController {
                 passedStep = passedAlongPolyline || allowRadialShortcut
             }
             if passedStep {
-                lastCompletedStep = step
                 currentStepIndex += 1
                 loadedJunctionImageName = nil
                 dismissedJunctionImageName = nil
                 activeJunctionImage = nil
-                if currentStepIndex == route.steps.count - 1 && radialDist < 35.0 {
-                    if themeManager.enableVoiceGuidance {
-                        audioManager.enqueuePrompt(slotID: 900016) // 已到達目的地
-                    }
-                }
             } else {
                 break
-            }
-        }
-
-        // Bug #38 (1) Fix: Post-turn immediate preview of the NEXT maneuver ("在1.2公里後，靠左，上匝道")!
-        if currentStepIndex > startStepIndex,
-           themeManager.enableVoiceGuidance,
-           let prevDone = lastCompletedStep,
-           prevDone.maneuver != .depart,
-           prevDone.voiceSemanticCode != 900003,
-           currentStepIndex < route.steps.count {
-            let newStep = route.steps[currentStepIndex]
-            let existingCount = spokenStepPromptCount[currentStepIndex] ?? 0
-            if newStep.voiceSemanticCode != 900003,
-               newStep.maneuver != .depart,
-               existingCount == 0 {
-                let newStepVtx = min(newStep.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
-                let rawRemToNew: Double = (newStepVtx < cumulativeRemainingMeters.count)
-                    ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[newStepVtx])
-                    : Self.planarApproxDistanceMeters(currentCoordinate, newStep.coordinate)
-                let newIsHighway = (newStep.roadFRC <= 1)
-                let newStopOffset: Double = (newIsHighway || newStep.maneuver == .arrive) ? 0.0 : 14.0
-                let distToNew = max(0.0, rawRemToNew - newStopOffset)
-                let immediateThresh: Double = newIsHighway ? 150.0 : 52.0
-                let advanceThresh: Double = newIsHighway ? 800.0 : 300.0
-                if distToNew > immediateThresh {
-                    let postPhrase = Self.buildNextStepPostTurnPhrase(
-                        step: newStep,
-                        distanceMeters: distToNew,
-                        isHighway: newIsHighway
-                    )
-                    audioManager.enqueueGuidedTurnSpeech(postPhrase, urgent: false)
-                    if distToNew <= advanceThresh {
-                        // Already inside Stage 1 window: consume Stage 1 so only Immediate Execution remains (max 2 prompts)
-                        lastSpokenStepStage[currentStepIndex] = 1
-                        spokenStepPromptCount[currentStepIndex] = 1
-                    }
-                }
             }
         }
 
@@ -1155,110 +1116,30 @@ public final class NavSessionController {
         let distToStopLine = max(0.0, rawDistToTurn - stopLineOffset - gpsLagPredictM)
         distanceToNextManeuverMeters = distToStopLine
 
-        // Bug #38 (1) + Req #17 Fix: Strict MAX 2 prompts per maneuver:
-        // Stage 1: Advance preview (<= 300m local / <= 800m highway); Stage 2: Immediate execution (~52m local / ~150m highway).
-        // Signalized turns strictly say 「在前方紅綠燈，…」 without duplicating Stages.
-        let voiceLeadSeconds: Double = isHighwayStep ? 3.2 : 2.8
-        let voiceDist = max(0.0, distToStopLine - speedMps * voiceLeadSeconds)
-
-        let shouldSpeakStep = themeManager.enableVoiceGuidance && currentStepIndex > 0 && step.voiceSemanticCode != 900003
-        if shouldSpeakStep {
-            let prevStage = lastSpokenStepStage[currentStepIndex] ?? 0
-            let promptCount = spokenStepPromptCount[currentStepIndex] ?? 0
-            let immediateThreshold: Double = isHighwayStep ? 150.0 : 52.0
-            let advanceThreshold: Double = isHighwayStep ? 800.0 : 300.0
-
-            let tlCountAhead = route.trafficLightVertexIndices.reduce(0) { acc, vIdx in
-                (vIdx > proj.segmentIndex && vIdx <= step.polylineVertexIndex + 1) ? (acc + 1) : acc
-            }
-            // Bug #56 & Req #22 Fix: Use current approach road FRC (rather than outgoing ramp FRC) so
-            // surface signalized turns onto ramps still announce 「在前方紅綠燈…」, and support two-lights-ahead phrasing!
-            let approachRoadFRC: Int = (currentStepIndex > 0)
-                ? Int(route.steps[currentStepIndex - 1].roadFRC)
-                : (isOnElevatedRoad ? 1 : 4)
-            let isOnSurfaceApproach = (approachRoadFRC >= 2) && !isOnElevatedRoad
-            let isSignalizedEligible = step.hasTrafficLight &&
-                isOnSurfaceApproach &&
-                step.maneuver != .arrive &&
-                step.maneuver != .enterTunnel
-            let isNextTrafficLightTurn = isSignalizedEligible && tlCountAhead <= 1
-            let isTwoLightsAheadTurn = isSignalizedEligible && tlCountAhead == 2 && distToStopLine <= 360.0
-
-            let maxLaneVoiceDist: Double = isHighwayStep ? 700.0 : 300.0
-            let laneText = (distToStopLine <= maxLaneVoiceDist)
-                ? Self.laneGuidanceText(laneCount: step.laneCount, mask: step.recommendedLaneMask)
-                : nil
-            let action1 = Self.turnActionSpeechText(for: step)
-
-            let consecutiveNextStep: NKRouteStep? = {
-                let nextIdx = currentStepIndex + 1
-                guard nextIdx < route.steps.count else { return nil }
-                let candidate = route.steps[nextIdx]
-                guard candidate.voiceSemanticCode != 900003,
-                      candidate.maneuver != .depart else { return nil }
-                let nextVtx = min(candidate.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
-                let gapMeters: Double
-                if stepVtx < cumulativeRemainingMeters.count && nextVtx < cumulativeRemainingMeters.count {
-                    gapMeters = max(0.0, cumulativeRemainingMeters[stepVtx] - cumulativeRemainingMeters[nextVtx])
+        // Spec-Compliant Navigation Voice State Machine (`INIT_CHECK -> PREVIEW -> PRE_MANEUVER -> WAIT_COMPLETE -> POST_MANEUVER -> ARRIVED`)
+        if let voiceEmission = voiceGuidanceEngine.evaluateTick(
+            remainingDistanceToStep: { vStep in
+                let vIdx = min(max(0, vStep.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
+                let rawRem: Double
+                if vIdx < cumulativeRemainingMeters.count {
+                    rawRem = max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vIdx])
                 } else {
-                    gapMeters = Self.planarApproxDistanceMeters(step.coordinate, candidate.coordinate)
+                    rawRem = Self.planarApproxDistanceMeters(currentCoordinate, route.steps[min(vStep.routeStepIndex, route.steps.count - 1)].coordinate)
                 }
-                let maxGap: Double = isHighwayStep ? 260.0 : 180.0
-                return (gapMeters <= maxGap) ? candidate : nil
-            }()
-
-            let actionWithLaneEntry: String = {
-                if let nextSt = consecutiveNextStep {
-                    let action2 = Self.turnActionSpeechText(for: nextSt)
-                    let nextLaneEntry = Self.laneEntrySuffix(for: nextSt).map { "，然後，\($0)" } ?? ""
-                    return "\(action1)，然後，\(action2)\(nextLaneEntry)"
-                } else {
-                    let curLaneEntry = Self.laneEntrySuffix(for: step).map { "，然後，\($0)" } ?? ""
-                    return "\(action1)\(curLaneEntry)"
+                let vStopOffset: Double = (vStep.roadFRC <= 1 || vStep.isDestination) ? 0.0 : 14.0
+                return max(0.0, rawRem - vStopOffset - gpsLagPredictM)
+            },
+            currentRouteStepIndex: currentStepIndex,
+            trafficLightsAheadCount: { vStep in
+                route.trafficLightVertexIndices.reduce(0) { acc, vIdx in
+                    (vIdx > proj.segmentIndex && vIdx <= vStep.polylineVertexIndex + 1) ? (acc + 1) : acc
                 }
-            }()
-
-            if promptCount < 2 {
-                if voiceDist <= immediateThreshold && distToStopLine > 4.0 {
-                    // Prompt #2 (or #1 if route started close): Immediate Turn Execution
-                    if prevStage < 2 {
-                        lastSpokenStepStage[currentStepIndex] = 2
-                        spokenStepPromptCount[currentStepIndex] = promptCount + 1
-                        let laneClause = laneText.map { "\($0)，" } ?? ""
-                        if prevStage == 0 && isTwoLightsAheadTurn {
-                            audioManager.enqueueGuidedTurnSpeech("經過這個紅綠燈，在下一個紅綠燈，\(laneClause)\(actionWithLaneEntry)", urgent: true)
-                        } else if prevStage == 0 && isNextTrafficLightTurn {
-                            audioManager.enqueueGuidedTurnSpeech("在前方紅綠燈，\(laneClause)\(actionWithLaneEntry)", urgent: true)
-                        } else if consecutiveNextStep != nil || step.entersFastLane || step.entersSlowLane {
-                            audioManager.enqueueGuidedTurnSpeech(actionWithLaneEntry, urgent: true)
-                        } else {
-                            audioManager.enqueuePromptSequence([step.voiceSemanticCode], urgent: true)
-                        }
-                    }
-                } else if voiceDist > immediateThreshold && voiceDist <= advanceThreshold {
-                    // Prompt #1: Single Advance Preview (<= 300m local / <= 800m highway)
-                    if prevStage < 1 {
-                        lastSpokenStepStage[currentStepIndex] = 1
-                        spokenStepPromptCount[currentStepIndex] = promptCount + 1
-                        let laneClause = laneText.map { "\($0)，" } ?? ""
-                        if isTwoLightsAheadTurn {
-                            audioManager.enqueueGuidedTurnSpeech("經過這個紅綠燈，在下一個紅綠燈，\(laneClause)\(actionWithLaneEntry)")
-                        } else if isNextTrafficLightTurn {
-                            if laneText == nil && consecutiveNextStep == nil && !step.entersFastLane && !step.entersSlowLane {
-                                audioManager.enqueueTrafficLightTurnPrompt(
-                                    turnSlotID: step.voiceSemanticCode,
-                                    turnSpeechText: action1
-                                )
-                            } else {
-                                audioManager.enqueueGuidedTurnSpeech("在前方紅綠燈，\(laneClause)\(actionWithLaneEntry)")
-                            }
-                        } else if let distSpeech = Self.advanceDistanceSpeechText(forMeters: voiceDist, isHighway: isHighwayStep) {
-                            audioManager.enqueueGuidedTurnSpeech("\(distSpeech)，\(laneClause)\(actionWithLaneEntry)")
-                        } else {
-                            audioManager.enqueueGuidedTurnSpeech("\(laneClause)\(actionWithLaneEntry)")
-                        }
-                    }
-                }
+            },
+            speedKmh: currentSpeedKmh,
+            timestamp: sample.timestamp
+        ) {
+            if themeManager.enableVoiceGuidance {
+                audioManager.enqueueNavigationTokens(voiceEmission.tokens, priority: voiceEmission.priority)
             }
         }
 
@@ -1383,7 +1264,10 @@ public final class NavSessionController {
                !announcedSectionEndApproaching,
                themeManager.enableVoiceGuidance {
                 announcedSectionEndApproaching = true
-                audioManager.enqueueSpokenText("前方即將通過區間測速終點")
+                audioManager.enqueueSafetyTokens(
+                    [NKVoiceToken(slotID: 800402, text: NKVoiceSlotCatalog.defaultText(for: 800402), pauseAfter: false)],
+                    priority: .p3Preview
+                )
             }
 
             let crossedEndGate = zone.endCameraID > 0 && gateEvents.contains(where: { $0.cameraID == zone.endCameraID })
@@ -1393,7 +1277,10 @@ public final class NavSessionController {
             if crossedEndGate || nearEndGateCam || passedEndGate || corridorTimeout {
                 if (crossedEndGate || nearEndGateCam || passedEndGate) && themeManager.enableVoiceGuidance {
                     // Bug #54 Fix: Play spoken end-gate announcement ONLY (never play ordinary camera chime at section exit)
-                    audioManager.enqueueSpokenText("已通過區間測速終點")
+                    audioManager.enqueueSafetyTokens(
+                        [NKVoiceToken(slotID: 800403, text: NKVoiceSlotCatalog.defaultText(for: 800403), pauseAfter: false)],
+                        priority: .p2PreManeuver
+                    )
                 }
                 activeSectionSpeedZone = nil
                 pendingSectionStartCam = nil
@@ -1495,8 +1382,14 @@ public final class NavSessionController {
         )
         // Bug #43 + #53 Fix: Strictly announce entering Section Speed Zone upon crossing Start Gate with clean speech ONLY
         if themeManager.enableVoiceGuidance {
-            let limitText = speedLimitKmh > 0 ? "，限速\(speedLimitKmh)公里" : ""
-            audioManager.enqueueSpokenText("進入區間測速\(limitText)")
+            var tokens: [NKVoiceToken] = [
+                NKVoiceToken(slotID: 800401, text: NKVoiceSlotCatalog.defaultText(for: 800401), pauseAfter: speedLimitKmh > 0)
+            ]
+            if speedLimitKmh > 0 {
+                let limitSlot = Self.speedLimitVoiceSlot(forKmh: speedLimitKmh)
+                tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(speedLimitKmh) 公里", pauseAfter: false))
+            }
+            audioManager.enqueueSafetyTokens(tokens, priority: .p2PreManeuver)
         }
         // Clear pending Start Gate lock so downstream cameras inside the corridor don't stay blocked
         if activeAnnouncedCamera?.id == startCameraID {

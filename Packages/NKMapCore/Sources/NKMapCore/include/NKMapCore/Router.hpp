@@ -61,6 +61,7 @@ struct RouteStep {
     uint8_t recommended_lane_mask = 0;      // New Req #11: Bit 0 = leftmost lane .. bit (lane_count-1) = rightmost
     bool enters_fast_lane = false;          // New Req #17: True if maneuver turns/merges into a fast lane (facil_type == 12)
     bool enters_slow_lane = false;          // New Req #17: True if maneuver turns/merges into a slow lane (facil_type == 13)
+    bool is_first_intersection_after_signal = false; // Voice Spec S3: True if non-signalized turn is first intersection after a signal
 };
 
 struct RouteResult {

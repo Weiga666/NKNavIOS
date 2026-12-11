@@ -190,6 +190,7 @@ public struct NKRouteStep: Identifiable, Sendable {
     public let recommendedLaneMask: UInt8
     public let entersFastLane: Bool
     public let entersSlowLane: Bool
+    public let isFirstIntersectionAfterSignal: Bool
 
     public init(
         maneuver: NKManeuverKind,
@@ -208,7 +209,8 @@ public struct NKRouteStep: Identifiable, Sendable {
         laneCount: UInt8 = 0,
         recommendedLaneMask: UInt8 = 0,
         entersFastLane: Bool = false,
-        entersSlowLane: Bool = false
+        entersSlowLane: Bool = false,
+        isFirstIntersectionAfterSignal: Bool = false
     ) {
         self.maneuver = maneuver
         self.roadName = roadName
@@ -227,6 +229,7 @@ public struct NKRouteStep: Identifiable, Sendable {
         self.recommendedLaneMask = recommendedLaneMask
         self.entersFastLane = entersFastLane
         self.entersSlowLane = entersSlowLane
+        self.isFirstIntersectionAfterSignal = isFirstIntersectionAfterSignal
     }
 }
 
@@ -1123,7 +1126,8 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                 laneCount: st.lane_count,
                 recommendedLaneMask: st.recommended_lane_mask,
                 entersFastLane: st.enters_fast_lane,
-                entersSlowLane: st.enters_slow_lane
+                entersSlowLane: st.enters_slow_lane,
+                isFirstIntersectionAfterSignal: st.is_first_intersection_after_signal
             ))
         }
 

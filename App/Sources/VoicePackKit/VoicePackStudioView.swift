@@ -118,9 +118,9 @@ public struct VoicePackStudioView: View {
         VStack(spacing: 8) {
             HStack {
                 Picker("啟用中語音包", selection: $audioManager.activePackID) {
-                    Text("官方預設語音 (SOUND.GSD)").tag(UUID?.none)
+                    Text("系統預設語音 (TTS)").tag(UUID?.none)
                     ForEach(audioManager.installedPacks) { pack in
-                        Text("\(pack.packName) (\(pack.slotFiles.count)/40)").tag(UUID?.some(pack.id))
+                        Text("\(pack.packName) (\(pack.slotFiles.count)/\(NKVoiceSlotCatalog.allSlots.count))").tag(UUID?.some(pack.id))
                     }
                 }
                 .pickerStyle(.menu)
@@ -179,7 +179,7 @@ public struct VoicePackStudioView: View {
     private var teleprompterStageCard: some View {
         VStack(spacing: 12) {
             HStack {
-                Text("第 \(activeTeleprompterSlot.slotNumber) / 40 句 • \(activeTeleprompterSlot.title)")
+                Text("第 \(activeTeleprompterSlot.slotNumber) / \(NKVoiceSlotCatalog.allSlots.count) 句 • \(activeTeleprompterSlot.title)")
                     .font(.caption.bold())
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -188,7 +188,7 @@ public struct VoicePackStudioView: View {
                         .font(.caption.bold())
                         .foregroundStyle(.green)
                 } else {
-                    Text("未錄製（自動回退預設語音）")
+                    Text("未錄製（預設由系統 TTS 唸出）")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -203,7 +203,7 @@ public struct VoicePackStudioView: View {
                 Button {
                     Task { await audioManager.previewDefaultGsdSlot(activeTeleprompterSlot.id) }
                 } label: {
-                    Label("試聽原音", systemImage: "speaker.wave.2.fill")
+                    Label("試聽預設 TTS", systemImage: "speaker.wave.2.fill")
                         .font(.caption.bold())
                 }
                 .buttonStyle(.bordered)

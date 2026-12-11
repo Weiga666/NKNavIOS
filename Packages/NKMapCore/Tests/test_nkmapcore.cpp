@@ -900,6 +900,29 @@ int main(int argc, char** argv) {
                   << ", misclassified_500502=" << (misclassified_500502 ? "YES" : "NO") << "\n";
     }
 
+    // ------------------------------------------------------------------------
+    // 15. v1.0.15 Voice Guidance Spec C++ Verification (S3 is_first_intersection_after_signal)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[15] v1.0.15 Voice Spec C++ Verification:\n";
+        // Urban alley-entry route in Taipei (Zhongxiao E Rd -> quiet side alley after traffic light)
+        const auto r_alley = ctx.calculateRoute({121.5435, 25.0416}, {121.5542, 25.0398}, {VehicleType::Car});
+        CHECK(r_alley.success);
+        bool invariant_ok = true;
+        size_t first_after_sig_count = 0;
+        for (const auto& st : r_alley.steps) {
+            if (st.is_first_intersection_after_signal) {
+                ++first_after_sig_count;
+                // Invariant: must NEVER be true simultaneously with has_traffic_light!
+                if (st.has_traffic_light) invariant_ok = false;
+            }
+        }
+        CHECK_MSG(invariant_ok, "is_first_intersection_after_signal must be mutually exclusive with has_traffic_light!");
+        std::cout << "    - [Voice Spec S3] Taipei arterial->alley steps=" << r_alley.steps.size()
+                  << ", first_after_signal=" << first_after_sig_count
+                  << ", mutually_exclusive=" << (invariant_ok ? "YES" : "NO") << "\n";
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";

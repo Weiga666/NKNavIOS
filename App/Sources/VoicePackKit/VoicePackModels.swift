@@ -19,8 +19,26 @@ public struct NKCustomVoicePackManifest: Identifiable, Codable, Sendable, Equata
 }
 
 private enum NKQueuedAudioItem: Equatable {
-    case slot(UInt32)
+    case customFile(URL)
     case speech(String)
+}
+
+/// Section 6 Voice Priority Arbitration (P1 Highest -> P4 Lowest).
+/// Smaller rawValue = higher priority.
+public enum NKVoicePriority: Int, Sendable, Comparable {
+    case p1Arrival = 1      // 抵達播報、終點接近提示
+    case p2PreManeuver = 2  // 動作前播報、動作後改播之動作前、關鍵安全警示
+    case p3Preview = 3      // 預告動作播報、一般測速照相預告
+    case p4PostManeuver = 4 // 動作後「直行 X 後…」距離＋下一動作播報、系統一般狀態
+
+    public static func < (lhs: NKVoicePriority, rhs: NKVoicePriority) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+}
+
+private struct NKPendingSafetyUtterance {
+    let items: [NKQueuedAudioItem]
+    let priority: NKVoicePriority
 }
 
 /// Bug #50 Fix: Configurable background music behavior during navigation voice prompts.
@@ -71,7 +89,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
     @ObservationIgnored private var promptQueue: [NKQueuedAudioItem] = []
     @ObservationIgnored private var isPlayingQueue: Bool = false
+    @ObservationIgnored private var activePriority: NKVoicePriority?
+    @ObservationIgnored private var activeIsSafetyAlert: Bool = false
+    @ObservationIgnored private var pendingSafetyAlert: NKPendingSafetyUtterance?
     @ObservationIgnored private var playbackEpoch: UInt64 = 0
+    @ObservationIgnored private var activeUtteranceID: ObjectIdentifier?
     @ObservationIgnored private var lastAppliedMixMode: NKNavigationMusicMixMode?
     @ObservationIgnored private var activePlayer: AVAudioPlayer?
     @ObservationIgnored private var leadInPlayer: AVAudioPlayer?
@@ -211,41 +233,151 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    // MARK: - Playback Queue with Bluetooth Lead-In Guardian, Traffic-Light TTS, & SOUND.GSD Fallback
+    // MARK: - TTS-First Voice Pack Resolution + P1–P4 Priority Preemption Engine
+
+    /// Resolves ordered `NKVoiceToken` segments into playable items:
+    /// - If the active custom voice pack has a user-recorded/imported file for `token.slotID`, plays that file.
+    /// - Otherwise falls back to native zh-TW TTS, automatically merging consecutive TTS tokens into a single
+    ///   natural utterance so default playback has smooth prosody with zero choppy pauses.
+    private func resolveTokensToItems(_ tokens: [NKVoiceToken]) -> [NKQueuedAudioItem] {
+        let activePack = activePackID.flatMap { id in installedPacks.first(where: { $0.id == id }) }
+        var resolved: [NKQueuedAudioItem] = []
+        var ttsBuffer: [(text: String, pauseAfter: Bool)] = []
+
+        func flushTTS() {
+            guard !ttsBuffer.isEmpty else { return }
+            var out = ""
+            for (idx, part) in ttsBuffer.enumerated() {
+                let clean = part.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else { continue }
+                out.append(clean)
+                if part.pauseAfter && idx < ttsBuffer.count - 1 && !clean.hasSuffix("，") {
+                    out.append("，")
+                }
+            }
+            ttsBuffer.removeAll()
+            let finalStr = out.replacingOccurrences(of: "，，", with: "，")
+            if !finalStr.isEmpty {
+                resolved.append(.speech(finalStr))
+            }
+        }
+
+        for token in tokens {
+            if let slotID = token.slotID,
+               let pack = activePack,
+               let relFile = pack.slotFiles[slotID] {
+                let fileURL = folderURL(for: pack.id).appendingPathComponent(relFile)
+                if FileManager.default.fileExists(atPath: fileURL.path) {
+                    flushTTS()
+                    resolved.append(.customFile(fileURL))
+                    continue
+                }
+            }
+            if !token.text.isEmpty {
+                ttsBuffer.append((token.text, token.pauseAfter))
+            }
+        }
+        flushTTS()
+        return resolved
+    }
+
+    /// Section 6 Navigation Priority Arbitration (Strict No-FIFO Preemption & Drop):
+    /// - P1: Immediately interrupts any lower-priority audio.
+    /// - P2: Interrupts P3/P4 or replaces an active P2; dropped if P1 is playing.
+    /// - P3: Interrupts P4; dropped immediately if P1/P2/P3 is playing.
+    /// - P4: Dropped immediately if any voice is currently playing.
+    public func enqueueNavigationTokens(_ tokens: [NKVoiceToken], priority: NKVoicePriority) {
+        guard !isMuted else { return }
+        let items = resolveTokensToItems(tokens)
+        guard !items.isEmpty else { return }
+
+        let currentlyBusy = isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil
+        if currentlyBusy, let currentP = activePriority {
+            switch priority {
+            case .p1Arrival:
+                break // P1 always preempts
+            case .p2PreManeuver:
+                if currentP == .p1Arrival {
+                    return // Drop P2 while P1 arrival is speaking
+                }
+                // Preempt P3/P4 and replace stale P2
+            case .p3Preview:
+                if currentP <= .p3Preview {
+                    return // Drop P3 while P1/P2/P3 is speaking
+                }
+                // Preempt P4
+            case .p4PostManeuver:
+                return // Drop P4 if anything is currently speaking
+            }
+            interruptCurrentPlaybackOnly()
+        }
+
+        activePriority = priority
+        activeIsSafetyAlert = false
+        promptQueue = items
+        let epoch = playbackEpoch
+        Task { await playNextInQueue(needsBluetoothWakeLeadIn: true, expectedEpoch: epoch) }
+    }
+
+    /// Safety alerts (speed cameras, overspeed, section speed start/end):
+    /// - Immediately preempts low-priority P3/P4 navigation chatter when critical (`<= .p2PreManeuver`).
+    /// - Never builds a stale FIFO backlog; if P1/P2 navigation is speaking, keeps only the single latest safety alert
+    ///   to play immediately after the maneuver prompt finishes.
+    public func enqueueSafetyTokens(_ tokens: [NKVoiceToken], priority: NKVoicePriority = .p3Preview) {
+        guard !isMuted else { return }
+        let items = resolveTokensToItems(tokens)
+        guard !items.isEmpty else { return }
+
+        let currentlyBusy = isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil
+        if currentlyBusy, let currentP = activePriority {
+            if !activeIsSafetyAlert && priority <= .p2PreManeuver && currentP > .p2PreManeuver {
+                interruptCurrentPlaybackOnly()
+            } else {
+                // Keep at most 1 latest safety alert so critical speed/section warnings are not silently lost
+                if pendingSafetyAlert == nil || priority <= pendingSafetyAlert!.priority {
+                    pendingSafetyAlert = NKPendingSafetyUtterance(items: items, priority: priority)
+                }
+                return
+            }
+        }
+
+        activePriority = priority
+        activeIsSafetyAlert = true
+        promptQueue = items
+        let epoch = playbackEpoch
+        Task { await playNextInQueue(needsBluetoothWakeLeadIn: true, expectedEpoch: epoch) }
+    }
 
     public func enqueuePrompt(slotID: UInt32, urgent: Bool = false) {
         enqueuePromptSequence([slotID], urgent: urgent)
     }
 
-    /// Bug #1 & #19 Fix: Atomically enqueues a composite prompt phrase (e.g. `[300300, 900001]` = "300公尺後，請右轉").
-    /// When `urgent == true` (imminent turn or arrival), clears stale queued prompts so the driver is never warned late!
     public func enqueuePromptSequence(_ slotIDs: [UInt32], urgent: Bool = false) {
         guard !isMuted, !slotIDs.isEmpty else { return }
-        enqueueItems(slotIDs.map { .slot($0) }, urgent: urgent)
-    }
-
-    /// Mod 10m1: Speaks 「在前方紅綠燈，右轉／左轉／…」 for signalized turn intersections.
-    /// Uses custom voice pack recording for slot `800111` when present; otherwise uses crisp native zh-TW TTS.
-    public func enqueueTrafficLightTurnPrompt(turnSlotID: UInt32, turnSpeechText: String, urgent: Bool = false) {
-        guard !isMuted else { return }
-        if let packID = activePackID,
-           let pack = installedPacks.first(where: { $0.id == packID }),
-           pack.slotFiles[800111] != nil {
-            enqueueItems([.slot(800111), .slot(turnSlotID)], urgent: urgent)
-            return
+        let tokens = slotIDs.map { NKVoiceToken(slotID: $0, text: NKVoiceSlotCatalog.defaultText(for: $0)) }
+        let isSafety = slotIDs.contains(where: { $0 >= 700000 && $0 < 701000 && $0 != 700007 })
+        if isSafety {
+            enqueueSafetyTokens(tokens, priority: urgent ? .p2PreManeuver : .p3Preview)
+        } else {
+            enqueueNavigationTokens(tokens, priority: urgent ? .p2PreManeuver : .p4PostManeuver)
         }
-        let cleanAction = turnSpeechText.isEmpty ? "轉彎" : turnSpeechText
-        enqueueItems([.speech("在前方紅綠燈，\(cleanAction)")], urgent: urgent)
     }
 
-    /// Reqs #11 & #12: Speaks atomic multi-part Naviking phrases (lane guidance + consecutive turns with 「然後」).
+    public func enqueueTrafficLightTurnPrompt(turnSlotID: UInt32, turnSpeechText: String, urgent: Bool = false) {
+        let tokens: [NKVoiceToken] = [
+            NKVoiceToken(slotID: 800111, text: NKVoiceSlotCatalog.defaultText(for: 800111)),
+            NKVoiceToken(slotID: turnSlotID, text: turnSpeechText.isEmpty ? "轉彎" : turnSpeechText)
+        ]
+        enqueueNavigationTokens(tokens, priority: urgent ? .p2PreManeuver : .p3Preview)
+    }
+
     public func enqueueGuidedTurnSpeech(_ phrase: String, urgent: Bool = false) {
-        enqueueSpokenText(phrase, urgent: urgent)
+        enqueueNavigationTokens([NKVoiceToken(slotID: nil, text: phrase)], priority: urgent ? .p2PreManeuver : .p3Preview)
     }
 
     public func enqueueSpokenText(_ text: String, urgent: Bool = false) {
         guard !isMuted, !text.isEmpty else { return }
-        enqueueItems([.speech(text)], urgent: urgent)
+        enqueueSafetyTokens([NKVoiceToken(slotID: nil, text: text)], priority: urgent ? .p2PreManeuver : .p3Preview)
     }
 
     /// Bug #41 + #50 + #53 Fix: Plays a crisp two-tone passing chime (`880Hz -> 1319Hz`) when clearing an
@@ -265,67 +397,41 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     public func stopAllPlayback() {
-        playbackEpoch &+= 1
-        promptQueue.removeAll()
-        isPlayingQueue = false
-        leadInPlayer?.stop()
-        leadInPlayer = nil
+        pendingSafetyAlert = nil
+        interruptCurrentPlaybackOnly()
         chimePlayer?.delegate = nil
         chimePlayer?.stop()
         chimePlayer = nil
+        deactivateAudioSessionIfIdle()
+    }
+
+    private func interruptCurrentPlaybackOnly() {
+        playbackEpoch &+= 1
+        activeUtteranceID = nil
+        promptQueue.removeAll()
+        isPlayingQueue = false
+        activePriority = nil
+        activeIsSafetyAlert = false
+        leadInPlayer?.stop()
+        leadInPlayer = nil
         activePlayer?.delegate = nil
         activePlayer?.stop()
         activePlayer = nil
         if speechSynthesizer.isSpeaking {
             speechSynthesizer.stopSpeaking(at: .immediate)
         }
-        deactivateAudioSessionIfIdle()
     }
 
-    private func enqueueItems(_ items: [NKQueuedAudioItem], urgent: Bool) {
-        guard !items.isEmpty else { return }
-        if !urgent && promptQueue.count >= items.count && Array(promptQueue.suffix(items.count)) == items {
-            return
-        }
-        if urgent {
-            playbackEpoch &+= 1
-            promptQueue.removeAll()
-            // Interrupt stale long preview if currently playing so urgent turn guidance fires immediately
-            if isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil {
-                leadInPlayer?.stop()
-                leadInPlayer = nil
-                activePlayer?.delegate = nil
-                activePlayer?.stop()
-                activePlayer = nil
-                if speechSynthesizer.isSpeaking {
-                    speechSynthesizer.stopSpeaking(at: .immediate)
-                }
-                isPlayingQueue = false
-            }
-        } else if promptQueue.count + items.count > 6 {
-            promptQueue.removeAll()
-        }
-        promptQueue.append(contentsOf: items)
-        if !isPlayingQueue {
-            let epoch = playbackEpoch
-            Task { await playNextInQueue(needsBluetoothWakeLeadIn: true, expectedEpoch: epoch) }
-        }
-    }
-
+    /// Previews the default voice (native zh-TW TTS) for a catalog slot in VoicePack Studio.
     public func previewDefaultGsdSlot(_ slotID: UInt32) async {
         stopAllPlayback()
-        if slotID == 800111 {
-            enqueueSpokenText("在前方紅綠燈，請右轉")
-            return
-        }
-        guard let wavData = await NKMapEngine.shared.defaultVoiceWavData(semanticCode: slotID) else { return }
-        activateAudioSession()
-        if let player = try? AVAudioPlayer(data: wavData) {
-            player.delegate = self
-            player.volume = Float(min(1.0, max(0.2, voiceVolume)))
-            activePlayer = player
-            player.play()
-        }
+        let text = NKVoiceSlotCatalog.defaultText(for: slotID)
+        guard !text.isEmpty else { return }
+        activePriority = .p2PreManeuver
+        activeIsSafetyAlert = false
+        promptQueue = [.speech(text)]
+        let epoch = playbackEpoch
+        await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: epoch)
     }
 
     public func previewCustomSlot(_ slotID: UInt32, in packID: UUID) {
@@ -344,10 +450,26 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
     private func playNextInQueue(needsBluetoothWakeLeadIn: Bool, expectedEpoch: UInt64) async {
         guard expectedEpoch == playbackEpoch else { return }
-        guard !isMuted, !promptQueue.isEmpty else {
+        guard !isMuted else {
             isPlayingQueue = false
+            activePriority = nil
+            activeIsSafetyAlert = false
             deactivateAudioSessionIfIdle()
             return
+        }
+        if promptQueue.isEmpty {
+            if let deferred = pendingSafetyAlert {
+                pendingSafetyAlert = nil
+                activePriority = deferred.priority
+                activeIsSafetyAlert = true
+                promptQueue = deferred.items
+            } else {
+                isPlayingQueue = false
+                activePriority = nil
+                activeIsSafetyAlert = false
+                deactivateAudioSessionIfIdle()
+                return
+            }
         }
         isPlayingQueue = true
         let nextItem = promptQueue.removeFirst()
@@ -361,6 +483,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             try? await Task.sleep(nanoseconds: UInt64(bluetoothLeadInSilenceMs) * 1_000_000)
             guard expectedEpoch == playbackEpoch, !isMuted else {
                 isPlayingQueue = false
+                activePriority = nil
+                activeIsSafetyAlert = false
                 deactivateAudioSessionIfIdle()
                 return
             }
@@ -374,40 +498,18 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             utterance.rate = 0.52
             utterance.pitchMultiplier = 1.0
             utterance.volume = targetVol
+            activeUtteranceID = ObjectIdentifier(utterance)
             speechSynthesizer.speak(utterance)
             return
 
-        case .slot(let slotID):
-            // 1. Check active custom voice pack override first
-            if let packID = activePackID,
-               let pack = installedPacks.first(where: { $0.id == packID }),
-               let relFile = pack.slotFiles[slotID] {
-                let customURL = folderURL(for: packID).appendingPathComponent(relFile)
-                if let player = try? AVAudioPlayer(contentsOf: customURL) {
-                    player.delegate = self
-                    player.volume = targetVol
-                    activePlayer = player
-                    player.play()
-                    return
-                }
+        case .customFile(let customURL):
+            if let player = try? AVAudioPlayer(contentsOf: customURL) {
+                player.delegate = self
+                player.volume = targetVol
+                activePlayer = player
+                player.play()
+                return
             }
-
-            // 2. Automatic fallback to default MAP/SND/SOUND.GSD clip!
-            if let defaultWav = await NKMapEngine.shared.defaultVoiceWavData(semanticCode: slotID) {
-                guard expectedEpoch == playbackEpoch, !isMuted else {
-                    isPlayingQueue = false
-                    deactivateAudioSessionIfIdle()
-                    return
-                }
-                if let player = try? AVAudioPlayer(data: defaultWav) {
-                    player.delegate = self
-                    player.volume = targetVol
-                    activePlayer = player
-                    player.play()
-                    return
-                }
-            }
-
             await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
         }
     }
@@ -437,9 +539,14 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     nonisolated public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        let finishedID = ObjectIdentifier(utterance)
         Task { @MainActor in
+            guard self.activeUtteranceID == finishedID else { return }
+            self.activeUtteranceID = nil
             guard !self.isMuted else {
                 self.isPlayingQueue = false
+                self.activePriority = nil
+                self.activeIsSafetyAlert = false
                 self.deactivateAudioSessionIfIdle()
                 return
             }
@@ -448,11 +555,16 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     nonisolated public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        let cancelledID = ObjectIdentifier(utterance)
         Task { @MainActor in
+            guard self.activeUtteranceID == cancelledID else { return }
+            self.activeUtteranceID = nil
             if !self.isMuted && !self.promptQueue.isEmpty && !self.isPlayingQueue {
                 await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: self.playbackEpoch)
             } else if self.promptQueue.isEmpty && !self.speechSynthesizer.isSpeaking {
                 self.isPlayingQueue = false
+                self.activePriority = nil
+                self.activeIsSafetyAlert = false
                 self.deactivateAudioSessionIfIdle()
             }
         }
