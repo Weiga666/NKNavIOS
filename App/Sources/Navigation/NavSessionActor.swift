@@ -167,9 +167,11 @@ public final class NavSessionController {
     var isRerouting: Bool = false
     var lastRerouteTimestamp: TimeInterval = 0
 
-    // Simulation Mode (realistic 1x / 2x arc-length speed)
+    // Simulation Mode (realistic 1x / 2x arc-length speed + Bug #93 custom km/h override)
     public internal(set) var isSimulating: Bool = false
     public var simulationSpeedMultiplier: Double = 1.0
+    public var simulationUseCustomSpeed: Bool = false
+    public var simulationCustomSpeedKmh: Double = 60.0
     var simTask: Task<Void, Never>?
     var simDistanceAlongRouteMeters: Double = 0.0
     var simTotalPolylineLengthMeters: Double = 0.0
@@ -249,14 +251,13 @@ public final class NavSessionController {
         refreshIdleTimerAndPerformanceMode()
     }
 
-    /// Bug #30 & Req #16 Fix: Keeps screen awake during active navigation/moving/simulation OR when foreground
-    /// under `一般模式` / `高幀率模式`, while allowing stationary sleep under `省電模式`.
+    /// Bug #30 & Req #60 (v1.0.27) Fix: Applies independent IMU sampling rate & screen idle-timer policy.
     public func refreshIdleTimerAndPerformanceMode() {
-        sensorFusion.setPerformanceMode(themeManager.performanceMode)
+        sensorFusion.setPerformanceSettings(themeManager.performanceSettings)
         let isActivelyMovingOrNavigating = (driveMode == .activeNavigation) ||
             isSimulating || isDeveloperAutoDriving || currentSpeedKmh >= 5.0
         let keepAwake = isAppForegroundActive &&
-            (isActivelyMovingOrNavigating || themeManager.performanceMode.keepsScreenAwakeWhileIdleBrowsing)
+            (isActivelyMovingOrNavigating || themeManager.keepScreenAwakeWhileIdle)
         UIApplication.shared.isIdleTimerDisabled = keepAwake
     }
 

@@ -444,6 +444,16 @@ private struct TopLeftTurnGuidanceView: View {
             Image(systemName: "arrow.uturn.down")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(tint)
+        } else if hasLeft && hasStraight && hasRight {
+            HStack(spacing: -3) {
+                Image(systemName: "arrow.turn.up.left")
+                    .font(.system(size: 8.5, weight: .bold))
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 8.5, weight: .bold))
+                Image(systemName: "arrow.turn.up.right")
+                    .font(.system(size: 8.5, weight: .bold))
+            }
+            .foregroundStyle(tint)
         } else if hasLeft && hasStraight {
             HStack(spacing: -2) {
                 Image(systemName: "arrow.turn.up.left")

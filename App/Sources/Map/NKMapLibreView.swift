@@ -46,7 +46,7 @@ public struct NKMapLibreView: View {
     public let previewFitBoundsTrigger: Int
     public let previewFocusCoordinate: CLLocationCoordinate2D?
     public let theme: ThemeManager
-    public let performanceMode: NKPerformanceMode
+    public let performanceSettings: NKPerformanceSettings
     public var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
     public var onSelectEnforcement: ((NKEnforcementDetailItem) -> Void)?
 
@@ -72,7 +72,7 @@ public struct NKMapLibreView: View {
         previewFitBoundsTrigger: Int = 0,
         previewFocusCoordinate: CLLocationCoordinate2D? = nil,
         theme: ThemeManager,
-        performanceMode: NKPerformanceMode = .balanced,
+        performanceSettings: NKPerformanceSettings = NKPerformanceSettings(),
         onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)? = nil,
         onSelectEnforcement: ((NKEnforcementDetailItem) -> Void)? = nil
     ) {
@@ -97,7 +97,7 @@ public struct NKMapLibreView: View {
         self.previewFitBoundsTrigger = previewFitBoundsTrigger
         self.previewFocusCoordinate = previewFocusCoordinate
         self.theme = theme
-        self.performanceMode = performanceMode
+        self.performanceSettings = performanceSettings
         self.onLongPressCoordinate = onLongPressCoordinate
         self.onSelectEnforcement = onSelectEnforcement
     }
@@ -128,7 +128,7 @@ public struct NKMapLibreView: View {
             isDarkMap: theme.effectiveDarkMapMode,
             routeGlowHex: theme.effectiveRouteHex,
             highContrast: theme.isSunlightHighContrast,
-            performanceMode: performanceMode,
+            performanceSettings: performanceSettings,
             onLongPressCoordinate: onLongPressCoordinate,
             onSelectEnforcement: onSelectEnforcement
         )
@@ -202,7 +202,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
     let isDarkMap: Bool
     let routeGlowHex: String
     let highContrast: Bool
-    let performanceMode: NKPerformanceMode
+    let performanceSettings: NKPerformanceSettings
     var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
     var onSelectEnforcement: ((NKEnforcementDetailItem) -> Void)?
 
@@ -290,8 +290,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             context.coordinator.syncOverlaysIfNeeded(on: mapView)
         }
 
-        if context.coordinator.lastPerformanceMode != performanceMode {
-            context.coordinator.lastPerformanceMode = performanceMode
+        if context.coordinator.lastPerformanceSettings != performanceSettings {
+            context.coordinator.lastPerformanceSettings = performanceSettings
             context.coordinator.applyThermalAwareFrameRate(to: mapView)
         }
 
@@ -318,7 +318,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         var lastDark: Bool?
         var lastGlowHex: String?
         var lastHC: Bool?
-        var lastPerformanceMode: NKPerformanceMode?
+        var lastPerformanceSettings: NKPerformanceSettings?
         var isPausedForBackground: Bool = false
 
         private weak var mapViewRef: MLNMapView?
@@ -447,30 +447,36 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             displayLink?.isPaused = isPausedForBackground
         }
 
-        private func applyThermalFrameRateRange(to link: CADisplayLink) {
+        private func effectiveTargetFps() -> Int {
+            let perf = parent.performanceSettings
             let thermal = ProcessInfo.processInfo.thermalState
             let isStationary = parent.speedKmh < 1.5
-            switch parent.performanceMode {
-            case .powerSaver:
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
-            case .balanced:
-                if thermal == .serious || thermal == .critical || isStationary {
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
-                } else {
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
-                }
-            case .highRefresh:
-                // Bug #52 Refinement: Keep true 120Hz ProMotion in High Refresh mode on nominal & fair thermals!
+            var target = perf.mapFrameRateCap.rawValue
+
+            if perf.enableThermalFrameRateThrottle {
                 switch thermal {
-                case .nominal, .fair:
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
                 case .serious:
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+                    target = min(target, target >= 120 ? 60 : 30)
                 case .critical:
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
-                @unknown default:
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+                    target = min(target, 30)
+                default:
+                    break
                 }
+            }
+            if perf.enableStationaryFrameRateDrop && isStationary {
+                target = min(target, 30)
+            }
+            return target
+        }
+
+        private func applyThermalFrameRateRange(to link: CADisplayLink) {
+            let target = effectiveTargetFps()
+            if target >= 120 {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            } else if target >= 60 {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+            } else {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
             }
         }
 
@@ -904,37 +910,23 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             if let dl = displayLink {
                 applyThermalFrameRateRange(to: dl)
             }
+            let perf = parent.performanceSettings
             let thermal = ProcessInfo.processInfo.thermalState
-            let isStationary = parent.speedKmh < 1.5
-            // v1.0.21 Thermal Optimization: Automatically shed 3D building extrusion GPU fill-rate in Power Saver or high heat!
+            // Req #60 (v1.0.27): Independent 3D building visibility toggle (still sheds on severe heat if thermal protection is enabled)
             if let bldLayer = mapView.style?.layer(withIdentifier: "buildings-3d") {
-                let show3DBuildings = (parent.performanceMode != .powerSaver) &&
-                    (thermal != .serious && thermal != .critical)
+                let thermalBlocks3D = perf.enableThermalFrameRateThrottle && (thermal == .serious || thermal == .critical)
+                let show3DBuildings = perf.enable3DBuildings && !thermalBlocks3D
                 if bldLayer.isVisible != show3DBuildings {
                     bldLayer.isVisible = show3DBuildings
                 }
             }
-            switch parent.performanceMode {
-            case .powerSaver:
-                mapView.preferredFramesPerSecond = .lowPower // 30 FPS 省電模式
-            case .balanced:
-                if thermal == .serious || thermal == .critical || isStationary {
-                    mapView.preferredFramesPerSecond = .lowPower // 靜止或嚴重發熱時降為 30 FPS
-                } else {
-                    mapView.preferredFramesPerSecond = .default  // 60 FPS 一般模式
-                }
-            case .highRefresh:
-                // Bug #52 Refinement: Maintain true 120Hz ProMotion (.maximum) on nominal & fair thermals!
-                switch thermal {
-                case .nominal, .fair:
-                    mapView.preferredFramesPerSecond = .maximum
-                case .serious:
-                    mapView.preferredFramesPerSecond = .default
-                case .critical:
-                    mapView.preferredFramesPerSecond = .lowPower
-                @unknown default:
-                    mapView.preferredFramesPerSecond = .maximum
-                }
+            let target = effectiveTargetFps()
+            if target >= 120 {
+                mapView.preferredFramesPerSecond = .maximum
+            } else if target >= 60 {
+                mapView.preferredFramesPerSecond = .default
+            } else {
+                mapView.preferredFramesPerSecond = .lowPower
             }
         }
 

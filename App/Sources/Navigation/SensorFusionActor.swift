@@ -53,7 +53,7 @@ public protocol NKTelemetryProviding: AnyObject {
     func startBrowseLocation()
     func start()
     func stop()
-    func setPerformanceMode(_ mode: NKPerformanceMode)
+    func setPerformanceSettings(_ settings: NKPerformanceSettings)
     func toggleElevatedSurfaceManualLock(currentlyElevated: Bool) -> NKRoadLayerLock
     func setManualLayerLock(_ lock: NKRoadLayerLock)
     func notifyParallelOverlapState(_ hasParallelOverlap: Bool)
@@ -72,7 +72,7 @@ public final class NKPreviewTelemetryService: NKTelemetryProviding {
     public func startBrowseLocation() {}
     public func start() {}
     public func stop() {}
-    public func setPerformanceMode(_ mode: NKPerformanceMode) {}
+    public func setPerformanceSettings(_ settings: NKPerformanceSettings) {}
 
     public func toggleElevatedSurfaceManualLock(currentlyElevated: Bool) -> NKRoadLayerLock {
         layerOverride = currentlyElevated ? .surfaceOnly : .elevatedOnly
@@ -143,7 +143,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
     public var tunnelReferenceHeadingDeg: Double?
 
     private var isLocationConfigured: Bool = false
-    private var imuUpdateIntervalSeconds: TimeInterval = NKPerformanceMode.balanced.imuUpdateIntervalSeconds
+    private var imuUpdateIntervalSeconds: TimeInterval = NKImuSamplingRate.hz5.intervalSeconds
+    private var thermalThrottleImuEnabled: Bool = true
     private let motionQueue: OperationQueue = {
         let q = OperationQueue()
         q.name = "com.nknav.coremotion"
@@ -251,7 +252,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
 
         if motionManager.isDeviceMotionAvailable {
             let thermal = ProcessInfo.processInfo.thermalState
-            let effectiveInterval = (thermal == .serious || thermal == .critical)
+            let effectiveInterval = (thermalThrottleImuEnabled && (thermal == .serious || thermal == .critical))
                 ? max(0.5, imuUpdateIntervalSeconds)
                 : imuUpdateIntervalSeconds
             motionManager.deviceMotionUpdateInterval = effectiveInterval
@@ -332,11 +333,16 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         deadReckoningTask = nil
     }
 
-    public func setPerformanceMode(_ mode: NKPerformanceMode) {
-        imuUpdateIntervalSeconds = mode.imuUpdateIntervalSeconds
+    public func setPerformanceSettings(_ settings: NKPerformanceSettings) {
+        imuUpdateIntervalSeconds = settings.imuSamplingRate.intervalSeconds
+        thermalThrottleImuEnabled = settings.enableThermalFrameRateThrottle
         #if canImport(CoreMotion)
         if motionManager.isDeviceMotionActive {
-            motionManager.deviceMotionUpdateInterval = imuUpdateIntervalSeconds
+            let thermal = ProcessInfo.processInfo.thermalState
+            let effectiveInterval = (thermalThrottleImuEnabled && (thermal == .serious || thermal == .critical))
+                ? max(0.5, imuUpdateIntervalSeconds)
+                : imuUpdateIntervalSeconds
+            motionManager.deviceMotionUpdateInterval = effectiveInterval
         }
         #endif
     }

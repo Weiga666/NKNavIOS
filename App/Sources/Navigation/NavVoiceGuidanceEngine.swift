@@ -714,22 +714,22 @@ public struct NavVoiceGuidanceEngine: Sendable {
         if meters >= 950.0 {
             let km = (meters / 100.0).rounded() / 10.0
             if Swift.abs(km - 1.0) < 0.05 {
-                return NKVoiceToken(slotID: 301000, text: "前方 1 公里", pauseAfter: pauseAfter)
+                return NKVoiceToken(slotID: 301000, text: "1 公里後", pauseAfter: pauseAfter)
             }
             let text = (km.truncatingRemainder(dividingBy: 1.0) == 0)
-                ? "前方 \(Int(km)) 公里"
-                : String(format: "前方 %.1f 公里", km)
+                ? "\(Int(km)) 公里後"
+                : String(format: "%.1f 公里後", km)
             return NKVoiceToken(slotID: nil, text: text, pauseAfter: pauseAfter)
         }
         let rounded100 = max(100, Int((meters / 100.0).rounded()) * 100)
         switch rounded100 {
-        case 100: return NKVoiceToken(slotID: 300210, text: "前方 100 公尺", pauseAfter: pauseAfter)
-        case 200: return NKVoiceToken(slotID: 300220, text: "前方 200 公尺", pauseAfter: pauseAfter)
-        case 300: return NKVoiceToken(slotID: 300300, text: "前方 300 公尺", pauseAfter: pauseAfter)
-        case 400: return NKVoiceToken(slotID: 300400, text: "前方 400 公尺", pauseAfter: pauseAfter)
-        case 500: return NKVoiceToken(slotID: 300500, text: "前方 500 公尺", pauseAfter: pauseAfter)
-        case 600: return NKVoiceToken(slotID: 300600, text: "前方 600 公尺", pauseAfter: pauseAfter)
-        default:  return NKVoiceToken(slotID: nil, text: "前方 \(rounded100) 公尺", pauseAfter: pauseAfter)
+        case 100: return NKVoiceToken(slotID: 300210, text: "100 公尺後", pauseAfter: pauseAfter)
+        case 200: return NKVoiceToken(slotID: 300220, text: "200 公尺後", pauseAfter: pauseAfter)
+        case 300: return NKVoiceToken(slotID: 300300, text: "300 公尺後", pauseAfter: pauseAfter)
+        case 400: return NKVoiceToken(slotID: 300400, text: "400 公尺後", pauseAfter: pauseAfter)
+        case 500: return NKVoiceToken(slotID: 300500, text: "500 公尺後", pauseAfter: pauseAfter)
+        case 600: return NKVoiceToken(slotID: 300600, text: "600 公尺後", pauseAfter: pauseAfter)
+        default:  return NKVoiceToken(slotID: nil, text: "\(rounded100) 公尺後", pauseAfter: pauseAfter)
         }
     }
 

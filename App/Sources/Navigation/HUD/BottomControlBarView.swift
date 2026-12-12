@@ -39,14 +39,45 @@ struct BottomNavigationControlBarView: View {
                 .accessibilityLabel("加入中途點")
 
                 if nav.isSimulating {
-                    Button(nav.simulationSpeedMultiplier >= 1.8 ? "2x" : "1x") {
-                        let nextMul: Double = (nav.simulationSpeedMultiplier >= 1.8) ? 1.0 : 2.0
-                        nav.setSimulationSpeedMultiplier(nextMul)
+                    // Bug #93 (v1.0.27): Live HUD menu to adjust BOTH simulated km/h speed & time multiplier mid-drive!
+                    Menu {
+                        Section("模擬車速 (km/h)") {
+                            Button {
+                                nav.setSimulationCustomSpeed(enabled: false)
+                            } label: {
+                                Label("自動依道路速限", systemImage: nav.simulationUseCustomSpeed ? "speedometer" : "checkmark")
+                            }
+                            ForEach([40.0, 60.0, 80.0, 100.0, 120.0], id: \.self) { spd in
+                                let selected = nav.simulationUseCustomSpeed && Swift.abs(nav.simulationCustomSpeedKmh - spd) < 2.5
+                                Button {
+                                    nav.setSimulationCustomSpeed(enabled: true, kmh: spd)
+                                } label: {
+                                    Label("\(Int(spd)) km/h", systemImage: selected ? "checkmark" : "gauge.medium")
+                                }
+                            }
+                        }
+                        Section("時間倍速") {
+                            ForEach([0.5, 1.0, 2.0, 3.0], id: \.self) { mul in
+                                let label = (mul == 0.5) ? "0.5x" : "\(Int(mul))x"
+                                let selected = Swift.abs(nav.simulationSpeedMultiplier - mul) < 0.1
+                                Button {
+                                    nav.setSimulationSpeedMultiplier(mul)
+                                } label: {
+                                    Label(label, systemImage: selected ? "checkmark" : "forward.fill")
+                                }
+                            }
+                        }
+                    } label: {
+                        let mulStr = (nav.simulationSpeedMultiplier < 0.8)
+                            ? "0.5x"
+                            : "\(Int(nav.simulationSpeedMultiplier.rounded()))x"
+                        let spdStr = nav.simulationUseCustomSpeed ? " \(Int(nav.simulationCustomSpeedKmh.rounded()))" : ""
+                        Text("\(mulStr)\(spdStr)")
+                            .font(.caption.bold().monospacedDigit())
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 8)
+                            .background(theme.routeGlowColor.opacity(0.28), in: Capsule())
                     }
-                    .font(.caption.bold().monospacedDigit())
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 8)
-                    .background(theme.routeGlowColor.opacity(0.28), in: Capsule())
 
                     Button("停止模擬") {
                         nav.stopSimulation(restoreRealLocation: true, playEndPrompt: true)

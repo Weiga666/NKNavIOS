@@ -64,6 +64,18 @@ extension NavSessionController {
         simulationSpeedMultiplier = max(0.5, min(3.0, multiplier))
     }
 
+    /// Bug #93 (v1.0.27): Set live simulated navigation target speed (nil = auto road speed limit, or fixed 10...140 km/h).
+    public func setSimulationCustomSpeed(enabled: Bool, kmh: Double? = nil) {
+        simulationUseCustomSpeed = enabled
+        if let k = kmh {
+            let clamped = max(10.0, min(140.0, k))
+            simulationCustomSpeedKmh = clamped
+            if isDeveloperDebugMode {
+                developerMockSpeedKmh = clamped
+            }
+        }
+    }
+
     public func stopSimulation(restoreRealLocation: Bool = true, playEndPrompt: Bool = true) {
         let wasSimulating = isSimulating
         isSimulating = false
@@ -118,14 +130,20 @@ extension NavSessionController {
             return
         }
 
-        // Realistic Taiwan road speed profile: urban ~48 km/h, expressway/freeway ~85 km/h, slowing to 28 km/h into turns!
+        // Bug #93 (v1.0.27): Honor user-configured custom simulation speed (10...140 km/h) when enabled;
+        // otherwise use realistic Taiwan road speed profile (urban ~48 km/h, expressway/freeway ~85 km/h).
         let nextStep = (currentStepIndex < route.steps.count) ? route.steps[currentStepIndex] : nil
-        let isHighway = (nextStep?.roadFRC ?? 5) <= 1 || isOnElevatedRoad
-        var cruiseKmh: Double = isHighway ? 85.0 : Double(max(38, min(55, currentSpeedLimitKmh > 0 ? currentSpeedLimitKmh : 48)))
-        if let st = nextStep,
-           st.maneuver != .straight && st.maneuver != .depart && st.maneuver != .arrive,
-           distanceToNextManeuverMeters < 45.0 {
-            cruiseKmh = min(cruiseKmh, 28.0)
+        var cruiseKmh: Double
+        if simulationUseCustomSpeed {
+            cruiseKmh = max(10.0, min(140.0, simulationCustomSpeedKmh))
+        } else {
+            let isHighway = (nextStep?.roadFRC ?? 5) <= 1 || isOnElevatedRoad
+            cruiseKmh = isHighway ? 85.0 : Double(max(38, min(55, currentSpeedLimitKmh > 0 ? currentSpeedLimitKmh : 48)))
+            if let st = nextStep,
+               st.maneuver != .straight && st.maneuver != .depart && st.maneuver != .arrive,
+               distanceToNextManeuverMeters < 45.0 {
+                cruiseKmh = min(cruiseKmh, 28.0)
+            }
         }
 
         let stepMeters = (cruiseKmh / 3.6) * dtSeconds * simulationSpeedMultiplier

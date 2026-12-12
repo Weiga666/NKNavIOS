@@ -140,7 +140,7 @@ private struct NKMapCanvasContainerView: View {
             previewFitBoundsTrigger: nav.previewFitBoundsTrigger,
             previewFocusCoordinate: nav.previewFocusCoordinate,
             theme: theme,
-            performanceMode: theme.performanceMode,
+            performanceSettings: theme.performanceSettings,
             onLongPressCoordinate: onLongPressCoordinate,
             onSelectEnforcement: onSelectEnforcement
         )
@@ -257,7 +257,7 @@ public struct RootNavigationShellView: View {
                 checkClipboardForSharedMapLink()
             }
         }
-        .onChange(of: theme.performanceMode) { _, _ in
+        .onChange(of: theme.performanceSettings) { _, _ in
             nav.refreshIdleTimerAndPerformanceMode()
         }
         .onOpenURL { url in

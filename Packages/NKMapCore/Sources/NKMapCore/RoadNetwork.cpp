@@ -1378,7 +1378,8 @@ bool RoadNetwork::loadLaneCon(const std::filesystem::path& path, uint32_t total_
 
 LaneGuidanceResult RoadNetwork::queryLaneGuidance(uint32_t in_global_link,
                                                   const uint32_t* next_global_links,
-                                                  size_t next_count) const {
+                                                  size_t next_count,
+                                                  int8_t in_forward_se_hint) const {
     LaneGuidanceResult out{};
     if (!lanecon_vfs_.isOpen() || next_global_links == nullptr || next_count == 0 ||
         in_global_link >= links_.size()) {
@@ -1394,6 +1395,22 @@ LaneGuidanceResult RoadNetwork::queryLaneGuidance(uint32_t in_global_link,
     const uint16_t target_lid = cl.local_link_id;
     if (static_cast<size_t>(mesh_id) + 1u >= lc_midx_.size()) {
         return out;
+    }
+
+    // Bug #92 Fix: Determine exact exit_node of our travel direction so opposite-direction entries
+    // on two-way links NEVER inflate lane_count or pollute per-lane arrow bitmasks!
+    uint32_t exit_node = UINT32_MAX;
+    if (in_forward_se_hint == 1) {
+        exit_node = cl.v_node;
+    } else if (in_forward_se_hint == 0) {
+        exit_node = cl.u_node;
+    } else if (next_global_links[0] < links_.size()) {
+        const auto& n0 = links_[next_global_links[0]];
+        if (n0.u_node == cl.v_node || n0.v_node == cl.v_node) {
+            exit_node = cl.v_node;
+        } else if (n0.u_node == cl.u_node || n0.v_node == cl.u_node) {
+            exit_node = cl.u_node;
+        }
     }
 
     uint32_t lo = lc_midx_[mesh_id];
@@ -1435,6 +1452,10 @@ LaneGuidanceResult RoadNetwork::queryLaneGuidance(uint32_t in_global_link,
     uint8_t max_lanes = 0;
     size_t best_match_len = 0;
     uint8_t best_mask = 0;
+    std::array<uint16_t, 8> lane_arrows{};
+    std::array<uint8_t, 8> lane_entry_cnt{};
+    std::array<bool, 8> lane_has_non_straight{};
+    std::array<bool, 8> lane_shares_straight_with_left{};
 
     for (uint8_t ei = 0; ei < entry_cnt; ++ei) {
         uint8_t hdr4[4]{};
@@ -1454,7 +1475,43 @@ LaneGuidanceResult RoadNetwork::queryLaneGuidance(uint32_t in_global_link,
         ptr += static_cast<uint64_t>(elen);
 
         if (n_m == 0 || start_lane + n_m > 8u) continue;
+
+        // Filter strictly to entries exiting our travel direction's exit_node
+        if (exit_node != UINT32_MAX && n_p > 0) {
+            uint16_t p0_lid = 0, p0_mid = 0;
+            std::memcpy(&p0_lid, body + n_m, 2);
+            std::memcpy(&p0_mid, body + n_m + 2u, 2);
+            if (p0_mid < meshes_.size() && p0_lid < meshes_[p0_mid].link_count) {
+                const uint32_t p0_gl = meshes_[p0_mid].global_link_base + p0_lid;
+                const auto& ncl = links_[p0_gl];
+                if (ncl.u_node != exit_node && ncl.v_node != exit_node) {
+                    continue; // Opposite-direction entry on a two-way link
+                }
+            }
+        }
+
         max_lanes = std::max<uint8_t>(max_lanes, static_cast<uint8_t>(start_lane + n_m));
+
+        // Bug #92 Fix: Decode authentic per-lane arrow bitmasks directly from LaneCon.dbz body[0..n_m-1]!
+        // Bit layout empirically verified across Taiwan MAP/NET/LaneCon.dbz:
+        //   0x08=Left (maps to 0x20), 0x10=Straight (maps to 0x02), 0x20=Right (maps to 0x08), 0x40=UTurn (maps to 0x80).
+        for (uint8_t i = 0; i < n_m; ++i) {
+            const uint8_t lane_idx = static_cast<uint8_t>(start_lane + i);
+            const uint8_t mb = body[i];
+            uint16_t arrow = 0;
+            if (mb & 0x08u) arrow |= 0x20u; // Left
+            if (mb & 0x10u) arrow |= 0x02u; // Straight
+            if (mb & 0x20u) arrow |= 0x08u; // Right
+            if (mb & 0x40u) arrow |= 0x80u; // U-Turn
+            lane_arrows[lane_idx] |= arrow;
+            ++lane_entry_cnt[lane_idx];
+            if ((mb & 0x68u) != 0u) {
+                lane_has_non_straight[lane_idx] = true;
+            }
+            if (i >= 1u && (mb & 0x78u) == 0x10u) {
+                lane_shares_straight_with_left[lane_idx] = true;
+            }
+        }
 
         size_t match_len = 0;
         const size_t lim = std::min<size_t>(n_p, next_count);
@@ -1489,6 +1546,16 @@ LaneGuidanceResult RoadNetwork::queryLaneGuidance(uint32_t in_global_link,
     const uint8_t full_mask = static_cast<uint8_t>((1u << max_lanes) - 1u);
     out.lane_count = max_lanes;
     out.recommended_mask = best_mask & full_mask;
+    for (uint8_t idx = 0; idx < max_lanes; ++idx) {
+        out.lane_arrows[idx] = lane_arrows[idx] ? lane_arrows[idx] : 0x02u;
+    }
+    if (max_lanes >= 3u) {
+        const uint8_t last = static_cast<uint8_t>(max_lanes - 1u);
+        out.rightmost_lane_only_same_through =
+            (lane_entry_cnt[last] == 1u) &&
+            !lane_has_non_straight[last] &&
+            lane_shares_straight_with_left[last];
+    }
     return out;
 }
 
@@ -2676,10 +2743,13 @@ void RoadNetwork::loadLaneTemplates(const std::filesystem::path& path) {
         uint16_t h[12]{};
         std::memcpy(h, p + 48u + static_cast<size_t>(i) * 24u, 24);
         LaneTemplateEntry e{};
-        e.lane_count = static_cast<uint8_t>(std::min<uint16_t>(h[0], 8u));
+        // Note: h[0] is template category code; actual lane count is count of non-zero arrow slots (matching h[10]+h[11]).
+        uint8_t actual_lanes = 0;
         for (int k = 0; k < 8; ++k) {
             e.arrows[k] = h[1 + k];
+            if (h[1 + k] != 0) actual_lanes = static_cast<uint8_t>(k + 1);
         }
+        e.lane_count = actual_lanes;
         lane_templates_[i] = e;
     }
 }
@@ -2689,7 +2759,7 @@ std::vector<uint16_t> RoadNetwork::resolveLaneArrowMasks(
     const uint8_t total = std::min<uint8_t>(lane_count, 6u);
     if (total < 2u || recommended_mask == 0u) return {};
 
-    // Canonical direction bits aligned with LaneT.dat: 0x02=Straight, 0x08=Right, 0x20=Left, 0x80=UTurn
+    // Canonical direction bits: 0x02=Straight, 0x08=Right, 0x20=Left, 0x80=UTurn
     uint16_t turn_bit = 0x02u;
     switch (maneuver_raw) {
         case 2: case 3: case 4: case 10: turn_bit = 0x08u; break; // Right / Ramp Right
@@ -2698,27 +2768,7 @@ std::vector<uint16_t> RoadNetwork::resolveLaneArrowMasks(
         default: turn_bit = 0x02u; break;
     }
 
-    // Try matching an authentic LaneT.dat template with the exact lane_count & side pattern first!
-    if (!lane_templates_.empty() && turn_bit != 0x02u) {
-        for (const auto& tpl : lane_templates_) {
-            if (tpl.lane_count != total) continue;
-            bool ok = true;
-            for (uint8_t idx = 0; idx < total; ++idx) {
-                const bool rec = (recommended_mask & static_cast<uint8_t>(1u << idx)) != 0;
-                const bool has_turn = (tpl.arrows[idx] & turn_bit) != 0;
-                if (rec && !has_turn) { ok = false; break; }
-            }
-            if (ok) {
-                std::vector<uint16_t> out(total);
-                for (uint8_t idx = 0; idx < total; ++idx) {
-                    out[idx] = tpl.arrows[idx] ? tpl.arrows[idx] : 0x02u;
-                }
-                return out;
-            }
-        }
-    }
-
-    // Deterministic clean fallback preserving authentic LaneT bitmasks
+    // Deterministic clean fallback (authentic per-lane arrows are now supplied directly by LaneCon.dbz!)
     std::vector<uint16_t> out(total, 0x02u);
     for (uint8_t idx = 0; idx < total; ++idx) {
         if ((recommended_mask & static_cast<uint8_t>(1u << idx)) != 0) {

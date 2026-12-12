@@ -86,8 +86,8 @@ public struct SettingsAndThemeSheetView: View {
                         settingsCategoryRow(
                             icon: "bolt.batteryblock.fill",
                             tint: .orange,
-                            title: "效能與省電模式設定",
-                            subtitle: "\(theme.performanceMode.rawValue) • \(theme.performanceMode.shortDescription)"
+                            title: "效能與省電細部設定",
+                            subtitle: theme.performanceSummaryText
                         )
                     }
                 }
@@ -317,7 +317,7 @@ private struct ThemeAppearanceSubView: View {
     }
 }
 
-// MARK: - Sub-Page 4: Performance & Power Profiles (Req #16)
+// MARK: - Sub-Page 4: Granular Performance & Power Settings (Req #60)
 
 private struct PerformanceSettingsSubView: View {
     @Bindable var theme: ThemeManager
@@ -325,59 +325,104 @@ private struct PerformanceSettingsSubView: View {
 
     var body: some View {
         Form {
-            Section("選擇運作效能模式") {
-                Picker("效能模式", selection: $theme.performanceMode) {
-                    ForEach(NKPerformanceMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("地圖渲染幀率上限")
+                        .font(.subheadline.bold())
+                    Picker("地圖渲染幀率上限", selection: $theme.mapFrameRateCap) {
+                        ForEach(NKMapFrameRateCap.allCases) { cap in
+                            Text(cap.displayLabel).tag(cap)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("30 FPS 最省電低溫；60 FPS 兼顧順暢與續航；120 FPS 需 ProMotion 螢幕支援。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+
+                Toggle(isOn: $theme.enableStationaryFrameRateDrop) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("靜止時自動降為 30 FPS")
+                        Text("等紅綠燈或車輛停妥（< 1.5 km/h）時自動降低地圖更新頻率，行駛立即恢復。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .pickerStyle(.segmented)
+
+                Toggle(isOn: $theme.enableThermalFrameRateThrottle) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("高溫發熱時自動降幀與省電保護")
+                        Text("裝置進入嚴重／過熱狀態時階梯降低幀率、IMU 頻率與 3D 建築負荷，避免發燙。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Toggle(isOn: $theme.enable3DBuildings) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("顯示 3D 立體建築物")
+                        Text("關閉後可大幅降低 GPU 填充率與發熱，地圖視野也更清爽。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("地圖渲染與畫面流暢度")
             }
 
-            Section("各模式實際更動項目說明") {
-                ForEach(NKPerformanceMode.allCases) { mode in
-                    let isSelected = (theme.performanceMode == mode)
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(mode.rawValue)
-                                .font(.subheadline.bold())
-                                .foregroundStyle(isSelected ? theme.routeGlowColor : .primary)
-                            if mode == .balanced {
-                                Text("預設")
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.secondary.opacity(0.2), in: Capsule())
-                            }
-                            Spacer()
-                            if isSelected {
-                                Label("目前使用中", systemImage: "checkmark.circle.fill")
-                                    .font(.caption.bold())
-                                    .foregroundStyle(theme.routeGlowColor)
-                            }
-                        }
-
-                        ForEach(mode.detailedChangesSummary, id: \.self) { bullet in
-                            HStack(alignment: .top, spacing: 6) {
-                                Text("•")
-                                    .foregroundStyle(isSelected ? theme.routeGlowColor : .secondary)
-                                Text(bullet)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("IMU 姿態／高架與隧道感測取樣頻率")
+                        .font(.subheadline.bold())
+                    Picker("IMU 取樣頻率", selection: $theme.imuSamplingRate) {
+                        ForEach(NKImuSamplingRate.allCases) { rate in
+                            Text(rate.displayLabel).tag(rate)
                         }
                     }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        theme.performanceMode = mode
+                    .pickerStyle(.segmented)
+                    Text("2 Hz 最省電；5 Hz 為日常平衡；10 Hz 適合頻繁進出隧道與高架匝道。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+
+                Toggle(isOn: $theme.keepScreenAwakeWhileIdle) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("待機瀏覽地圖時維持螢幕常亮")
+                        Text("關閉時僅在「導航中」或「行駛移動中」維持常亮；靜止瀏覽地圖將允許系統自動休眠。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                 }
+            } header: {
+                Text("感測器與螢幕省電策略")
+            }
+
+            Section {
+                HStack(spacing: 8) {
+                    ForEach(NKPerformanceMode.allCases) { preset in
+                        Button {
+                            theme.applyPerformancePreset(preset)
+                        } label: {
+                            Text(preset.rawValue)
+                                .font(.caption.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(theme.performanceSettings == preset.presetSettings ? theme.routeGlowColor : .secondary)
+                    }
+                }
+            } header: {
+                Text("一鍵快速套用預設組")
+            } footer: {
+                Text("點擊預設組會批次填入上方各選項，您隨時可再個別調整任意單一項目。")
             }
         }
-        .navigationTitle("效能與省電模式")
+        .navigationTitle("效能與省電設定")
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: theme.performanceMode) { _, _ in
+        .onChange(of: theme.performanceSettings) { _, _ in
             nav.refreshIdleTimerAndPerformanceMode()
         }
     }

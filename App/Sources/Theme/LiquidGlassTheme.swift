@@ -44,60 +44,112 @@ public enum NKThemePreset: String, CaseIterable, Codable, Sendable, Identifiable
     }
 }
 
-/// New Req #16: Configurable performance & power profiles with explicit behavioral changes.
+/// Req #60 (v1.0.27): Individual Map Rendering Frame-Rate Cap (independent of IMU / 3D / Sleep).
+public enum NKMapFrameRateCap: Int, CaseIterable, Codable, Sendable, Identifiable {
+    case fps30 = 30
+    case fps60 = 60
+    case fps120 = 120
+
+    public var id: Int { rawValue }
+    public var displayLabel: String {
+        switch self {
+        case .fps30:  return "30 FPS"
+        case .fps60:  return "60 FPS"
+        case .fps120: return "120 FPS"
+        }
+    }
+}
+
+/// Req #60 (v1.0.27): Individual IMU & Barometer Sampling Frequency (independent of Map FPS).
+public enum NKImuSamplingRate: Int, CaseIterable, Codable, Sendable, Identifiable {
+    case hz2 = 2
+    case hz5 = 5
+    case hz10 = 10
+
+    public var id: Int { rawValue }
+    public var displayLabel: String { "\(rawValue) Hz" }
+    public var intervalSeconds: TimeInterval {
+        switch self {
+        case .hz2:  return 0.5
+        case .hz5:  return 0.2
+        case .hz10: return 0.1
+        }
+    }
+}
+
+/// Req #60 (v1.0.27): Value snapshot of all independent performance & power controls passed to MapLibre & SensorFusion.
+public struct NKPerformanceSettings: Equatable, Sendable {
+    public var mapFrameRateCap: NKMapFrameRateCap
+    public var enableStationaryFrameRateDrop: Bool
+    public var enableThermalFrameRateThrottle: Bool
+    public var enable3DBuildings: Bool
+    public var imuSamplingRate: NKImuSamplingRate
+    public var keepScreenAwakeWhileIdle: Bool
+
+    public init(
+        mapFrameRateCap: NKMapFrameRateCap = .fps60,
+        enableStationaryFrameRateDrop: Bool = true,
+        enableThermalFrameRateThrottle: Bool = true,
+        enable3DBuildings: Bool = true,
+        imuSamplingRate: NKImuSamplingRate = .hz5,
+        keepScreenAwakeWhileIdle: Bool = true
+    ) {
+        self.mapFrameRateCap = mapFrameRateCap
+        self.enableStationaryFrameRateDrop = enableStationaryFrameRateDrop
+        self.enableThermalFrameRateThrottle = enableThermalFrameRateThrottle
+        self.enable3DBuildings = enable3DBuildings
+        self.imuSamplingRate = imuSamplingRate
+        self.keepScreenAwakeWhileIdle = keepScreenAwakeWhileIdle
+    }
+}
+
+/// Legacy Quick-Apply Performance Presets (Req #16 / Req #60):
+/// Users can still tap a preset to bulk-fill all independent performance switches, then fine-tune any option separately.
 public enum NKPerformanceMode: String, CaseIterable, Codable, Sendable, Identifiable {
-    case powerSaver = "省電模式"
-    case balanced = "一般模式"
-    case highRefresh = "高幀率模式"
+    case powerSaver = "省電預設"
+    case balanced = "一般預設"
+    case highRefresh = "高幀率預設"
 
     public var id: String { rawValue }
 
-    public var shortDescription: String {
+    public var presetSettings: NKPerformanceSettings {
         switch self {
         case .powerSaver:
-            return "地圖 30 FPS • IMU 2Hz • 待機瀏覽允許系統休眠（巡航／導航仍保持常亮）"
+            return NKPerformanceSettings(
+                mapFrameRateCap: .fps30,
+                enableStationaryFrameRateDrop: true,
+                enableThermalFrameRateThrottle: true,
+                enable3DBuildings: false,
+                imuSamplingRate: .hz2,
+                keepScreenAwakeWhileIdle: false
+            )
         case .balanced:
-            return "地圖 60 FPS（高溫降頻）• IMU 5Hz • App 開啟時全程維持螢幕常亮"
+            return NKPerformanceSettings(
+                mapFrameRateCap: .fps60,
+                enableStationaryFrameRateDrop: true,
+                enableThermalFrameRateThrottle: true,
+                enable3DBuildings: true,
+                imuSamplingRate: .hz5,
+                keepScreenAwakeWhileIdle: true
+            )
         case .highRefresh:
-            return "ProMotion 最高 120 FPS • IMU 10Hz • App 開啟時全程維持螢幕常亮"
+            return NKPerformanceSettings(
+                mapFrameRateCap: .fps120,
+                enableStationaryFrameRateDrop: false,
+                enableThermalFrameRateThrottle: true,
+                enable3DBuildings: true,
+                imuSamplingRate: .hz10,
+                keepScreenAwakeWhileIdle: true
+            )
         }
     }
 
-    public var detailedChangesSummary: [String] {
-        switch self {
-        case .powerSaver:
-            return [
-                "地圖渲染幀率上限：鎖定 30 FPS（顯著降低 GPU 耗電與機身發熱）",
-                "IMU 姿態／高架感測取樣率：2 Hz（每 0.5 秒更新一次）",
-                "螢幕防休眠策略：僅在「純巡航測速」或「導航中」維持常亮；待機瀏覽地圖時允許系統自動休眠省電"
-            ]
-        case .balanced:
-            return [
-                "地圖渲染幀率上限：60 FPS（機身嚴重發熱時自動降至 30 FPS 保護電池）",
-                "IMU 姿態／高架感測取樣率：5 Hz（每 0.2 秒更新一次，兼具順暢與續航）",
-                "螢幕防休眠策略：開啟 App 停留在前景期間全程維持螢幕常亮，待機看地圖也不會休眠"
-            ]
-        case .highRefresh:
-            return [
-                "地圖渲染幀率上限：開啟 ProMotion 最高 120 FPS（極致絲滑，高溫時階梯降頻至 60 / 30 FPS）",
-                "IMU 姿態／高架感測取樣率：10 Hz（每 0.1 秒更新，隧道慣性推算與高架爬升最即時）",
-                "螢幕防休眠策略：開啟 App 停留在前景期間全程維持螢幕常亮，待機看地圖也不會休眠"
-            ]
-        }
-    }
-
-    public var imuUpdateIntervalSeconds: TimeInterval {
-        switch self {
-        case .powerSaver: return 0.5
-        case .balanced: return 0.2
-        case .highRefresh: return 0.1
-        }
-    }
-
-    public var keepsScreenAwakeWhileIdleBrowsing: Bool {
-        switch self {
-        case .powerSaver: return false
-        case .balanced, .highRefresh: return true
+    public static func fromLegacyRawValue(_ raw: String) -> NKPerformanceMode? {
+        switch raw {
+        case "省電模式", "省電預設": return .powerSaver
+        case "一般模式", "一般預設": return .balanced
+        case "高幀率模式", "高幀率預設": return .highRefresh
+        default: return nil
         }
     }
 }
@@ -129,8 +181,43 @@ public final class ThemeManager {
     public var enableRerouteVoicePrompt: Bool { didSet { persist() } }     // Req #26: Default OFF; user can opt in
     public var enableOverspeedWarning: Bool { didSet { persist() } }
     public var overspeedToleranceKmh: Int { didSet { persist() } }         // 0, 5, 10 km/h
-    // New Req #16: Selectable Performance Mode (powerSaver / balanced / highRefresh)
-    public var performanceMode: NKPerformanceMode { didSet { persist() } }
+    // Req #60 (v1.0.27): Independent granular performance & power settings (all persisted under "nknav.perf.*")
+    public var mapFrameRateCap: NKMapFrameRateCap { didSet { persist() } }
+    public var enableStationaryFrameRateDrop: Bool { didSet { persist() } }
+    public var enableThermalFrameRateThrottle: Bool { didSet { persist() } }
+    public var enable3DBuildings: Bool { didSet { persist() } }
+    public var imuSamplingRate: NKImuSamplingRate { didSet { persist() } }
+    public var keepScreenAwakeWhileIdle: Bool { didSet { persist() } }
+
+    public var performanceSettings: NKPerformanceSettings {
+        NKPerformanceSettings(
+            mapFrameRateCap: mapFrameRateCap,
+            enableStationaryFrameRateDrop: enableStationaryFrameRateDrop,
+            enableThermalFrameRateThrottle: enableThermalFrameRateThrottle,
+            enable3DBuildings: enable3DBuildings,
+            imuSamplingRate: imuSamplingRate,
+            keepScreenAwakeWhileIdle: keepScreenAwakeWhileIdle
+        )
+    }
+
+    public var performanceSummaryText: String {
+        let bld = enable3DBuildings ? "3D建築開" : "3D建築關"
+        let awake = keepScreenAwakeWhileIdle ? "全程常亮" : "待機休眠"
+        return "\(mapFrameRateCap.displayLabel) • IMU \(imuSamplingRate.displayLabel) • \(bld) • \(awake)"
+    }
+
+    public func applyPerformancePreset(_ mode: NKPerformanceMode) {
+        let p = mode.presetSettings
+        isReloadingFromDefaults = true
+        self.mapFrameRateCap = p.mapFrameRateCap
+        self.enableStationaryFrameRateDrop = p.enableStationaryFrameRateDrop
+        self.enableThermalFrameRateThrottle = p.enableThermalFrameRateThrottle
+        self.enable3DBuildings = p.enable3DBuildings
+        self.imuSamplingRate = p.imuSamplingRate
+        self.keepScreenAwakeWhileIdle = p.keepScreenAwakeWhileIdle
+        isReloadingFromDefaults = false
+        persist()
+    }
 
     /// Automatically driven by `SensorFusionActor` / `NavSessionActor` when entering `isTunnel == true`
     public private(set) var isTunnelDarkActive: Bool = false
@@ -167,8 +254,22 @@ public final class ThemeManager {
         // New Req #9: Default overspeed grace tolerance is +10 km/h (Taiwan enforcement tolerance)
         let tol = UserDefaults.standard.object(forKey: "nknav.alert.overspeedToleranceV2") as? Int ?? 10
         self.overspeedToleranceKmh = tol
-        self.performanceMode = UserDefaults.standard.string(forKey: "nknav.perf.mode")
-            .flatMap(NKPerformanceMode.init(rawValue:)) ?? .balanced
+        let legacyFallback = (UserDefaults.standard.string(forKey: "nknav.perf.mode")
+            .flatMap(NKPerformanceMode.fromLegacyRawValue) ?? .balanced).presetSettings
+        let savedFps = (UserDefaults.standard.object(forKey: "nknav.perf.fpsCap") as? Int)
+            .flatMap(NKMapFrameRateCap.init(rawValue:))
+        self.mapFrameRateCap = savedFps ?? legacyFallback.mapFrameRateCap
+        self.enableStationaryFrameRateDrop = UserDefaults.standard.object(forKey: "nknav.perf.stationaryFpsDrop") as? Bool
+            ?? legacyFallback.enableStationaryFrameRateDrop
+        self.enableThermalFrameRateThrottle = UserDefaults.standard.object(forKey: "nknav.perf.thermalFpsThrottle") as? Bool
+            ?? legacyFallback.enableThermalFrameRateThrottle
+        self.enable3DBuildings = UserDefaults.standard.object(forKey: "nknav.perf.buildings3D") as? Bool
+            ?? legacyFallback.enable3DBuildings
+        let savedImu = (UserDefaults.standard.object(forKey: "nknav.perf.imuRateHz") as? Int)
+            .flatMap(NKImuSamplingRate.init(rawValue:))
+        self.imuSamplingRate = savedImu ?? legacyFallback.imuSamplingRate
+        self.keepScreenAwakeWhileIdle = UserDefaults.standard.object(forKey: "nknav.perf.keepAwakeIdle") as? Bool
+            ?? legacyFallback.keepScreenAwakeWhileIdle
     }
 
     /// Audit #12 (v1.0.25): Hot-reloads all persisted theme, alert, and performance settings immediately after `.nkbak` restore.
@@ -197,8 +298,22 @@ public final class ThemeManager {
         self.enableOverspeedWarning = UserDefaults.standard.object(forKey: "nknav.alert.overspeedWarning") as? Bool ?? true
         let tol = UserDefaults.standard.object(forKey: "nknav.alert.overspeedToleranceV2") as? Int ?? 10
         self.overspeedToleranceKmh = tol
-        self.performanceMode = UserDefaults.standard.string(forKey: "nknav.perf.mode")
-            .flatMap(NKPerformanceMode.init(rawValue:)) ?? .balanced
+        let legacyFallback = (UserDefaults.standard.string(forKey: "nknav.perf.mode")
+            .flatMap(NKPerformanceMode.fromLegacyRawValue) ?? .balanced).presetSettings
+        let savedFps = (UserDefaults.standard.object(forKey: "nknav.perf.fpsCap") as? Int)
+            .flatMap(NKMapFrameRateCap.init(rawValue:))
+        self.mapFrameRateCap = savedFps ?? legacyFallback.mapFrameRateCap
+        self.enableStationaryFrameRateDrop = UserDefaults.standard.object(forKey: "nknav.perf.stationaryFpsDrop") as? Bool
+            ?? legacyFallback.enableStationaryFrameRateDrop
+        self.enableThermalFrameRateThrottle = UserDefaults.standard.object(forKey: "nknav.perf.thermalFpsThrottle") as? Bool
+            ?? legacyFallback.enableThermalFrameRateThrottle
+        self.enable3DBuildings = UserDefaults.standard.object(forKey: "nknav.perf.buildings3D") as? Bool
+            ?? legacyFallback.enable3DBuildings
+        let savedImu = (UserDefaults.standard.object(forKey: "nknav.perf.imuRateHz") as? Int)
+            .flatMap(NKImuSamplingRate.init(rawValue:))
+        self.imuSamplingRate = savedImu ?? legacyFallback.imuSamplingRate
+        self.keepScreenAwakeWhileIdle = UserDefaults.standard.object(forKey: "nknav.perf.keepAwakeIdle") as? Bool
+            ?? legacyFallback.keepScreenAwakeWhileIdle
     }
 
     public func onVehicleModeChanged(_ vehicle: NKVehicleMode) {
@@ -262,7 +377,12 @@ public final class ThemeManager {
         UserDefaults.standard.set(enableOverspeedWarning, forKey: "nknav.alert.overspeedWarning")
         UserDefaults.standard.set(overspeedToleranceKmh, forKey: "nknav.alert.overspeedTolerance")
         UserDefaults.standard.set(overspeedToleranceKmh, forKey: "nknav.alert.overspeedToleranceV2")
-        UserDefaults.standard.set(performanceMode.rawValue, forKey: "nknav.perf.mode")
+        UserDefaults.standard.set(mapFrameRateCap.rawValue, forKey: "nknav.perf.fpsCap")
+        UserDefaults.standard.set(enableStationaryFrameRateDrop, forKey: "nknav.perf.stationaryFpsDrop")
+        UserDefaults.standard.set(enableThermalFrameRateThrottle, forKey: "nknav.perf.thermalFpsThrottle")
+        UserDefaults.standard.set(enable3DBuildings, forKey: "nknav.perf.buildings3D")
+        UserDefaults.standard.set(imuSamplingRate.rawValue, forKey: "nknav.perf.imuRateHz")
+        UserDefaults.standard.set(keepScreenAwakeWhileIdle, forKey: "nknav.perf.keepAwakeIdle")
     }
 }
 

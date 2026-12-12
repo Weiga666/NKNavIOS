@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 import CoreLocation
 import NKMapCoreSwift
 
@@ -11,8 +12,23 @@ public struct RoutePreviewOverlayView: View {
     public var onStartNavigation: () -> Void
     public var onStartSimulation: () -> Void
 
+    @Environment(\.modelContext) private var modelContext
+    @Query(
+        sort: [SortDescriptor(\NKFavoriteFolderModel.createdAt, order: .forward)],
+        animation: .default
+    )
+    private var folderModels: [NKFavoriteFolderModel]
+    @Query(
+        sort: [SortDescriptor(\NKFavoritePlaceModel.createdAt, order: .reverse)],
+        animation: .default
+    )
+    private var favoriteModels: [NKFavoritePlaceModel]
+
     @State private var showStepsDrawer: Bool = false
     @State private var showOptionsRow: Bool = false
+    @State private var showSaveFavoriteSheet: Bool = false
+    @State private var favoriteDraftName: String = ""
+    @State private var favoriteDraftFolder: String = "預設收藏"
 
     public init(
         nav: NavSessionController,
@@ -44,6 +60,22 @@ public struct RoutePreviewOverlayView: View {
         return r.steps.filter { $0.maneuver != .depart && ($0.maneuver == .arrive || $0.voiceSemanticCode != 900003) }
     }
 
+    private var allFolderNames: [String] {
+        var names = ["預設收藏"]
+        for f in folderModels where !names.contains(f.name) {
+            names.append(f.name)
+        }
+        return names
+    }
+
+    private var existingFavoriteAtDestination: NKFavoritePlaceModel? {
+        guard let dest = nav.destinationCoordinate else { return nil }
+        return favoriteModels.first { fav in
+            Swift.abs(fav.latitude - dest.latitude) < 0.00025 &&
+            Swift.abs(fav.longitude - dest.longitude) < 0.00025
+        }
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             topRouteHeader
@@ -58,6 +90,10 @@ public struct RoutePreviewOverlayView: View {
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.85), value: showStepsDrawer)
         .animation(.spring(response: 0.30, dampingFraction: 0.85), value: showOptionsRow)
+        .sheet(isPresented: $showSaveFavoriteSheet) {
+            previewSaveFavoriteSheet
+                .presentationDetents([.height(380)])
+        }
     }
 
     // MARK: - Top Origin -> Destination + Vehicle Mode Bar
@@ -99,6 +135,28 @@ public struct RoutePreviewOverlayView: View {
                 }
 
                 Spacer(minLength: 4)
+
+                // Req #61 (v1.0.27): Save or rename this route destination (including long-pressed map pins!) as a named favorite
+                Button {
+                    if let existing = existingFavoriteAtDestination {
+                        favoriteDraftName = existing.title
+                        favoriteDraftFolder = existing.categoryTag.isEmpty || existing.categoryTag == "收藏" ? "預設收藏" : existing.categoryTag
+                    } else {
+                        let rawTitle = nav.destinationName
+                        favoriteDraftName = rawTitle.hasPrefix("自選座標") ? "" : rawTitle
+                        favoriteDraftFolder = "預設收藏"
+                    }
+                    showSaveFavoriteSheet = true
+                } label: {
+                    let isSaved = (existingFavoriteAtDestination != nil)
+                    Image(systemName: isSaved ? "star.fill" : "star")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(isSaved ? Color.yellow : theme.routeGlowColor)
+                        .frame(width: 36, height: 36)
+                        .background((isSaved ? Color.yellow : theme.routeGlowColor).opacity(0.16), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(existingFavoriteAtDestination != nil ? "編輯收藏名稱" : "收藏並命名此地點")
 
                 Button {
                     nav.fitEntirePreviewRoute()
@@ -344,8 +402,93 @@ public struct RoutePreviewOverlayView: View {
                 .disabled(actionableSteps.isEmpty)
             }
         }
-        .padding(14)
-        .nkLiquidGlass(theme, cornerRadius: 26, prominent: true)
+            .padding(14)
+            .nkLiquidGlass(theme, cornerRadius: 26, prominent: true)
+    }
+
+    private var previewSaveFavoriteSheet: some View {
+        let destCoord = nav.destinationCoordinate
+        let origAddr: String = {
+            if !nav.previewDestinationAddress.isEmpty { return nav.previewDestinationAddress }
+            if !nav.destinationName.isEmpty { return nav.destinationName }
+            if let c = destCoord { return String(format: "%.5f, %.5f", c.latitude, c.longitude) }
+            return ""
+        }()
+        let quickNames = ["住家", "公司", "車行", "車聚點", "常去地點"]
+        let existing = existingFavoriteAtDestination
+
+        return NavigationStack {
+            Form {
+                Section("自訂收藏名稱（原始地址保留不變）") {
+                    HStack(spacing: 8) {
+                        TextField("輸入自訂名稱（如：家、公司、車行）", text: $favoriteDraftName)
+                            .writingToolsBehavior(.disabled)
+                        if !favoriteDraftName.isEmpty {
+                            Button {
+                                favoriteDraftName = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(quickNames, id: \.self) { preset in
+                                Button(preset) {
+                                    favoriteDraftName = preset
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(favoriteDraftName == preset ? theme.routeGlowColor : .secondary)
+                                .font(.caption2.bold())
+                            }
+                        }
+                    }
+
+                    LabeledContent("原始位置", value: origAddr)
+                        .font(.caption)
+                }
+
+                Section("收藏資料夾") {
+                    Picker("歸類資料夾", selection: $favoriteDraftFolder) {
+                        ForEach(allFolderNames, id: \.self) { folder in
+                            Text(folder).tag(folder)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(existing != nil ? "編輯收藏名稱" : "收藏並命名地點")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showSaveFavoriteSheet = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("儲存") {
+                        let trimmed = favoriteDraftName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let finalTitle = trimmed.isEmpty ? (origAddr.isEmpty ? "收藏地點" : origAddr) : trimmed
+                        if let existingFav = existing {
+                            existingFav.title = finalTitle
+                            existingFav.categoryTag = favoriteDraftFolder
+                            try? modelContext.save()
+                        } else if let c = destCoord {
+                            let newFav = NKFavoritePlaceModel(
+                                title: finalTitle,
+                                subtitle: origAddr.isEmpty ? String(format: "%.5f, %.5f", c.latitude, c.longitude) : origAddr,
+                                categoryTag: favoriteDraftFolder,
+                                latitude: c.latitude,
+                                longitude: c.longitude
+                            )
+                            modelContext.insert(newFav)
+                            try? modelContext.save()
+                        }
+                        showSaveFavoriteSheet = false
+                    }
+                }
+            }
+        }
     }
 
     private func routeStrategyCard(route: NKCalculatedRoute, isSelected: Bool) -> some View {

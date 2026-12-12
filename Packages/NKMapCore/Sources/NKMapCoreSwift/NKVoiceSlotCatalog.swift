@@ -38,13 +38,13 @@ public enum NKVoiceSlotCatalog {
     /// speed/section cameras, and session lifecycle events. All legacy slot IDs are preserved for `.nvpack` compatibility.
     public static let allSlots: [NKVoiceSlot] = [
         // 1. 轉彎與車道指引 (31 句)
-        .init(id: 300210, slotNumber: 1,  category: .turnAndLane, title: "前方 100 公尺",          teleprompterLine: "前方 100 公尺", fallbackVawFile: nil),
-        .init(id: 300220, slotNumber: 2,  category: .turnAndLane, title: "前方 200 公尺",          teleprompterLine: "前方 200 公尺", fallbackVawFile: nil),
-        .init(id: 300300, slotNumber: 3,  category: .turnAndLane, title: "前方 300 公尺",          teleprompterLine: "前方 300 公尺", fallbackVawFile: nil),
-        .init(id: 300400, slotNumber: 4,  category: .turnAndLane, title: "前方 400 公尺",          teleprompterLine: "前方 400 公尺", fallbackVawFile: nil),
-        .init(id: 300500, slotNumber: 5,  category: .turnAndLane, title: "前方 500 公尺",          teleprompterLine: "前方 500 公尺", fallbackVawFile: nil),
-        .init(id: 300600, slotNumber: 6,  category: .turnAndLane, title: "前方 600 公尺",          teleprompterLine: "前方 600 公尺", fallbackVawFile: nil),
-        .init(id: 301000, slotNumber: 7,  category: .turnAndLane, title: "前方 1 公里",            teleprompterLine: "前方 1 公里", fallbackVawFile: nil),
+        .init(id: 300210, slotNumber: 1,  category: .turnAndLane, title: "100 公尺後",             teleprompterLine: "100 公尺後", fallbackVawFile: nil),
+        .init(id: 300220, slotNumber: 2,  category: .turnAndLane, title: "200 公尺後",             teleprompterLine: "200 公尺後", fallbackVawFile: nil),
+        .init(id: 300300, slotNumber: 3,  category: .turnAndLane, title: "300 公尺後",             teleprompterLine: "300 公尺後", fallbackVawFile: nil),
+        .init(id: 300400, slotNumber: 4,  category: .turnAndLane, title: "400 公尺後",             teleprompterLine: "400 公尺後", fallbackVawFile: nil),
+        .init(id: 300500, slotNumber: 5,  category: .turnAndLane, title: "500 公尺後",             teleprompterLine: "500 公尺後", fallbackVawFile: nil),
+        .init(id: 300600, slotNumber: 6,  category: .turnAndLane, title: "600 公尺後",             teleprompterLine: "600 公尺後", fallbackVawFile: nil),
+        .init(id: 301000, slotNumber: 7,  category: .turnAndLane, title: "1 公里後",               teleprompterLine: "1 公里後", fallbackVawFile: nil),
         .init(id: 800111, slotNumber: 8,  category: .turnAndLane, title: "在紅綠燈（號誌前綴）",    teleprompterLine: "在紅綠燈", fallbackVawFile: nil),
         .init(id: 800112, slotNumber: 9,  category: .turnAndLane, title: "雙號誌預告前綴",          teleprompterLine: "過下個紅綠燈後，在第二個紅綠燈", fallbackVawFile: nil),
         .init(id: 800113, slotNumber: 10, category: .turnAndLane, title: "號誌後下個路口前綴",      teleprompterLine: "過紅綠燈後的下個路口", fallbackVawFile: nil),
@@ -129,12 +129,12 @@ public enum NKVoiceSlotCatalog {
             return slot.teleprompterLine
         }
         switch slotID {
-        case 300215: return "前方 150 公尺"
-        case 300700: return "前方 700 公尺"
-        case 300800: return "前方 800 公尺"
-        case 300900: return "前方 900 公尺"
-        case 301500: return "前方 1.5 公里"
-        case 302000: return "前方 2 公里"
+        case 300215: return "150 公尺後"
+        case 300700: return "700 公尺後"
+        case 300800: return "800 公尺後"
+        case 300900: return "900 公尺後"
+        case 301500: return "1.5 公里後"
+        case 302000: return "2 公里後"
         case 500518: return "靠左離開高速公路"
         case 500519: return "靠右離開高速公路"
         case 500529: return "靠左進入快速道路"

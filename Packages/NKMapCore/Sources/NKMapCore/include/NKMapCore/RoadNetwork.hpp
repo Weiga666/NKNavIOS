@@ -114,8 +114,10 @@ struct RouteJunctionMatch {
 };
 
 struct LaneGuidanceResult {
-    uint8_t lane_count = 0;       // Total approach lanes (>=2 when multi-lane data exists)
-    uint8_t recommended_mask = 0; // Bit 0 = leftmost lane .. bit (lane_count-1) = rightmost lane
+    uint8_t lane_count = 0;                 // Total approach lanes (>=2 when multi-lane data exists)
+    uint8_t recommended_mask = 0;           // Bit 0 = leftmost lane .. bit (lane_count-1) = rightmost lane
+    std::array<uint16_t, 8> lane_arrows{};  // Bug #92: Authentic per-lane arrow bitmasks directly from LaneCon.dbz (0x02=Straight, 0x08=Right, 0x20=Left, 0x80=UTurn)
+    bool rightmost_lane_only_same_through = false; // True when rightmost lane only connects straight to the same link as (lane_count-2)
 };
 
 // v1.0.22: Parsed NET/rpcost.ini official Naviking routing cost tuning parameters
@@ -315,10 +317,11 @@ public:
     std::string findJunctionImageForRoute(const std::vector<uint32_t>& route_links, size_t exit_idx) const;
     std::vector<RouteJunctionMatch> findAllJunctionMatchesForRoute(const std::vector<uint32_t>& route_links) const;
 
-    // Bug #29 Fix: Real LaneCon.dbz lane-connectivity query (returns {0, 0} when road has no multi-lane split)
+    // Bug #29 + Bug #92 Fix: Real exit-node-filtered LaneCon.dbz lane-connectivity & per-lane arrow query
     LaneGuidanceResult queryLaneGuidance(uint32_t in_global_link,
                                          const uint32_t* next_global_links,
-                                         size_t next_count) const;
+                                         size_t next_count,
+                                         int8_t in_forward_se_hint = -1) const;
 
     // Bug #11 Fix: Collect deduplicated traffic-light intersection TWD97 coordinates inside a bounding box
     std::vector<Twd97Coord> collectTrafficLightsInTwd97Box(const Twd97Box& box) const;

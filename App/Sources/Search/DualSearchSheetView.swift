@@ -77,10 +77,12 @@ public struct DualSearchSheetView: View {
     @State private var renameDraftTitle: String = ""
     @State private var movingFavorite: NKFavoritePlaceModel?
 
-    // Save-to-Favorite Sheet from Route Preview
+    // Save-to-Favorite Sheet from Route Preview or Current Location (Req #61)
     @State private var showingSaveFavoriteSheet: Bool = false
     @State private var saveFavCustomName: String = ""
     @State private var saveFavFolder: String = "預設收藏"
+    @State private var saveFavTargetAddress: String = ""
+    @State private var saveFavTargetCoord: CLLocationCoordinate2D?
 
     // Multi-route comparison & ETA Weather preview
     @State private var selectedTitle: String?
@@ -266,7 +268,7 @@ public struct DualSearchSheetView: View {
             }
             .sheet(isPresented: $showingSaveFavoriteSheet) {
                 saveFavoriteSheet
-                    .presentationDetents([.height(320)])
+                    .presentationDetents([.height(380)])
             }
         }
     }
@@ -449,35 +451,55 @@ public struct DualSearchSheetView: View {
                         )
                     } else {
                         ForEach(filteredFavorites) { fav in
-                            Button {
-                                Task {
-                                    await prepareRoutePreview(
-                                        title: fav.title,
-                                        address: fav.subtitle,
-                                        coordinate: fav.coordinate
-                                    )
+                            HStack(spacing: 10) {
+                                Button {
+                                    Task {
+                                        await prepareRoutePreview(
+                                            title: fav.title,
+                                            address: fav.subtitle,
+                                            coordinate: fav.coordinate
+                                        )
+                                    }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "mappin.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(theme.routeGlowColor)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                Text(fav.title)
+                                                    .font(.headline)
+                                                    .foregroundStyle(.primary)
+                                                Text(fav.categoryTag.isEmpty || fav.categoryTag == "收藏" ? "預設收藏" : fav.categoryTag)
+                                                    .font(.caption2.bold())
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(theme.routeGlowColor.opacity(0.22), in: Capsule())
+                                                    .foregroundStyle(.primary)
+                                            }
+                                            Text(fav.subtitle)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 4)
+                                    }
+                                    .contentShape(Rectangle())
                                 }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "mappin.circle.fill")
+                                .buttonStyle(.plain)
+
+                                // Req #61 (v1.0.27): Direct, always-visible Rename button right on each favorite row!
+                                Button {
+                                    renameDraftTitle = fav.title
+                                    renamingFavorite = fav
+                                } label: {
+                                    Image(systemName: "pencil.circle.fill")
                                         .font(.title3)
                                         .foregroundStyle(theme.routeGlowColor)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 6) {
-                                            Text(fav.title)
-                                                .font(.headline)
-                                            Text(fav.categoryTag.isEmpty || fav.categoryTag == "收藏" ? "預設收藏" : fav.categoryTag)
-                                                .font(.caption2.bold())
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(theme.routeGlowColor.opacity(0.22), in: Capsule())
-                                        }
-                                        Text(fav.subtitle)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
+                                        .padding(4)
                                 }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("重新命名 \(fav.title)")
                             }
                             .swipeActions(edge: .leading, allowsFullSwipe: false) {
                                 Button {
@@ -538,6 +560,28 @@ public struct DualSearchSheetView: View {
                     let isCustom = folderModels.contains(where: { $0.name == folder })
                     folderChip(name: folder, isCustom: isCustom)
                 }
+                Button {
+                    let curAddr: String = {
+                        let parts = [nav.currentAdminDistrict, nav.currentRoadName, nav.currentNearbyDoorplate]
+                            .filter { !$0.isEmpty }
+                        if !parts.isEmpty { return parts.joined(separator: " ") }
+                        return String(format: "%.5f, %.5f", nav.currentCoordinate.latitude, nav.currentCoordinate.longitude)
+                    }()
+                    saveFavCustomName = ""
+                    saveFavTargetAddress = curAddr
+                    saveFavTargetCoord = nav.currentCoordinate
+                    saveFavFolder = (selectedFolderFilter != "全部") ? selectedFolderFilter : "預設收藏"
+                    showingSaveFavoriteSheet = true
+                } label: {
+                    Label("收藏目前位置", systemImage: "star.circle.fill")
+                        .font(.caption.bold())
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(theme.routeGlowColor.opacity(0.20), in: Capsule())
+                        .foregroundStyle(theme.routeGlowColor)
+                }
+                .buttonStyle(.plain)
+
                 Button {
                     newFolderName = ""
                     showingNewFolderAlert = true
@@ -665,12 +709,43 @@ public struct DualSearchSheetView: View {
     }
 
     private var saveFavoriteSheet: some View {
-        NavigationStack {
+        let effectiveAddr = !saveFavTargetAddress.isEmpty
+            ? saveFavTargetAddress
+            : (selectedAddress.isEmpty ? (selectedTitle ?? "") : selectedAddress)
+        let effectiveCoord = saveFavTargetCoord ?? selectedCoord
+        let quickNames = ["住家", "公司", "車行", "車聚點", "常去地點"]
+
+        return NavigationStack {
             Form {
                 Section("自訂地點名稱（原始地址保留不變）") {
-                    TextField("自訂顯示名稱", text: $saveFavCustomName)
-                        .writingToolsBehavior(.disabled)
-                    LabeledContent("原始地址", value: selectedAddress.isEmpty ? (selectedTitle ?? "") : selectedAddress)
+                    HStack(spacing: 8) {
+                        TextField("輸入自訂名稱（如：家、公司、車行）", text: $saveFavCustomName)
+                            .writingToolsBehavior(.disabled)
+                        if !saveFavCustomName.isEmpty {
+                            Button {
+                                saveFavCustomName = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(quickNames, id: \.self) { preset in
+                                Button(preset) {
+                                    saveFavCustomName = preset
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(saveFavCustomName == preset ? theme.routeGlowColor : .secondary)
+                                .font(.caption2.bold())
+                            }
+                        }
+                    }
+
+                    LabeledContent("原始地址", value: effectiveAddr)
                         .font(.caption)
                 }
                 Section("歸類至資料夾") {
@@ -681,7 +756,7 @@ public struct DualSearchSheetView: View {
                     }
                 }
             }
-            .navigationTitle("加入常用收藏")
+            .navigationTitle("收藏並命名地點")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -689,12 +764,13 @@ public struct DualSearchSheetView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("儲存") {
-                        if let coord = selectedCoord {
+                        if let coord = effectiveCoord {
                             let displayName = saveFavCustomName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let finalTitle = displayName.isEmpty ? (selectedTitle ?? "收藏地點") : displayName
-                            let immutableAddr = selectedAddress.isEmpty
+                            let fallbackTitle = !effectiveAddr.isEmpty ? effectiveAddr : (selectedTitle ?? "收藏地點")
+                            let finalTitle = displayName.isEmpty ? fallbackTitle : displayName
+                            let immutableAddr = effectiveAddr.isEmpty
                                 ? String(format: "%.5f, %.5f", coord.latitude, coord.longitude)
-                                : selectedAddress
+                                : effectiveAddr
                             let newFav = NKFavoritePlaceModel(
                                 title: finalTitle,
                                 subtitle: immutableAddr,
@@ -732,6 +808,8 @@ public struct DualSearchSheetView: View {
                     Spacer()
                     Button {
                         saveFavCustomName = title
+                        saveFavTargetAddress = address.isEmpty ? title : address
+                        saveFavTargetCoord = destination
                         saveFavFolder = (selectedFolderFilter != "全部") ? selectedFolderFilter : "預設收藏"
                         showingSaveFavoriteSheet = true
                     } label: {

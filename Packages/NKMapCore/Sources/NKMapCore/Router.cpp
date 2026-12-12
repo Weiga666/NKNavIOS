@@ -455,10 +455,16 @@ inline float turnTransitionPenaltySec(const RoadNetwork& net,
     return real_turn + routing_extra;
 }
 
-// Bug #29 Fix: Real LaneCon.dbz lane-connectivity query (NO heuristic guessing!)
+// Bug #29 + Bug #92 Fix: Real exit-node-filtered LaneCon.dbz lane-connectivity & per-lane arrow query!
 // Only emits lane guidance when the road ACTUALLY splits into distinct approach lane directions
 // (recommended_mask != all_lanes) and strictly respects Taiwan scooter inner-lane prohibitions.
-inline std::pair<uint8_t, uint8_t> computeStepLaneGuidance(
+struct StepLaneGuidance {
+    uint8_t lane_count = 0;
+    uint8_t recommended_mask = 0;
+    std::vector<uint16_t> arrow_masks;
+};
+
+inline StepLaneGuidance computeStepLaneGuidance(
     const RoadNetwork& net,
     const std::vector<uint32_t>& state_seq,
     size_t step_idx,
@@ -468,11 +474,11 @@ inline std::pair<uint8_t, uint8_t> computeStepLaneGuidance(
     bool has_junction_img,
     uint32_t vcode,
     VehicleType vt) {
-    if (step_idx == 0 || step_idx >= state_seq.size()) return {0u, 0u};
-    if (mtype == ManeuverType::Depart || mtype == ManeuverType::Arrive) return {0u, 0u};
+    if (step_idx == 0 || step_idx >= state_seq.size()) return {};
+    if (mtype == ManeuverType::Depart || mtype == ManeuverType::Arrive) return {};
     // Suppress on generic straight continuation unless there is a multi-branch fork or junction diagram
     if (mtype == ManeuverType::Continue && !has_fork && !has_junction_img && vcode == 900003u) {
-        return {0u, 0u};
+        return {};
     }
 
     uint32_t next_gls[6]{};
@@ -482,8 +488,9 @@ inline std::pair<uint8_t, uint8_t> computeStepLaneGuidance(
     }
 
     const uint32_t prev_gl = state_seq[step_idx - 1] >> 1;
+    const int8_t prev_fwd = ((state_seq[step_idx - 1] & 1u) == 0u) ? 1 : 0;
     const auto& prev_cl = net.link(prev_gl);
-    LaneGuidanceResult lg = net.queryLaneGuidance(prev_gl, next_gls, next_cnt);
+    LaneGuidanceResult lg = net.queryLaneGuidance(prev_gl, next_gls, next_cnt, prev_fwd);
 
     // If prev_cl is a short intersection box without its own LaneCon entry, walk back one link to the real approach
     if (lg.lane_count < 2u && step_idx >= 2u &&
@@ -493,34 +500,60 @@ inline std::pair<uint8_t, uint8_t> computeStepLaneGuidance(
         for (size_t k = step_idx - 1; k < state_seq.size() && pcnt < 6u; ++k) {
             prev_next[pcnt++] = state_seq[k] >> 1;
         }
-        lg = net.queryLaneGuidance(state_seq[step_idx - 2] >> 1, prev_next, pcnt);
+        const uint32_t prev2_gl = state_seq[step_idx - 2] >> 1;
+        const int8_t prev2_fwd = ((state_seq[step_idx - 2] & 1u) == 0u) ? 1 : 0;
+        lg = net.queryLaneGuidance(prev2_gl, prev_next, pcnt, prev2_fwd);
     }
 
     if (lg.lane_count < 2u || lg.recommended_mask == 0u) {
-        return {0u, 0u};
+        return {};
     }
 
     const uint8_t full_mask = static_cast<uint8_t>((1u << lg.lane_count) - 1u);
     uint8_t mask = lg.recommended_mask & full_mask;
     if (mask == 0u || mask == full_mask) {
         // When all lanes lead to the same route, hide lane bar (no lane choice required)
-        return {0u, 0u};
+        return {};
+    }
+
+    std::vector<uint16_t> arrows(lg.lane_count);
+    for (uint8_t idx = 0; idx < lg.lane_count; ++idx) {
+        arrows[idx] = lg.lane_arrows[idx] ? lg.lane_arrows[idx] : 0x02u;
+    }
+
+    // Bug #92 (v1.0.27) Fix: On Taiwan surface boulevards (e.g. 新店復興路->建國路, 中山路, 重新路, 三民路),
+    // LaneCon.dbz sometimes encodes an outer scooter/curb lane as straight-only (m=0x11) on the exact same through-link
+    // and places the right-turn arrow (m=0x22) on lane (N-2), causing nonsensical "[↑][↱][↑] 行駛中間車道" on a 90-deg right turn!
+    // When turning right on a surface road and the rightmost lane only goes straight to the same through-link,
+    // normalize the right-turn guidance cleanly to the rightmost lane (N-1)!
+    if ((mtype == ManeuverType::TurnRight || mtype == ManeuverType::SharpRight) &&
+        prev_cl.frc >= 2u &&
+        lg.lane_count >= 3u &&
+        lg.rightmost_lane_only_same_through) {
+        const uint8_t penult = static_cast<uint8_t>(lg.lane_count - 2u);
+        const uint8_t last = static_cast<uint8_t>(lg.lane_count - 1u);
+        if (mask == static_cast<uint8_t>(1u << penult)) {
+            mask = static_cast<uint8_t>(1u << last);
+            arrows[penult] = static_cast<uint16_t>(arrows[penult] & ~uint16_t(0x08u));
+            if (arrows[penult] == 0u) arrows[penult] = 0x02u;
+            arrows[last] = static_cast<uint16_t>(arrows[last] | 0x08u);
+        }
     }
 
     if (vt == VehicleType::Scooter) {
         const uint8_t rightmost_bit = static_cast<uint8_t>(1u << (lg.lane_count - 1u));
         if (is_hook || mtype == ManeuverType::TwoStageLeftTurn) {
-            return {lg.lane_count, rightmost_bit};
+            return {lg.lane_count, rightmost_bit, std::move(arrows)};
         }
         // On 3+ lane urban arterials (frc >= 2), strip illegal innermost fast lane bit (bit 0) for white-plate scooters
         if (lg.lane_count >= 3u && prev_cl.frc >= 2u && (mask & 0x01u) != 0u) {
             const uint8_t safe_mask = static_cast<uint8_t>(mask & ~uint8_t(0x01u));
-            if (safe_mask == 0u) return {0u, 0u};
+            if (safe_mask == 0u) return {};
             mask = safe_mask;
         }
     }
 
-    return {lg.lane_count, mask};
+    return {lg.lane_count, mask, std::move(arrows)};
 }
 
 } // namespace
@@ -1650,8 +1683,10 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 // Bug #51 + Item #1 (v1.0.20) Fix: Consult LaneCon.dbz approach lane side FIRST!
                 // On inner/fast-lane viaduct up-ramps (e.g. 建國高架 / 信義路入口匝道 where LaneCon recommends leftmost lane bit 0),
                 // ALWAYS classify as 靠左上匝道 (500522) even if the ramp curves slightly right as it climbs onto the viaduct!
-                const auto [r_lanes, r_mask] = computeStepLaneGuidance(
+                const auto r_lg = computeStepLaneGuidance(
                     net_, state_seq, i, ManeuverType::EnterRamp, false, has_fork, !junc_img.empty(), 500511u, opts.vehicle);
+                const uint8_t r_lanes = r_lg.lane_count;
+                const uint8_t r_mask = r_lg.recommended_mask;
                 const bool ramp_lane_left_only = (r_lanes >= 2u && r_mask != 0u &&
                                                   (r_mask & 0x01u) != 0u &&
                                                   (r_mask & static_cast<uint8_t>(1u << (r_lanes - 1u))) == 0u);
@@ -1821,8 +1856,10 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                                         : step_vtx_idx;
             }
             if (!display_rname.empty()) cur_rname = display_rname;
-            const auto [step_lanes, step_lane_mask] = computeStepLaneGuidance(
+            auto step_lg = computeStepLaneGuidance(
                 net_, state_seq, i, mtype, is_hook, has_fork, !junc_img.empty(), vcode, opts.vehicle);
+            const uint8_t step_lanes = step_lg.lane_count;
+            const uint8_t step_lane_mask = step_lg.recommended_mask;
             // Bug #88 (v1.0.24) + Bug #90 (v1.0.26) Fix: Promote silent `Continue (900003)` at official Entryinfo.dat
             // junction splits (`!junc_img.empty()`) with one-sided LaneCon.dbz lane restriction (`left_only` / `right_only`)
             // to Keep Left (400201) / Keep Right (400101) when:
@@ -1859,7 +1896,9 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 ri_day = ri->day_png;
                 ri_night = ri->night_png;
             }
-            auto lane_arrows = net_.resolveLaneArrowMasks(step_lanes, step_lane_mask, static_cast<uint8_t>(mtype));
+            auto lane_arrows = !step_lg.arrow_masks.empty()
+                                   ? std::move(step_lg.arrow_masks)
+                                   : net_.resolveLaneArrowMasks(step_lanes, step_lane_mask, static_cast<uint8_t>(mtype));
             res.steps.push_back({mtype, display_rname.empty() ? cur_rname : display_rname, junc_img, seg_dist, seg_dur,
                                  GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y),
                                  step_vtx_idx, vcode, cl.isElevated(), cl.isTunnel(),

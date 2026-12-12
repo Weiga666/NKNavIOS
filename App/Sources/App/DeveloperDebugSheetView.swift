@@ -287,16 +287,66 @@ public struct DeveloperDebugSheetView: View {
                         Label("巡航自由行駛（無路線沿道路前進）", systemImage: "car.side.arrowtriangle.up")
                     }
 
-                    if nav.driveMode == .activeNavigation {
-                        Picker("模擬導航倍速", selection: Binding(
-                            get: { nav.simulationSpeedMultiplier },
-                            set: { nav.setSimulationSpeedMultiplier($0) }
+                    // Bug #93 (v1.0.27): Dedicated Simulation Navigation Speed (km/h) & Multiplier controls (always accessible!)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle(isOn: Binding(
+                            get: { nav.simulationUseCustomSpeed },
+                            set: { nav.setSimulationCustomSpeed(enabled: $0) }
                         )) {
-                            Text("1x").tag(1.0)
-                            Text("2x").tag(2.0)
-                            Text("3x").tag(3.0)
+                            Label("模擬導航自訂車速", systemImage: "speedometer")
                         }
-                        .pickerStyle(.segmented)
+
+                        if nav.simulationUseCustomSpeed {
+                            HStack {
+                                Text("模擬目標車速")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(Int(nav.simulationCustomSpeedKmh.rounded())) km/h")
+                                    .font(.subheadline.bold().monospacedDigit())
+                                    .foregroundStyle(theme.routeGlowColor)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { nav.simulationCustomSpeedKmh },
+                                    set: { nav.setSimulationCustomSpeed(enabled: true, kmh: $0) }
+                                ),
+                                in: 10...140,
+                                step: 5
+                            )
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach([30.0, 50.0, 70.0, 90.0, 110.0, 130.0], id: \.self) { spd in
+                                        Button("\(Int(spd))") {
+                                            nav.setSimulationCustomSpeed(enabled: true, kmh: spd)
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .tint(Swift.abs(nav.simulationCustomSpeedKmh - spd) < 2.5 ? .orange : nil)
+                                        .font(.caption2.bold())
+                                    }
+                                }
+                            }
+                        } else {
+                            Text("目前為「自動依道路速限」模式（市區約 48 km/h、高架／快速約 85 km/h）。開啟後可自由設定 10–140 km/h 實測測速與超速提醒。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("模擬導航時間倍速")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Picker("模擬導航倍速", selection: Binding(
+                                get: { nav.simulationSpeedMultiplier },
+                                set: { nav.setSimulationSpeedMultiplier($0) }
+                            )) {
+                                Text("0.5x").tag(0.5)
+                                Text("1x").tag(1.0)
+                                Text("2x").tag(2.0)
+                                Text("3x").tag(3.0)
+                            }
+                            .pickerStyle(.segmented)
+                        }
                     }
                 }
 

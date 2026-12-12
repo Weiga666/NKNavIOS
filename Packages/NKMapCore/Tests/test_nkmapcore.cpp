@@ -1438,6 +1438,72 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // 24. v1.0.27 Regression Suite (Bug #92 Authentic LaneCon.dbz Per-Lane Arrows & Fuxing->Jianguo Right Turn)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[24] v1.0.27 Authentic LaneCon Per-Lane Arrow Regression:\n";
+        // (a) Zhongzheng Rd #675 -> Dapinglin: junction 1188501 must have 4 lanes [Left(0x20), Left+Straight(0x22), Straight(0x02), Straight(0x02)]
+        const auto zz_orig = ctx.searchAddress("\xE6\x96\xB0\xE5\x8C\x97\xE5\xB8\x82\xE4\xB8\xAD\xE5\x92\x8C\xE5\x8D\x80\xE4\xB8\xAD\xE6\xAD\xA3\xE8\xB7\xAF" "675\xE8\x99\x9F", 1);
+        CHECK_MSG(!zz_orig.empty(), "Failed to find Zhongzheng Rd #675 for v1.0.27 test!");
+        if (!zz_orig.empty()) {
+            RouteOptions zz_opts{};
+            zz_opts.vehicle = VehicleType::BigBike;
+            zz_opts.start_layer = RoadLayerFilter::SurfaceOnly;
+            zz_opts.has_origin_heading = true;
+            zz_opts.origin_heading_deg = 165.0;
+            const auto r_zz = ctx.calculateRoute(zz_orig[0].wgs84, {121.5413, 24.9829}, zz_opts);
+            bool zz_arrows_ok = false;
+            for (const auto& st : r_zz.steps) {
+                if (st.junction_image_name == "1188501") {
+                    zz_arrows_ok = (st.lane_count == 4u &&
+                                    st.recommended_lane_mask == 0x03u &&
+                                    st.lane_arrow_masks.size() == 4u &&
+                                    st.lane_arrow_masks[0] == 0x20u &&
+                                    st.lane_arrow_masks[1] == 0x22u &&
+                                    st.lane_arrow_masks[2] == 0x02u &&
+                                    st.lane_arrow_masks[3] == 0x02u);
+                }
+            }
+            CHECK_MSG(zz_arrows_ok, "Zhongzheng Rd 1188501 leftmost lane must be pure Left(0x20) + lane1 Left+Straight(0x22), NOT Left+Right(0x28)!");
+            std::cout << "    - [Bug #92a] Zhongzheng 1188501 arrows [0x20,0x22,0x02,0x02]=" << (zz_arrows_ok ? "YES" : "NO") << "\n";
+        }
+
+        // (b) Xindian Fuxing Rd #67 -> MRT Dapinglin: right turn onto Jianguo Rd must highlight rightmost lane (0x04) & NOT middle lane (0x02)!
+        //     And Jianguo Rd -> Minquan Rd left turn must show [0x22, 0x0a], NOT bogus [0x28, 0x0a]!
+        const auto fx_orig = ctx.searchAddress("\xE6\x96\xB0\xE5\x8C\x97\xE5\xB8\x82\xE6\x96\xB0\xE5\xBA\x97\xE5\x8D\x80\xE5\xBE\xA9\xE8\x88\x88\xE8\xB7\xAF" "67\xE8\x99\x9F", 1);
+        const auto dp_poi = ctx.searchPoi("\xE6\x8D\xB7\xE9\x81\x8B\xE5\xA4\xA7\xE5\x9D\xAA\xE6\x9E\x97\xE7\xAB\x99", {121.5414, 24.9829}, 5000.0, 1);
+        CHECK_MSG(!fx_orig.empty() && !dp_poi.empty(), "Failed to find Xindian Fuxing Rd #67 or MRT Dapinglin!");
+        if (!fx_orig.empty() && !dp_poi.empty()) {
+            RouteOptions fx_opts{};
+            fx_opts.vehicle = VehicleType::BigBike;
+            const auto r_fx = ctx.calculateRoute(fx_orig[0].wgs84, dp_poi[0].wgs84, fx_opts);
+            CHECK_MSG(r_fx.success, "Fuxing Rd -> Dapinglin route failed!");
+            bool fx_jianguo_ok = false;
+            bool jg_minquan_ok = false;
+            for (const auto& st : r_fx.steps) {
+                if (st.road_name == "\xE5\xBB\xBA\xE5\x9C\x8B\xE8\xB7\xAF" && st.maneuver == ManeuverType::TurnRight) {
+                    fx_jianguo_ok = (st.lane_count == 3u &&
+                                     st.recommended_lane_mask == 0x04u &&
+                                     st.lane_arrow_masks.size() == 3u &&
+                                     (st.lane_arrow_masks[2] & 0x08u) != 0u &&
+                                     (st.lane_arrow_masks[1] & 0x08u) == 0u);
+                }
+                if (st.road_name == "\xE6\xB0\x91\xE6\xAC\x8A\xE8\xB7\xAF" && st.maneuver == ManeuverType::TurnLeft) {
+                    jg_minquan_ok = (st.lane_count == 2u &&
+                                     st.recommended_lane_mask == 0x01u &&
+                                     st.lane_arrow_masks.size() == 2u &&
+                                     st.lane_arrow_masks[0] == 0x22u &&
+                                     st.lane_arrow_masks[1] == 0x0Au);
+                }
+            }
+            CHECK_MSG(fx_jianguo_ok, "Fuxing Rd -> Jianguo Rd right turn must recommend rightmost lane (0x04), NOT middle lane!");
+            CHECK_MSG(jg_minquan_ok, "Jianguo Rd -> Minquan Rd left turn must show authentic [0x22, 0x0a] arrows!");
+            std::cout << "    - [Bug #92b] Fuxing->Jianguo rightmost(0x04)=" << (fx_jianguo_ok ? "YES" : "NO")
+                      << " | Jianguo->Minquan [0x22,0x0a]=" << (jg_minquan_ok ? "YES" : "NO") << "\n";
+        }
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";

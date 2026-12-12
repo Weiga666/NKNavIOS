@@ -107,6 +107,11 @@ extension NavSessionController {
     public func applyDeveloperMockKinematics(headingDegrees: Double, speedKmh: Double) {
         developerMockHeadingDeg = fmod(headingDegrees + 360.0, 360.0)
         developerMockSpeedKmh = max(0.0, min(140.0, speedKmh))
+        // Bug #93 (v1.0.27): Adjusting speed slider while simulating immediately applies as custom simulation speed!
+        if isSimulating && developerMockSpeedKmh >= 10.0 {
+            simulationUseCustomSpeed = true
+            simulationCustomSpeedKmh = developerMockSpeedKmh
+        }
         guard isDeveloperDebugMode, !isSimulating else { return }
         Task { @MainActor [weak self] in
             await self?.injectDeveloperTelemetryTick(dtSeconds: 0.0)
@@ -127,12 +132,12 @@ extension NavSessionController {
         switch kind {
         case .p3Preview:
             let tokens: [NKVoiceToken] = [
-                NKVoiceToken(slotID: 300500, text: "前方 500 公尺", pauseAfter: true),
+                NKVoiceToken(slotID: 300500, text: "500 公尺後", pauseAfter: true),
                 NKVoiceToken(slotID: 800202, text: "請行駛左側兩車道", pauseAfter: true),
                 NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
                 NKVoiceToken(slotID: 900002, text: "左轉", pauseAfter: false)
             ]
-            lastVoiceDebugSummary = "[P3] 前方 500 公尺，請行駛左側兩車道，在紅綠燈左轉"
+            lastVoiceDebugSummary = "[P3] 500 公尺後，請行駛左側兩車道，在紅綠燈左轉"
             audioManager.enqueueNavigationTokens(tokens, priority: .p3Preview)
         case .p2PreManeuver:
             let tokens: [NKVoiceToken] = [
@@ -146,7 +151,7 @@ extension NavSessionController {
             audioManager.enqueueNavigationTokens(tokens, priority: .p2PreManeuver)
         case .s10Preempt:
             let p3Tokens: [NKVoiceToken] = [
-                NKVoiceToken(slotID: 300400, text: "前方 400 公尺", pauseAfter: true),
+                NKVoiceToken(slotID: 300400, text: "400 公尺後", pauseAfter: true),
                 NKVoiceToken(slotID: 400100, text: "請行駛右側車道", pauseAfter: true),
                 NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
                 NKVoiceToken(slotID: 900001, text: "右轉", pauseAfter: false)
