@@ -3201,6 +3201,7 @@ void RoadNetwork::loadNetExtra() {
     const size_t rec_off = midx_off + static_cast<size_t>(m_cnt + 1u) * 4u;
     if (rec_cnt == 0 || rec_off + static_cast<size_t>(rec_cnt) * 16u > buf.size()) return;
 
+    extra_height_limits_.reserve(rec_cnt);
     const size_t m_limit = std::min<size_t>(m_cnt, meshes_.size());
     for (size_t mi = 0; mi < m_limit; ++mi) {
         uint32_t s_idx = 0, e_idx = 0;
@@ -3217,16 +3218,39 @@ void RoadNetwork::loadNetExtra() {
             if (lid >= meshes_[mi].link_count) continue;
             const uint32_t gl = meshes_[mi].global_link_base + lid;
             if (etype == 1u && val >= 1.5f && val <= 6.5f) {
-                extra_height_limits_[gl] = val;
+                extra_height_limits_.emplace_back(gl, val);
             } else if (etype == 2u && val >= 1.0f && val <= 60.0f) {
-                extra_weight_limits_[gl] = val;
+                extra_weight_limits_.emplace_back(gl, val);
             }
         }
     }
+
+    auto sortCompact = [](std::vector<std::pair<uint32_t, float>>& vec) {
+        std::stable_sort(vec.begin(), vec.end(), [](const auto& a, const auto& b) {
+            return a.first < b.first;
+        });
+        size_t w = 0;
+        for (size_t i = 0; i < vec.size(); ++i) {
+            if (w > 0 && vec[w - 1].first == vec[i].first) {
+                vec[w - 1].second = vec[i].second;
+            } else {
+                vec[w++] = vec[i];
+            }
+        }
+        vec.resize(w);
+        vec.shrink_to_fit();
+    };
+    sortCompact(extra_height_limits_);
+    sortCompact(extra_weight_limits_);
 }
 
 float RoadNetwork::linkHeightLimitMeters(uint32_t global_link_id) const noexcept {
-    if (auto it = extra_height_limits_.find(global_link_id); it != extra_height_limits_.end()) {
+    auto it = std::lower_bound(
+        extra_height_limits_.begin(), extra_height_limits_.end(), global_link_id,
+        [](const std::pair<uint32_t, float>& entry, uint32_t key) {
+            return entry.first < key;
+        });
+    if (it != extra_height_limits_.end() && it->first == global_link_id) {
         return it->second;
     }
     return 0.0f;

@@ -1380,6 +1380,29 @@ int main(int argc, char** argv) {
                   << "    - [Bug #89] Banqiao Off-Ramp UTurn has_traffic_light=" << (bq_uturn_has_tl ? "YES" : "NO") << "\n";
     }
 
+    // ------------------------------------------------------------------------
+    // 22. v1.0.25 Audit #3 Regression (Lazy POI Warm-Up + Compact Sorted Height Limits)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[22] v1.0.25 Audit #3 Verification:\n";
+        ctx.warmUpOfflineSearchIndex();
+        ctx.warmUpOfflineSearchIndex(); // Idempotent & thread-safe
+        const auto poi_711 = ctx.searchPoi("7-ELEVEN", {121.564468, 25.033964}, 2000.0, 5);
+        CHECK_MSG(!poi_711.empty(), "Lazy POI grid search failed after warmUpOfflineSearchIndex!");
+
+        size_t height_hits = 0;
+        for (uint32_t gl = 0; gl < ctx.roadNetwork().linkCount() && height_hits < 5; ++gl) {
+            const float h = ctx.roadNetwork().linkHeightLimitMeters(gl);
+            if (h >= 1.5f && h <= 6.5f) ++height_hits;
+        }
+        CHECK_MSG(ctx.roadNetwork().extraAttrCount() > 90000, "Compact extra_height_limits_ count mismatch!");
+        CHECK_MSG(height_hits > 0, "Binary search on compact extra_height_limits_ failed!");
+        CHECK_MSG(ctx.roadNetwork().linkHeightLimitMeters(UINT32_MAX) == 0.0f, "Out-of-range link must return 0.0f height limit!");
+        std::cout << "    - [Audit #3] Lazy POI warm-up 7-ELEVEN hits=" << poi_711.size()
+                  << " | Compact extra attrs=" << ctx.roadNetwork().extraAttrCount()
+                  << " | sample height hits=" << height_hits << "\n";
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";

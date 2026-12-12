@@ -178,6 +178,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 } else if type == .ended {
                     self.lastAppliedMixMode = nil
                     self.recreateSpeechSynthesizer()
+                    // Audit #13 (v1.0.25): Zero-latency auto-resume of P0 overspeed alarm after phone call interruption ends
+                    if self.isOverspeedAlarmActive && !self.isMuted {
+                        self.setContinuousOverspeedAlarm(active: true)
+                    }
                 }
             }
         })
@@ -204,6 +208,24 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let fresh = AVSpeechSynthesizer()
         fresh.delegate = self
         speechSynthesizer = fresh
+    }
+
+    /// Audit #12 (v1.0.25): Hot-reloads persisted voice preferences & restored custom packs right after `.nkbak` restore.
+    public func reloadFromUserDefaults() {
+        let savedMs = UserDefaults.standard.object(forKey: "nknav.voice.btLeadInMs") as? Int
+        self.bluetoothLeadInSilenceMs = savedMs ?? 220
+        self.musicMixMode = UserDefaults.standard.string(forKey: "nknav.voice.musicMixMode")
+            .flatMap(NKNavigationMusicMixMode.init(rawValue:)) ?? .duckMusic
+        let savedVol = UserDefaults.standard.object(forKey: "nknav.voice.volume") as? Double
+        self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.1, savedVol!)) : 1.0
+        self.voiceLoudnessBoost = UserDefaults.standard.object(forKey: "nknav.voice.loudnessBoost") as? Bool ?? true
+        if let savedStr = UserDefaults.standard.string(forKey: "nknav.voice.activePackID") {
+            self.activePackID = UUID(uuidString: savedStr)
+        } else {
+            self.activePackID = nil
+        }
+        self.lastAppliedMixMode = nil
+        reloadInstalledPacks()
     }
 
     public func reloadInstalledPacks() {

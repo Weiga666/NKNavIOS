@@ -2,8 +2,10 @@
 #include "NKMapCore/FourKzVfs.hpp"
 #include "NKMapCore/GeoProjection.hpp"
 #include "NKMapCore/MappedFile.hpp"
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -66,6 +68,9 @@ public:
     // Offline Taiwan doorplate search (e.g. "臺北市信義區信義路5段7號", "台北市信義路五段7號")
     std::vector<AddressResult> searchAddress(std::string_view query, size_t max_results = 20) const;
 
+    // Audit #3 (v1.0.25): Thread-safe lazy/background builder for the 898k POI 2km spatial grid so cold start skips ~500ms I/O.
+    void ensurePoiGridBuilt() const;
+
     // Spatial + keyword POI search over poi.dbz (898k POIs)
     std::vector<PoiResult> searchPoi(std::string_view keyword,
                                      Wgs84Coord center,
@@ -125,8 +130,10 @@ private:
 
     uint32_t poi_body_vfs_offset_ = 0;
     uint32_t total_pois_ = 0;
-    // 2km spatial grid for instant nearby POI queries without scanning all 898k records
-    std::unordered_map<int64_t, std::vector<PoiSpatialItem>> poi_grid_;
+    // Audit #3 (v1.0.25): Lazy 2km spatial grid built on background warm-up or first POI query
+    mutable std::atomic<bool> poi_grid_ready_{false};
+    mutable std::mutex poi_grid_mutex_;
+    mutable std::unordered_map<int64_t, std::vector<PoiSpatialItem>> poi_grid_;
 
     // v1.0.22: DB/pNavi.adm VTBL2.0 zero-copy administrative polygon grid
     MappedFile adm_file_;

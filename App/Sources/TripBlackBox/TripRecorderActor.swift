@@ -13,14 +13,6 @@ import NKMapCoreSwift
 @MainActor
 @Observable
 public final class TripRecorder {
-    private struct ActiveSectionZone {
-        let entryCameraID: Int32
-        let entryTimestamp: TimeInterval
-        let entryDistanceMeters: Double
-        let zoneLengthMeters: Double
-        let speedLimitKmh: Int
-    }
-
     public let persistenceActor: NKTripPersistenceActor
     public let trackStore: TripTrackStoreActor
 
@@ -35,7 +27,9 @@ public final class TripRecorder {
     private var cameraPassCount: Int = 0
     private var overspeedCount: Int = 0
     private var deduplicatedCameraIDs: Set<Int32> = []
-    private var activeSectionZone: ActiveSectionZone?
+    /// Audit #4 (v1.0.25): In-memory trajectory ring buffer flushed in batches of 8 points to SQLite WAL.
+    private var pendingTrackPoints: [NKTripTrackPoint] = []
+    private static let trackBatchFlushCount = 8
 
     public init(
         modelContainer: ModelContainer,
@@ -61,7 +55,7 @@ public final class TripRecorder {
         cameraPassCount = 0
         overspeedCount = 0
         deduplicatedCameraIDs.removeAll()
-        activeSectionZone = nil
+        pendingTrackPoints.removeAll(keepingCapacity: true)
         activeSectionZoneAverageKmh = nil
 
         let actor = persistenceActor
@@ -76,6 +70,55 @@ public final class TripRecorder {
         }
     }
 
+    /// Audit #4 (v1.0.25): Zero-allocation pure-value planar distance formula (avoids Objective-C CLLocation allocs at 1-10Hz).
+    private static func planarDistanceMeters(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
+        let cosLat = cos(a.latitude * .pi / 180.0)
+        let dx = (b.longitude - a.longitude) * 111_320.0 * cosLat
+        let dy = (b.latitude - a.latitude) * 111_132.0
+        return hypot(dx, dy)
+    }
+
+    /// Audit #5 (v1.0.25): Mirrors the single authoritative live Section Speed average from `NavSessionController`.
+    public func syncActiveSectionZoneAverage(_ avgKmh: Double?) {
+        if activeSectionZoneAverageKmh != avgKmh {
+            activeSectionZoneAverageKmh = avgKmh
+        }
+    }
+
+    /// Audit #5 (v1.0.25): Single authoritative Section Speed completion entry written directly when
+    /// `NavSessionController` crosses a verified paired `camType == 5` End Gate.
+    public func recordCompletedSectionZone(
+        startCameraID: Int32,
+        coordinate: CLLocationCoordinate2D,
+        timestamp: TimeInterval,
+        averageSpeedKmh: Double,
+        speedLimitKmh: Int,
+        zoneLengthMeters: Int
+    ) {
+        guard let tripID = activeTripID else { return }
+        let delta = speedLimitKmh > 0 ? (averageSpeedKmh - Double(speedLimitKmh)) : 0.0
+        let secEvent = NKVirtualGateEvent(
+            id: UUID(),
+            cameraID: startCameraID,
+            latitude: coordinate.latitude,
+            longitude: coordinate.longitude,
+            crossingTimestamp: timestamp,
+            passSpeedKmh: averageSpeedKmh,
+            speedLimitKmh: speedLimitKmh,
+            speedDeltaKmh: delta,
+            lateralOffsetMeters: 0.0,
+            category: 2,
+            zoneLengthMeters: zoneLengthMeters
+        )
+        cameraPassCount += 1
+        if delta > 0 { overspeedCount += 1 }
+        activeSectionZoneAverageKmh = nil
+        let pActor = persistenceActor
+        Task {
+            await pActor.appendCameraPass(tripID: tripID, event: secEvent, isSectionAvg: true)
+        }
+    }
+
     public func recordSample(
         sample: NKFusedTelemetrySample,
         roadLayer: Int,
@@ -83,16 +126,14 @@ public final class TripRecorder {
     ) {
         guard let tripID = activeTripID else { return }
         let pActor = persistenceActor
-        let tActor = trackStore
 
         if let prev = lastCoordinate {
-            let d = CLLocation(latitude: prev.latitude, longitude: prev.longitude)
-                .distance(from: CLLocation(latitude: sample.coordinate.latitude, longitude: sample.coordinate.longitude))
+            let d = Self.planarDistanceMeters(prev, sample.coordinate)
             if d < 500 { accumulatedDistanceMeters += d }
         }
         lastCoordinate = sample.coordinate
 
-        // 1. Log Virtual Gate instant pass-through speed & start Section Speed zone if `category == 2` (DEF-09b)
+        // 1. Log Virtual Gate instant pass-through speed (Section Speed averages are unified via `recordCompletedSectionZone`)
         for ev in virtualGateEvents where !deduplicatedCameraIDs.contains(ev.cameraID) {
             deduplicatedCameraIDs.insert(ev.cameraID)
             cameraPassCount += 1
@@ -100,53 +141,9 @@ public final class TripRecorder {
             Task {
                 await pActor.appendCameraPass(tripID: tripID, event: ev, isSectionAvg: false)
             }
-
-            if ev.category == 2 && ev.zoneLengthMeters >= 250 && activeSectionZone == nil {
-                activeSectionZone = ActiveSectionZone(
-                    entryCameraID: ev.cameraID,
-                    entryTimestamp: ev.crossingTimestamp,
-                    entryDistanceMeters: accumulatedDistanceMeters,
-                    zoneLengthMeters: Double(ev.zoneLengthMeters),
-                    speedLimitKmh: ev.speedLimitKmh
-                )
-            }
         }
 
-        // 2. DEF-09b Fix: Evaluate live & final Section Speed Enforcement average speed!
-        if let zone = activeSectionZone {
-            let distInZone = accumulatedDistanceMeters - zone.entryDistanceMeters
-            let dt = sample.timestamp - zone.entryTimestamp
-            if dt > 2.0 && distInZone > 20.0 {
-                let liveAvgKmh = (distInZone / dt) * 3.6
-                activeSectionZoneAverageKmh = liveAvgKmh
-
-                if distInZone >= zone.zoneLengthMeters {
-                    let delta = zone.speedLimitKmh > 0 ? (liveAvgKmh - Double(zone.speedLimitKmh)) : 0.0
-                    let secEvent = NKVirtualGateEvent(
-                        id: UUID(),
-                        cameraID: zone.entryCameraID,
-                        latitude: sample.coordinate.latitude,
-                        longitude: sample.coordinate.longitude,
-                        crossingTimestamp: sample.timestamp,
-                        passSpeedKmh: liveAvgKmh,
-                        speedLimitKmh: zone.speedLimitKmh,
-                        speedDeltaKmh: delta,
-                        lateralOffsetMeters: 0.0,
-                        category: 2,
-                        zoneLengthMeters: Int(zone.zoneLengthMeters)
-                    )
-                    cameraPassCount += 1
-                    if delta > 0 { overspeedCount += 1 }
-                    Task {
-                        await pActor.appendCameraPass(tripID: tripID, event: secEvent, isSectionAvg: true)
-                    }
-                    activeSectionZone = nil
-                    activeSectionZoneAverageKmh = nil
-                }
-            }
-        }
-
-        // 3. Throttle trajectory points to ~1Hz and write off-main via TripTrackStoreActor
+        // 2. Throttle trajectory points to ~1Hz and flush in batches via TripTrackStoreActor (Audit #4)
         guard sample.timestamp - lastLoggedTimestamp >= 0.95 else { return }
         lastLoggedTimestamp = sample.timestamp
         if sample.speedKmh > maxSpeedKmh { maxSpeedKmh = sample.speedKmh }
@@ -160,25 +157,41 @@ public final class TripRecorder {
             headingDegrees: sample.headingDegrees,
             roadLayer: roadLayer
         )
+        pendingTrackPoints.append(pt)
+        if pendingTrackPoints.count >= Self.trackBatchFlushCount {
+            flushPendingTrackPoints(for: tripID)
+        }
+    }
+
+    private func flushPendingTrackPoints(for tripID: String) {
+        guard !pendingTrackPoints.isEmpty else { return }
+        let batch = pendingTrackPoints
+        pendingTrackPoints.removeAll(keepingCapacity: true)
+        let tActor = trackStore
         Task {
-            await tActor.appendTrackPoint(tripID: tripID, point: pt)
+            await tActor.appendTrackPoints(tripID: tripID, points: batch)
         }
     }
 
     public func finishActiveTrip() {
         guard let tripID = activeTripID else { return }
+        let pendingBatch = pendingTrackPoints
+        pendingTrackPoints.removeAll()
         let endTs = Date().timeIntervalSince1970
         let totalDist = accumulatedDistanceMeters
         let peakSpd = maxSpeedKmh
         let camCnt = cameraPassCount
         let overCnt = overspeedCount
         let pActor = persistenceActor
+        let tActor = trackStore
 
         activeTripID = nil
-        activeSectionZone = nil
         activeSectionZoneAverageKmh = nil
 
         Task { [weak self] in
+            if !pendingBatch.isEmpty {
+                await tActor.appendTrackPoints(tripID: tripID, points: pendingBatch)
+            }
             await pActor.finalizeTripSummary(
                 tripID: tripID,
                 endTime: endTs,

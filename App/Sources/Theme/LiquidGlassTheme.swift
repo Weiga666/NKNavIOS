@@ -134,6 +134,7 @@ public final class ThemeManager {
 
     /// Automatically driven by `SensorFusionActor` / `NavSessionActor` when entering `isTunnel == true`
     public private(set) var isTunnelDarkActive: Bool = false
+    @ObservationIgnored private var isReloadingFromDefaults: Bool = false
 
     /// Per-vehicle bound presets so riders instantly distinguish Car vs BigBike vs Scooter road rights!
     public var vehicleThemeBinding: [NKVehicleMode: NKThemePreset] = [
@@ -164,6 +165,36 @@ public final class ThemeManager {
         self.enableRerouteVoicePrompt = UserDefaults.standard.object(forKey: "nknav.alert.rerouteVoice") as? Bool ?? false
         self.enableOverspeedWarning = UserDefaults.standard.object(forKey: "nknav.alert.overspeedWarning") as? Bool ?? true
         // New Req #9: Default overspeed grace tolerance is +10 km/h (Taiwan enforcement tolerance)
+        let tol = UserDefaults.standard.object(forKey: "nknav.alert.overspeedToleranceV2") as? Int ?? 10
+        self.overspeedToleranceKmh = tol
+        self.performanceMode = UserDefaults.standard.string(forKey: "nknav.perf.mode")
+            .flatMap(NKPerformanceMode.init(rawValue:)) ?? .balanced
+    }
+
+    /// Audit #12 (v1.0.25): Hot-reloads all persisted theme, alert, and performance settings immediately after `.nkbak` restore.
+    public func reloadFromUserDefaults() {
+        isReloadingFromDefaults = true
+        defer { isReloadingFromDefaults = false }
+        let savedPreset = UserDefaults.standard.string(forKey: "nknav.theme.preset")
+            .flatMap(NKThemePreset.init(rawValue:)) ?? .auroraCyan
+        self.selectedPreset = savedPreset
+        self.glassTintColor = Color(hex: UserDefaults.standard.string(forKey: "nknav.theme.tintHex") ?? savedPreset.defaultTintHex)
+        self.routeGlowColor = Color(hex: UserDefaults.standard.string(forKey: "nknav.theme.glowHex") ?? savedPreset.defaultRouteGlowHex)
+        let op = UserDefaults.standard.double(forKey: "nknav.theme.opacity")
+        self.glassOpacity = (op > 0.1) ? op : 0.58
+        self.autoSwitchByVehicle = UserDefaults.standard.object(forKey: "nknav.theme.autoVehicle") as? Bool ?? true
+        self.isSunlightHighContrast = UserDefaults.standard.bool(forKey: "nknav.theme.sunlightHC")
+        self.isGloveLargeButtonMode = UserDefaults.standard.bool(forKey: "nknav.theme.gloveMode")
+        self.autoRecenterMapAfterPan = UserDefaults.standard.object(forKey: "nknav.theme.autoRecenter") as? Bool ?? true
+        self.autoDetectClipboardLinks = UserDefaults.standard.object(forKey: "nknav.theme.clipboardDetect") as? Bool ?? true
+
+        self.enableFixedCameraAlerts = UserDefaults.standard.object(forKey: "nknav.alert.fixedCamera") as? Bool ?? true
+        self.enableTechEnforcementAlerts = UserDefaults.standard.object(forKey: "nknav.alert.techEnforcement") as? Bool ?? true
+        self.enableSectionSpeedAlerts = UserDefaults.standard.object(forKey: "nknav.alert.sectionSpeed") as? Bool ?? true
+        self.enableJunctionRealViewPopup = UserDefaults.standard.object(forKey: "nknav.alert.junctionPopup") as? Bool ?? true
+        self.enableVoiceGuidance = UserDefaults.standard.object(forKey: "nknav.alert.voiceGuidance") as? Bool ?? true
+        self.enableRerouteVoicePrompt = UserDefaults.standard.object(forKey: "nknav.alert.rerouteVoice") as? Bool ?? false
+        self.enableOverspeedWarning = UserDefaults.standard.object(forKey: "nknav.alert.overspeedWarning") as? Bool ?? true
         let tol = UserDefaults.standard.object(forKey: "nknav.alert.overspeedToleranceV2") as? Int ?? 10
         self.overspeedToleranceKmh = tol
         self.performanceMode = UserDefaults.standard.string(forKey: "nknav.perf.mode")
@@ -206,12 +237,13 @@ public final class ThemeManager {
     }
 
     private func applyPresetIfNeeded() {
-        guard selectedPreset != .custom else { return }
+        guard !isReloadingFromDefaults, selectedPreset != .custom else { return }
         glassTintColor = Color(hex: selectedPreset.defaultTintHex)
         routeGlowColor = Color(hex: selectedPreset.defaultRouteGlowHex)
     }
 
     private func persist() {
+        guard !isReloadingFromDefaults else { return }
         UserDefaults.standard.set(selectedPreset.rawValue, forKey: "nknav.theme.preset")
         UserDefaults.standard.set(glassTintColor.toHexString(), forKey: "nknav.theme.tintHex")
         UserDefaults.standard.set(routeGlowColor.toHexString(), forKey: "nknav.theme.glowHex")

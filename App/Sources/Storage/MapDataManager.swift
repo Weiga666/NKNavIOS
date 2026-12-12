@@ -76,6 +76,10 @@ public final class MapDataManager {
             pois: diag.pois,
             speedCameras: diag.speedCameras
         ))
+        // Audit #3 (v1.0.25): Warm up the 898k POI spatial grid silently in background after map renders!
+        Task.detached(priority: .utility) {
+            await NKMapEngine.shared.warmUpOfflineSearchIndex()
+        }
     }
 
     /// Imports `MAP.zip` selected from the iOS Files app using streaming chunked extraction

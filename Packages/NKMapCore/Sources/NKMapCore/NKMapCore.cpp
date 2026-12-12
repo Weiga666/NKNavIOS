@@ -97,6 +97,11 @@ bool NKMapContext::openMapDirectory(const std::string& map_root_utf8) {
     return true;
 }
 
+void NKMapContext::warmUpOfflineSearchIndex() const {
+    if (!impl_ || !impl_->open) return;
+    impl_->search.ensurePoiGridBuilt();
+}
+
 void NKMapContext::close() {
     if (!impl_) return;
     impl_->open = false;

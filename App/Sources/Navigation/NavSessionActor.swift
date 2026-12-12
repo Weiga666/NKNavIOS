@@ -79,133 +79,133 @@ public final class NavSessionController {
     public var preferences = NKRoutePreferences()
 
     // Live Telemetry & Map-Matched Road State
-    public private(set) var currentCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
-    public private(set) var currentHeading: Double = 0.0
-    public private(set) var currentSpeedKmh: Double = 0.0
-    public private(set) var currentRoadName: String = "信義路五段"
-    public private(set) var currentLaneLabel: String = ""
-    public private(set) var currentNearbyDoorplate: String = ""
-    public private(set) var currentRouteNumber: String = ""
-    public private(set) var currentRouteDirection: String = ""
-    public private(set) var currentRouteMileageKm: Double? = nil
+    public internal(set) var currentCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
+    public internal(set) var currentHeading: Double = 0.0
+    public internal(set) var currentSpeedKmh: Double = 0.0
+    public internal(set) var currentRoadName: String = "信義路五段"
+    public internal(set) var currentLaneLabel: String = ""
+    public internal(set) var currentNearbyDoorplate: String = ""
+    public internal(set) var currentRouteNumber: String = ""
+    public internal(set) var currentRouteDirection: String = ""
+    public internal(set) var currentRouteMileageKm: Double? = nil
     // v1.0.22 Integrated MAP datasets live telemetry
-    public private(set) var currentAdminDistrict: String = ""
-    public private(set) var currentHeightLimitMeters: Float = 0.0
-    public private(set) var openShoulderActive: Bool = false
-    public private(set) var openShoulderSpeedKmh: Int = 0
-    public private(set) var openShoulderHours: String = ""
-    public private(set) var roadkillHazardAhead: Bool = false
-    public private(set) var roadkillDistanceMeters: Double = 0.0
-    public private(set) var nextHighwayFacilityName: String = ""
-    public private(set) var nextHighwayFacilityDistMeters: Double = 0.0
-    public private(set) var currentSpeedLimitKmh: Int = 50
-    public private(set) var isOnElevatedRoad: Bool = false
-    public private(set) var isInTunnel: Bool = false
-    public private(set) var showParallelLayerSwitchButton: Bool = false
-    public private(set) var isDeadReckoningInTunnel: Bool = false
+    public internal(set) var currentAdminDistrict: String = ""
+    public internal(set) var currentHeightLimitMeters: Float = 0.0
+    public internal(set) var openShoulderActive: Bool = false
+    public internal(set) var openShoulderSpeedKmh: Int = 0
+    public internal(set) var openShoulderHours: String = ""
+    public internal(set) var roadkillHazardAhead: Bool = false
+    public internal(set) var roadkillDistanceMeters: Double = 0.0
+    public internal(set) var nextHighwayFacilityName: String = ""
+    public internal(set) var nextHighwayFacilityDistMeters: Double = 0.0
+    public internal(set) var currentSpeedLimitKmh: Int = 50
+    public internal(set) var isOnElevatedRoad: Bool = false
+    public internal(set) var isInTunnel: Bool = false
+    public internal(set) var showParallelLayerSwitchButton: Bool = false
+    public internal(set) var isDeadReckoningInTunnel: Bool = false
     /// Item #5 Refinement: Available nearby parallel lanes/layers for the bottom road-strip switcher.
-    public private(set) var availableParallelRoadOptions: [NKParallelRoadOption] = []
+    public internal(set) var availableParallelRoadOptions: [NKParallelRoadOption] = []
 
     // Bug #17 Fix: Anti-jitter map-matching hysteresis & unconnected parallel-road debounce state
-    private var lastSnappedLinkID: UInt32?
-    private var lastCommittedSnap: NKRoadSnapInfo?
-    private var pendingSwitchLinkID: UInt32?
-    private var pendingSwitchCount: Int = 0
-    private var lastReliableTravelHeadingDeg: Double?
-    private var rawGPSCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
+    var lastSnappedLinkID: UInt32?
+    var lastCommittedSnap: NKRoadSnapInfo?
+    var pendingSwitchLinkID: UInt32?
+    var pendingSwitchCount: Int = 0
+    var lastReliableTravelHeadingDeg: Double?
+    var rawGPSCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
     /// Bug #21 Fix: Independent last real hardware GPS sample (never overwritten by simulation!)
-    private var lastRealHardwareSample: NKFusedTelemetrySample?
-    private var lastParallelOptionsRefreshTimestamp: TimeInterval = 0
-    private var lastParallelOptionsLinkID: UInt32?
+    var lastRealHardwareSample: NKFusedTelemetrySample?
+    var lastParallelOptionsRefreshTimestamp: TimeInterval = 0
+    var lastParallelOptionsLinkID: UInt32?
     // Req #15: Throttle nearby doorplate updates to at most once per 1.0 second
-    private var lastDoorplateUpdateTimestamp: TimeInterval = 0
+    var lastDoorplateUpdateTimestamp: TimeInterval = 0
     // Bug #30 & Req #16: Track foreground scene state for idle timer vs performance profile
-    private var isAppForegroundActive: Bool = true
+    var isAppForegroundActive: Bool = true
 
     // Active Route & Turn-by-Turn Guidance
-    public private(set) var destinationName: String = ""
-    public private(set) var destinationCoordinate: CLLocationCoordinate2D?
+    public internal(set) var destinationName: String = ""
+    public internal(set) var destinationCoordinate: CLLocationCoordinate2D?
     /// Req #50 (v1.0.24): Active ordered intermediate stops (`中途點`) visited before final destination.
-    public private(set) var waypoints: [NKRouteWaypoint] = []
-    public private(set) var activeRoute: NKCalculatedRoute?
+    public internal(set) var waypoints: [NKRouteWaypoint] = []
+    public internal(set) var activeRoute: NKCalculatedRoute?
     // Req #31 (v1.0.19): Google Maps-style Route Preview state
-    public private(set) var previewRoutes: [NKCalculatedRoute] = []
-    public private(set) var selectedPreviewRouteID: UUID?
-    public private(set) var previewDestinationAddress: String = ""
-    public private(set) var previewFocusCoordinate: CLLocationCoordinate2D?
-    public private(set) var previewFitBoundsTrigger: Int = 0
-    public private(set) var isRecalculatingPreview: Bool = false
-    public private(set) var currentStepIndex: Int = 0
-    public private(set) var activePolylineSegmentIndex: Int = 0
-    public private(set) var activePolylineSegmentFraction: Double = 0.0
-    private var activeRouteLinkIndex: Int = 0
-    public private(set) var distanceToNextManeuverMeters: Double = 0.0
-    public private(set) var remainingDistanceMeters: Double = 0.0
-    public private(set) var remainingDurationSeconds: Double = 0.0
+    public internal(set) var previewRoutes: [NKCalculatedRoute] = []
+    public internal(set) var selectedPreviewRouteID: UUID?
+    public internal(set) var previewDestinationAddress: String = ""
+    public internal(set) var previewFocusCoordinate: CLLocationCoordinate2D?
+    public internal(set) var previewFitBoundsTrigger: Int = 0
+    public internal(set) var isRecalculatingPreview: Bool = false
+    public internal(set) var currentStepIndex: Int = 0
+    public internal(set) var activePolylineSegmentIndex: Int = 0
+    public internal(set) var activePolylineSegmentFraction: Double = 0.0
+    var activeRouteLinkIndex: Int = 0
+    public internal(set) var distanceToNextManeuverMeters: Double = 0.0
+    public internal(set) var remainingDistanceMeters: Double = 0.0
+    public internal(set) var remainingDurationSeconds: Double = 0.0
     /// Pre-decoded once per ramp (`SWUI-01` Fix: avoids decoding 800x480 PNG inside SwiftUI `body` at 10Hz).
-    public private(set) var activeJunctionImage: UIImage?
-    public private(set) var approachingCameras: [NKSpeedCameraAlert] = []
-    public private(set) var activeSectionSpeedZone: NKSectionSpeedZoneState?
-    public private(set) var destinationEtaWeather: NKDestinationWeatherSummary?
+    public internal(set) var activeJunctionImage: UIImage?
+    public internal(set) var approachingCameras: [NKSpeedCameraAlert] = []
+    public internal(set) var activeSectionSpeedZone: NKSectionSpeedZoneState?
+    public internal(set) var destinationEtaWeather: NKDestinationWeatherSummary?
 
-    private var loadedJunctionImageName: String?
-    private var dismissedJunctionImageName: String?
-    private var cumulativeRemainingMeters: [Double] = []
+    var loadedJunctionImageName: String?
+    var dismissedJunctionImageName: String?
+    var cumulativeRemainingMeters: [Double] = []
     // Req #18 + Bug #43/#44: Section speed zone tracking
-    private var pendingSectionStartCam: NKSpeedCameraAlert?
-    private var sectionStartTimestamp: TimeInterval = 0
-    private var sectionTraveledMeters: Double = 0
-    private var sectionLastCoord: CLLocationCoordinate2D?
-    private var sawSectionEndGateAhead: Bool = false
-    private var announcedSectionEndApproaching: Bool = false
+    var pendingSectionStartCam: NKSpeedCameraAlert?
+    var sectionStartTimestamp: TimeInterval = 0
+    var sectionTraveledMeters: Double = 0
+    var sectionLastCoord: CLLocationCoordinate2D?
+    var sawSectionEndGateAhead: Bool = false
+    var announcedSectionEndApproaching: Bool = false
     // Req #53 (v1.0.24): Section speed overspeed recovery target speed cadence state
-    private var lastSectionOverspeedVoiceTimestamp: TimeInterval = 0
-    private var lastSectionTargetSpeedKmh: Int?
+    var lastSectionOverspeedVoiceTimestamp: TimeInterval = 0
+    var lastSectionTargetSpeedKmh: Int?
 
     // Off-route debounce & reroute guard (DEF-06)
-    private var consecutiveOffRouteSamples: Int = 0
-    private var isRerouting: Bool = false
-    private var lastRerouteTimestamp: TimeInterval = 0
+    var consecutiveOffRouteSamples: Int = 0
+    var isRerouting: Bool = false
+    var lastRerouteTimestamp: TimeInterval = 0
 
     // Simulation Mode (realistic 1x / 2x arc-length speed)
-    public private(set) var isSimulating: Bool = false
+    public internal(set) var isSimulating: Bool = false
     public var simulationSpeedMultiplier: Double = 1.0
-    private var simTask: Task<Void, Never>?
-    private var simDistanceAlongRouteMeters: Double = 0.0
-    private var simTotalPolylineLengthMeters: Double = 0.0
+    var simTask: Task<Void, Never>?
+    var simDistanceAlongRouteMeters: Double = 0.0
+    var simTotalPolylineLengthMeters: Double = 0.0
     /// Bug #55 Fix: Deterministic simulated clock so section-speed average matches simulated cruise speed!
-    private var simClockTimestamp: TimeInterval = 0.0
+    var simClockTimestamp: TimeInterval = 0.0
 
     // Developer Debug Mode (Long-press Settings to toggle; virtual origin & mock driving)
-    public private(set) var isDeveloperDebugMode: Bool = false
+    public internal(set) var isDeveloperDebugMode: Bool = false
     public var isPickingDebugOriginOnMap: Bool = false
-    public private(set) var developerVirtualOriginCoordinate: CLLocationCoordinate2D?
-    public private(set) var developerVirtualOriginLabel: String = ""
+    public internal(set) var developerVirtualOriginCoordinate: CLLocationCoordinate2D?
+    public internal(set) var developerVirtualOriginLabel: String = ""
     public var developerMockHeadingDeg: Double = 0.0
     public var developerMockSpeedKmh: Double = 0.0
-    public private(set) var isDeveloperAutoDriving: Bool = false
-    public private(set) var lastVoiceDebugSummary: String = "尚未播報"
-    private var developerDebugTask: Task<Void, Never>?
-    private var developerClockTimestamp: TimeInterval = 0.0
+    public internal(set) var isDeveloperAutoDriving: Bool = false
+    public internal(set) var lastVoiceDebugSummary: String = "尚未播報"
+    var developerDebugTask: Task<Void, Never>?
+    var developerClockTimestamp: TimeInterval = 0.0
 
     // Dedup, Cooldown & Spec-Compliant Voice Guidance State Machine (`NavVoiceGuidanceEngine`)
-    private static let savedVehicleDefaultsKey = "nknav.prefs.selectedVehicle"
-    private var voiceGuidanceEngine = NavVoiceGuidanceEngine()
-    private var lastSpokenRouteStepIndex: Int?
+    static let savedVehicleDefaultsKey = "nknav.prefs.selectedVehicle"
+    var voiceGuidanceEngine = NavVoiceGuidanceEngine()
+    var lastSpokenRouteStepIndex: Int?
     /// Item #5 Spec Compliance: Monotonic set of already-announced camera IDs (mapped to pole coordinate so
     /// each enforcement camera is spoken STRICTLY ONCE; only pruned after traveling > 500m past it).
-    private var announcedCameraCoords: [Int32: CLLocationCoordinate2D] = [:]
-    private var activeAnnouncedCamera: NKSpeedCameraAlert?
-    private var lastCameraPassedChimeTimestamp: TimeInterval = 0
-    private var lastOverspeedVoiceTimestamp: TimeInterval = 0
-    private var previousSample: NKFusedTelemetrySample?
+    var announcedCameraCoords: [Int32: CLLocationCoordinate2D] = [:]
+    var activeAnnouncedCamera: NKSpeedCameraAlert?
+    var lastCameraPassedChimeTimestamp: TimeInterval = 0
+    var lastOverspeedVoiceTimestamp: TimeInterval = 0
+    var previousSample: NKFusedTelemetrySample?
 
     // Constructor-injected collaborators (`ARCH-01` Fix)
     public let routingClient: any NKMapRoutingClient
-    private let sensorFusion: any NKTelemetryProviding
-    private let themeManager: ThemeManager
-    private let audioManager: AudioPromptManager
-    private let tripRecorder: TripRecorder
+    let sensorFusion: any NKTelemetryProviding
+    let themeManager: ThemeManager
+    let audioManager: AudioPromptManager
+    let tripRecorder: TripRecorder
     public let liveClient: ServerlessLiveClient
 
     public init(
@@ -474,247 +474,7 @@ public final class NavSessionController {
         tripRecorder.beginTripIfNeeded(modeLabel: "純巡航測速", vehicle: preferences.vehicle, destinationTitle: nil)
     }
 
-    // MARK: - Developer Debug Mode (Long-press Settings to enter / exit & restore real GPS)
-
-    public var voiceEngineDebugSnapshot: NKVoiceEngineDebugSnapshot {
-        let v = voiceGuidanceEngine.smoothedSpeedMps
-        let stateStr: String
-        switch voiceGuidanceEngine.state {
-        case .initCheck:    stateStr = "INIT_CHECK"
-        case .preview:      stateStr = "PREVIEW"
-        case .preManeuver:  stateStr = "PRE_MANEUVER"
-        case .waitComplete: stateStr = "WAIT_COMPLETE"
-        case .postManeuver: stateStr = "POST_MANEUVER"
-        case .arrived:      stateStr = "ARRIVED"
-        }
-        return NKVoiceEngineDebugSnapshot(
-            stateLabel: stateStr,
-            activeStepIndex: voiceGuidanceEngine.activeIndex,
-            totalEffectiveSteps: voiceGuidanceEngine.steps.count,
-            smoothedSpeedKmh: v * 3.6,
-            dCloseMeters: NavVoiceGuidanceEngine.dClose(speedMps: v),
-            dPreMeters: NavVoiceGuidanceEngine.dPre(speedMps: v),
-            dPreviewMeters: NavVoiceGuidanceEngine.dPreview(speedMps: v),
-            snappedLinkID: lastSnappedLinkID,
-            roadName: currentRoadName,
-            laneLabel: currentLaneLabel,
-            isElevated: isOnElevatedRoad,
-            speedLimitKmh: currentSpeedLimitKmh,
-            lastVoiceSummary: lastVoiceDebugSummary
-        )
-    }
-
-    public func enterDeveloperDebugMode() {
-        guard !isDeveloperDebugMode else { return }
-        isDeveloperDebugMode = true
-        isPickingDebugOriginOnMap = false
-        isDeveloperAutoDriving = false
-        developerVirtualOriginCoordinate = currentCoordinate
-        developerVirtualOriginLabel = currentRoadName.isEmpty ? "目前位置" : currentRoadName
-        developerMockHeadingDeg = currentHeading
-        developerMockSpeedKmh = 0.0
-        developerClockTimestamp = Date().timeIntervalSince1970
-        startDeveloperDebugTicker()
-        Task { @MainActor [weak self] in
-            await self?.injectDeveloperTelemetryTick(dtSeconds: 0.0)
-        }
-    }
-
-    public func exitDeveloperDebugMode() {
-        guard isDeveloperDebugMode else { return }
-        stopSimulation(restoreRealLocation: false, playEndPrompt: false)
-        isDeveloperAutoDriving = false
-        isPickingDebugOriginOnMap = false
-        isDeveloperDebugMode = false
-        developerDebugTask?.cancel()
-        developerDebugTask = nil
-        developerVirtualOriginCoordinate = nil
-        developerVirtualOriginLabel = ""
-        developerMockSpeedKmh = 0.0
-        refreshIdleTimerAndPerformanceMode()
-
-        // Clear hysteresis & immediately restore live real hardware GPS location
-        resetSnapAndAlertState()
-        if let realSample = lastRealHardwareSample {
-            rawGPSCoordinate = realSample.coordinate
-            currentCoordinate = realSample.coordinate
-            currentHeading = realSample.headingDegrees
-            currentSpeedKmh = realSample.speedKmh
-            Task { @MainActor [weak self] in
-                await self?.processTelemetrySample(realSample)
-            }
-        }
-    }
-
-    public func setDeveloperVirtualOrigin(
-        _ coordinate: CLLocationCoordinate2D,
-        label: String,
-        headingDegrees: Double? = nil,
-        speedKmh: Double? = nil
-    ) async {
-        guard CLLocationCoordinate2DIsValid(coordinate) else { return }
-        if !isDeveloperDebugMode {
-            enterDeveloperDebugMode()
-        }
-        stopSimulation(restoreRealLocation: false, playEndPrompt: false)
-        isPickingDebugOriginOnMap = false
-        developerVirtualOriginCoordinate = coordinate
-        developerVirtualOriginLabel = label
-        if let hdg = headingDegrees {
-            developerMockHeadingDeg = fmod(hdg + 360.0, 360.0)
-        }
-        if let spd = speedKmh {
-            developerMockSpeedKmh = max(0.0, min(140.0, spd))
-        }
-        developerClockTimestamp = Date().timeIntervalSince1970
-        resetSnapAndAlertState()
-        currentCoordinate = coordinate
-        rawGPSCoordinate = coordinate
-        currentHeading = developerMockHeadingDeg
-        currentSpeedKmh = developerMockSpeedKmh
-        await injectDeveloperTelemetryTick(dtSeconds: 0.0)
-    }
-
-    public func applyDeveloperMockKinematics(headingDegrees: Double, speedKmh: Double) {
-        developerMockHeadingDeg = fmod(headingDegrees + 360.0, 360.0)
-        developerMockSpeedKmh = max(0.0, min(140.0, speedKmh))
-        guard isDeveloperDebugMode, !isSimulating else { return }
-        Task { @MainActor [weak self] in
-            await self?.injectDeveloperTelemetryTick(dtSeconds: 0.0)
-        }
-    }
-
-    public func setDeveloperAutoDriving(_ enabled: Bool) {
-        guard isDeveloperDebugMode else { return }
-        isDeveloperAutoDriving = enabled
-        if enabled && developerMockSpeedKmh < 10.0 {
-            developerMockSpeedKmh = 50.0
-        }
-        refreshIdleTimerAndPerformanceMode()
-        startDeveloperDebugTicker()
-    }
-
-    public func triggerDeveloperVoiceTest(_ kind: NKDeveloperVoiceTestKind) {
-        switch kind {
-        case .p3Preview:
-            let tokens: [NKVoiceToken] = [
-                NKVoiceToken(slotID: 300500, text: "前方 500 公尺", pauseAfter: true),
-                NKVoiceToken(slotID: 800202, text: "請行駛左側兩車道", pauseAfter: true),
-                NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
-                NKVoiceToken(slotID: 900002, text: "左轉", pauseAfter: false)
-            ]
-            lastVoiceDebugSummary = "[P3] 前方 500 公尺，請行駛左側兩車道，在紅綠燈左轉"
-            audioManager.enqueueNavigationTokens(tokens, priority: .p3Preview)
-        case .p2PreManeuver:
-            let tokens: [NKVoiceToken] = [
-                NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
-                NKVoiceToken(slotID: 900001, text: "右轉", pauseAfter: true),
-                NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: true),
-                NKVoiceToken(slotID: 800115, text: "前方", pauseAfter: false),
-                NKVoiceToken(slotID: 500503, text: "進入快速道路", pauseAfter: false)
-            ]
-            lastVoiceDebugSummary = "[P2] 在紅綠燈右轉，然後，前方進入快速道路"
-            audioManager.enqueueNavigationTokens(tokens, priority: .p2PreManeuver)
-        case .s10Preempt:
-            let p3Tokens: [NKVoiceToken] = [
-                NKVoiceToken(slotID: 300400, text: "前方 400 公尺", pauseAfter: true),
-                NKVoiceToken(slotID: 400100, text: "請行駛右側車道", pauseAfter: true),
-                NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
-                NKVoiceToken(slotID: 900001, text: "右轉", pauseAfter: false)
-            ]
-            audioManager.enqueueNavigationTokens(p3Tokens, priority: .p3Preview)
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(900))
-                guard let self else { return }
-                let p2Tokens: [NKVoiceToken] = [
-                    NKVoiceToken(slotID: 400100, text: "請行駛右側車道", pauseAfter: true),
-                    NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
-                    NKVoiceToken(slotID: 900001, text: "右轉", pauseAfter: false)
-                ]
-                self.lastVoiceDebugSummary = "[S10 P2 搶斷 P3] 請行駛右側車道，在紅綠燈右轉"
-                self.audioManager.enqueueNavigationTokens(p2Tokens, priority: .p2PreManeuver)
-            }
-        case .p1Arrival:
-            let tokens = NavVoiceGuidanceEngine.buildArrivalAnnouncement(side: .right)
-            lastVoiceDebugSummary = "[P1] 已抵達目的地，位於您的右側"
-            audioManager.enqueueNavigationTokens(tokens, priority: .p1Arrival)
-        case .sectionSpeed:
-            let tokens: [NKVoiceToken] = [
-                NKVoiceToken(slotID: 800401, text: "進入區間測速", pauseAfter: true),
-                NKVoiceToken(slotID: 700060, text: "限速 60 公里", pauseAfter: false)
-            ]
-            lastVoiceDebugSummary = "[安全 P2] 進入區間測速，限速 60 公里"
-            audioManager.enqueueSafetyTokens(tokens, priority: .p2PreManeuver)
-        }
-    }
-
-    private func resetSnapAndAlertState() {
-        lastSnappedLinkID = nil
-        lastCommittedSnap = nil
-        pendingSwitchLinkID = nil
-        pendingSwitchCount = 0
-        lastReliableTravelHeadingDeg = nil
-        lastDoorplateUpdateTimestamp = 0
-        announcedCameraCoords.removeAll()
-        activeAnnouncedCamera = nil
-        activeSectionSpeedZone = nil
-        pendingSectionStartCam = nil
-        sectionStartTimestamp = 0
-        sectionTraveledMeters = 0
-        sectionLastCoord = nil
-        sawSectionEndGateAhead = false
-        announcedSectionEndApproaching = false
-    }
-
-    private func startDeveloperDebugTicker() {
-        developerDebugTask?.cancel()
-        guard isDeveloperDebugMode else { return }
-        developerDebugTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                guard let self, self.isDeveloperDebugMode else { break }
-                let intervalMs: Int = self.isDeveloperAutoDriving ? 100 : 1000
-                try? await Task.sleep(for: .milliseconds(intervalMs))
-                guard !Task.isCancelled, self.isDeveloperDebugMode else { break }
-                if !self.isSimulating {
-                    await self.injectDeveloperTelemetryTick(dtSeconds: Double(intervalMs) / 1000.0)
-                }
-            }
-        }
-    }
-
-    private func injectDeveloperTelemetryTick(dtSeconds: Double) async {
-        guard isDeveloperDebugMode, var coord = developerVirtualOriginCoordinate else { return }
-        if developerClockTimestamp <= 0 {
-            developerClockTimestamp = Date().timeIntervalSince1970
-        }
-        if isDeveloperAutoDriving && dtSeconds > 0 && developerMockSpeedKmh > 0.5 {
-            // Advance virtual origin along snapped road heading (or user-selected mock heading)
-            let driveHeading = lastCommittedSnap?.roadHeadingDegrees ?? developerMockHeadingDeg
-            developerMockHeadingDeg = driveHeading
-            let moveMeters = (developerMockSpeedKmh / 3.6) * dtSeconds
-            let rad = driveHeading * .pi / 180.0
-            let cosLat = max(0.2, cos(coord.latitude * .pi / 180.0))
-            coord = CLLocationCoordinate2D(
-                latitude: coord.latitude + (cos(rad) * moveMeters) / 111_132.0,
-                longitude: coord.longitude + (sin(rad) * moveMeters) / (111_320.0 * cosLat)
-            )
-            developerVirtualOriginCoordinate = coord
-        }
-        developerClockTimestamp += max(0.05, dtSeconds)
-        let sample = NKFusedTelemetrySample(
-            timestamp: developerClockTimestamp,
-            coordinate: coord,
-            altitudeMeters: 15.0,
-            relativeClimb8sMeters: 0.0,
-            deltaPitchDegrees: 0.0,
-            speedKmh: isDeveloperAutoDriving ? developerMockSpeedKmh : developerMockSpeedKmh,
-            headingDegrees: developerMockHeadingDeg,
-            hasReliableMovementHeading: true,
-            isDeadReckoningInTunnel: false,
-            inferredLayerLock: preferences.startLayer
-        )
-        await processTelemetrySample(sample)
-    }
+    // Developer Debug Mode methods extracted to `NavSession+DeveloperDebug.swift` (Audit #9, v1.0.25)
 
     public func startNavigation(
         to destination: CLLocationCoordinate2D,
@@ -812,7 +572,7 @@ public final class NavSessionController {
         }
     }
 
-    private func applyNewActiveRoute(_ route: NKCalculatedRoute) {
+    func applyNewActiveRoute(_ route: NKCalculatedRoute) {
         activeRoute = route
         currentStepIndex = (route.steps.count > 1 && route.steps[0].maneuver == .depart) ? 1 : 0
         activePolylineSegmentIndex = 0
@@ -846,213 +606,7 @@ public final class NavSessionController {
         }
     }
 
-    // MARK: - Req #50 (v1.0.24): Multi-Stop Waypoints (`中途點`) Management & Leg Chaining
-
-    public func addWaypoint(title: String, address: String = "", coordinate: CLLocationCoordinate2D) async {
-        guard driveMode == .activeNavigation, destinationCoordinate != nil else { return }
-        waypoints.append(NKRouteWaypoint(name: title, address: address, coordinate: coordinate))
-        await recalculateActiveRouteWithWaypoints()
-    }
-
-    public func removeWaypoint(id: UUID) async {
-        guard let idx = waypoints.firstIndex(where: { $0.id == id }) else { return }
-        waypoints.remove(at: idx)
-        await recalculateActiveRouteWithWaypoints()
-    }
-
-    public func moveWaypoint(from source: IndexSet, to destination: Int) async {
-        guard !waypoints.isEmpty else { return }
-        var reordered = waypoints
-        let moving = source.sorted().map { reordered[$0] }
-        for idx in source.sorted(by: >) {
-            reordered.remove(at: idx)
-        }
-        let target = min(reordered.count, max(0, destination - source.filter { $0 < destination }.count))
-        reordered.insert(contentsOf: moving, at: target)
-        waypoints = reordered
-        await recalculateActiveRouteWithWaypoints()
-    }
-
-    public func clearWaypoints() async {
-        guard !waypoints.isEmpty else { return }
-        waypoints = []
-        await recalculateActiveRouteWithWaypoints()
-    }
-
-    private func recalculateActiveRouteWithWaypoints() async {
-        guard driveMode == .activeNavigation, let dest = destinationCoordinate else { return }
-        let wasSimulating = isSimulating
-        let simMul = simulationSpeedMultiplier
-        if wasSimulating {
-            stopSimulation(restoreRealLocation: false, playEndPrompt: false)
-        }
-        let hdgHint: Double? = (currentSpeedKmh >= 4.5 || isDeveloperDebugMode) ? currentHeading : lastReliableTravelHeadingDeg
-        var legPrefs = preferences
-        if legPrefs.startLayer == .automatic, let snap = lastCommittedSnap {
-            if snap.isElevated { legPrefs.startLayer = .elevatedOnly }
-            else if snap.laneLabel == "快車道" { legPrefs.startLayer = .fastLaneOnly }
-        }
-        if let merged = await computeMultiLegRoute(
-            from: currentCoordinate,
-            waypoints: waypoints,
-            to: dest,
-            originHeadingDegrees: hdgHint,
-            preferences: legPrefs,
-            strategyLabel: waypoints.isEmpty ? "推薦路線" : "含中途點路線",
-            isReroute: false,
-            rerouteBufferMeters: 0.0
-        ) {
-            applyNewActiveRoute(merged)
-            if wasSimulating {
-                startSimulation(multiplier: simMul)
-            }
-        }
-    }
-
-    private func computeMultiLegRoute(
-        from origin: CLLocationCoordinate2D,
-        waypoints wps: [NKRouteWaypoint],
-        to destination: CLLocationCoordinate2D,
-        originHeadingDegrees: Double?,
-        preferences legPrefs: NKRoutePreferences,
-        strategyLabel: String,
-        isReroute: Bool,
-        rerouteBufferMeters: Double
-    ) async -> NKCalculatedRoute? {
-        guard !wps.isEmpty else {
-            return await routingClient.calculateRoute(
-                from: origin,
-                to: destination,
-                originHeadingDegrees: originHeadingDegrees,
-                preferences: legPrefs,
-                strategyLabel: strategyLabel,
-                isReroute: isReroute,
-                rerouteBufferMeters: rerouteBufferMeters
-            )
-        }
-
-        let stopCoords: [CLLocationCoordinate2D] = wps.map(\.coordinate) + [destination]
-        var legOrigin = origin
-        var legHeading = originHeadingDegrees
-        var totalDist = 0.0
-        var totalDur = 0.0
-        var totalLights: UInt32 = 0
-        var totalHooks: UInt32 = 0
-        var totalMs = 0.0
-        var mergedLinks: [UInt32] = []
-        var mergedCoords: [CLLocationCoordinate2D] = []
-        var mergedSteps: [NKRouteStep] = []
-        var mergedTLIndices: [Int] = []
-
-        for (legIdx, stopCoord) in stopCoords.enumerated() {
-            var curPrefs = legPrefs
-            if legIdx > 0 { curPrefs.startLayer = .automatic }
-            guard let leg = await routingClient.calculateRoute(
-                from: legOrigin,
-                to: stopCoord,
-                originHeadingDegrees: legHeading,
-                preferences: curPrefs,
-                strategyLabel: strategyLabel,
-                isReroute: (legIdx == 0) ? isReroute : false,
-                rerouteBufferMeters: (legIdx == 0) ? rerouteBufferMeters : 0.0
-            ) else {
-                return nil
-            }
-
-            let vtxOffset: Int
-            if mergedCoords.isEmpty {
-                vtxOffset = 0
-                mergedCoords.append(contentsOf: leg.coordinates)
-            } else {
-                vtxOffset = max(0, mergedCoords.count - 1)
-                if leg.coordinates.count > 1 {
-                    mergedCoords.append(contentsOf: leg.coordinates.dropFirst())
-                }
-            }
-
-            mergedLinks.append(contentsOf: leg.linkIDs)
-            for tlIdx in leg.trafficLightVertexIndices {
-                mergedTLIndices.append(tlIdx + vtxOffset)
-            }
-
-            let isIntermediateLeg = (legIdx < wps.count)
-            for st in leg.steps {
-                if legIdx > 0 && st.maneuver == .depart { continue }
-                if isIntermediateLeg && st.maneuver == .arrive {
-                    let wp = wps[legIdx]
-                    mergedSteps.append(NKRouteStep(
-                        maneuver: .straight,
-                        roadName: "中途點：\(wp.name)",
-                        junctionImageName: nil,
-                        distanceMeters: st.distanceMeters,
-                        durationSeconds: st.durationSeconds,
-                        coordinate: wp.coordinate,
-                        polylineVertexIndex: st.polylineVertexIndex + vtxOffset,
-                        voiceSemanticCode: 900018, // 已到達中途點
-                        isElevated: st.isElevated,
-                        isTunnel: st.isTunnel,
-                        junctionEndVertexIndex: st.junctionEndVertexIndex + vtxOffset,
-                        hasTrafficLight: false,
-                        roadFRC: st.roadFRC
-                    ))
-                } else {
-                    mergedSteps.append(NKRouteStep(
-                        maneuver: st.maneuver,
-                        roadName: st.roadName,
-                        junctionImageName: st.junctionImageName,
-                        distanceMeters: st.distanceMeters,
-                        durationSeconds: st.durationSeconds,
-                        coordinate: st.coordinate,
-                        polylineVertexIndex: st.polylineVertexIndex + vtxOffset,
-                        voiceSemanticCode: st.voiceSemanticCode,
-                        isElevated: st.isElevated,
-                        isTunnel: st.isTunnel,
-                        junctionEndVertexIndex: st.junctionEndVertexIndex + vtxOffset,
-                        hasTrafficLight: st.hasTrafficLight,
-                        roadFRC: st.roadFRC,
-                        laneCount: st.laneCount,
-                        recommendedLaneMask: st.recommendedLaneMask,
-                        entersFastLane: st.entersFastLane,
-                        entersSlowLane: st.entersSlowLane,
-                        isFirstIntersectionAfterSignal: st.isFirstIntersectionAfterSignal,
-                        roundaboutExitNumber: st.roundaboutExitNumber,
-                        isRoundaboutExit: st.isRoundaboutExit,
-                        signpostText: st.signpostText,
-                        signpostBoardStyle: st.signpostBoardStyle,
-                        realImageDay: st.realImageDay,
-                        realImageNight: st.realImageNight,
-                        laneArrowMasks: st.laneArrowMasks
-                    ))
-                }
-            }
-
-            totalDist += leg.totalDistanceMeters
-            totalDur += leg.expectedTravelTimeSeconds
-            totalLights += leg.trafficLightCount
-            totalHooks += leg.twoStageLeftTurnCount
-            totalMs += leg.computeTimeMs
-            legOrigin = stopCoord
-            if leg.coordinates.count >= 2 {
-                legHeading = Self.bearingDegrees(from: leg.coordinates[leg.coordinates.count - 2], to: leg.coordinates[leg.coordinates.count - 1])
-            } else {
-                legHeading = nil
-            }
-        }
-
-        return NKCalculatedRoute(
-            strategyLabel: strategyLabel,
-            vehicle: legPrefs.vehicle,
-            totalDistanceMeters: totalDist,
-            expectedTravelTimeSeconds: totalDur,
-            trafficLightCount: totalLights,
-            twoStageLeftTurnCount: totalHooks,
-            linkIDs: mergedLinks,
-            coordinates: mergedCoords,
-            steps: mergedSteps,
-            computeTimeMs: totalMs,
-            trafficLightVertexIndices: mergedTLIndices
-        )
-    }
+    // Waypoints management & multi-leg chaining extracted to `NavSession+Waypoints.swift` (Audit #9, v1.0.25)
 
     public func stopSession() {
         stopSimulation(restoreRealLocation: false, playEndPrompt: false)
@@ -1238,190 +792,11 @@ public final class NavSessionController {
         themeManager.setTunnelEnvironment(snap.isTunnel)
     }
 
-    // MARK: - Realistic Arc-Length Simulation Mode (Bug #21 Fix: 1x / 2x Real-World Speed + GPS Snap-Back)
-
-    public func startSimulation(multiplier: Double = 1.0) {
-        guard let route = activeRoute, route.coordinates.count >= 2 else { return }
-        simulationSpeedMultiplier = max(0.5, min(3.0, multiplier))
-        isSimulating = true
-        simDistanceAlongRouteMeters = 0.0
-        simClockTimestamp = Date().timeIntervalSince1970
-        if cumulativeRemainingMeters.isEmpty {
-            cumulativeRemainingMeters = Self.buildCumulativeRemainingTable(for: route.coordinates)
-        }
-        simTotalPolylineLengthMeters = cumulativeRemainingMeters.first ?? route.totalDistanceMeters
-        currentStepIndex = (route.steps.count > 1 && route.steps[0].maneuver == .depart) ? 1 : 0
-        activePolylineSegmentIndex = 0
-        activePolylineSegmentFraction = 0.0
-        activeRouteLinkIndex = 0
-        let simVoiceSteps = NavVoiceGuidanceEngine.buildSteps(
-            from: route,
-            cumulativeRemainingMeters: cumulativeRemainingMeters,
-            destinationCoordinate: destinationCoordinate
-        )
-        voiceGuidanceEngine.reset(steps: simVoiceSteps, initialSpeedKmh: 50.0)
-        lastSpokenRouteStepIndex = nil
-        announcedCameraCoords.removeAll()
-        activeSectionSpeedZone = nil
-        pendingSectionStartCam = nil
-        sectionStartTimestamp = 0
-        sectionTraveledMeters = 0
-        sectionLastCoord = nil
-        lastSnappedLinkID = nil
-        lastCommittedSnap = nil
-        pendingSwitchLinkID = nil
-        pendingSwitchCount = 0
-        lastReliableTravelHeadingDeg = nil
-
-        // v1.0.21 Thermal Fix: Pause hardware GPS/IMU/Compass while simulating to save battery & heat!
-        sensorFusion.stop()
-        // v1.0.21 Voice Fix: Clear any stale utterance cleanly before starting simulation voice
-        audioManager.stopAllPlayback()
-        if themeManager.enableVoiceGuidance {
-            audioManager.enqueuePrompt(slotID: 900070) // 「導航模擬開始」
-        }
-        simTask?.cancel()
-        simTask = Task { @MainActor [weak self] in
-            // Let "導航模擬開始" begin cleanly before the first telemetry tick
-            try? await Task.sleep(for: .milliseconds(250))
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(100))
-                guard let self, !Task.isCancelled, self.isSimulating else { break }
-                await self.stepSimulation(dtSeconds: 0.1)
-            }
-        }
-    }
-
-    public func setSimulationSpeedMultiplier(_ multiplier: Double) {
-        simulationSpeedMultiplier = max(0.5, min(3.0, multiplier))
-    }
-
-    public func stopSimulation(restoreRealLocation: Bool = true, playEndPrompt: Bool = true) {
-        let wasSimulating = isSimulating
-        isSimulating = false
-        simTask?.cancel()
-        simTask = nil
-        if wasSimulating {
-            audioManager.stopAllPlayback()
-            if playEndPrompt && themeManager.enableVoiceGuidance {
-                audioManager.enqueuePrompt(slotID: 900071) // 「導航模擬結束」
-            }
-            if restoreRealLocation {
-                if !isDeveloperDebugMode {
-                    sensorFusion.start()
-                }
-                lastSnappedLinkID = nil
-                lastCommittedSnap = nil
-                pendingSwitchLinkID = nil
-                pendingSwitchCount = 0
-                lastReliableTravelHeadingDeg = nil
-                if isDeveloperDebugMode {
-                    Task { @MainActor [weak self] in
-                        await self?.injectDeveloperTelemetryTick(dtSeconds: 0.0)
-                    }
-                } else if let realSample = lastRealHardwareSample {
-                    rawGPSCoordinate = realSample.coordinate
-                    currentCoordinate = realSample.coordinate
-                    currentSpeedKmh = realSample.speedKmh
-                    Task { @MainActor [weak self] in
-                        await self?.processTelemetrySample(realSample)
-                    }
-                }
-            }
-        }
-    }
-
-    private func stepSimulation(dtSeconds: Double) async {
-        guard let route = activeRoute,
-              route.coordinates.count >= 2,
-              cumulativeRemainingMeters.count == route.coordinates.count else {
-            stopSimulation(restoreRealLocation: true, playEndPrompt: false)
-            return
-        }
-
-        if simDistanceAlongRouteMeters >= simTotalPolylineLengthMeters {
-            if themeManager.enableVoiceGuidance && voiceGuidanceEngine.state != .arrived {
-                audioManager.enqueueNavigationTokens(
-                    NavVoiceGuidanceEngine.buildArrivalAnnouncement(side: .ahead),
-                    priority: .p1Arrival
-                )
-            }
-            stopSimulation(restoreRealLocation: true, playEndPrompt: false)
-            return
-        }
-
-        // Realistic Taiwan road speed profile: urban ~48 km/h, expressway/freeway ~85 km/h, slowing to 28 km/h into turns!
-        let nextStep = (currentStepIndex < route.steps.count) ? route.steps[currentStepIndex] : nil
-        let isHighway = (nextStep?.roadFRC ?? 5) <= 1 || isOnElevatedRoad
-        var cruiseKmh: Double = isHighway ? 85.0 : Double(max(38, min(55, currentSpeedLimitKmh > 0 ? currentSpeedLimitKmh : 48)))
-        if let st = nextStep,
-           st.maneuver != .straight && st.maneuver != .depart && st.maneuver != .arrive,
-           distanceToNextManeuverMeters < 45.0 {
-            cruiseKmh = min(cruiseKmh, 28.0)
-        }
-
-        let stepMeters = (cruiseKmh / 3.6) * dtSeconds * simulationSpeedMultiplier
-        simDistanceAlongRouteMeters = min(simTotalPolylineLengthMeters, simDistanceAlongRouteMeters + stepMeters)
-        simClockTimestamp += dtSeconds * simulationSpeedMultiplier
-
-        let targetRemaining = max(0.0, simTotalPolylineLengthMeters - simDistanceAlongRouteMeters)
-        let (coord, brg) = Self.sampleAlongRoute(
-            coordinates: route.coordinates,
-            cumulativeRemaining: cumulativeRemainingMeters,
-            targetRemainingMeters: targetRemaining
-        )
-
-        let fakeSample = NKFusedTelemetrySample(
-            timestamp: simClockTimestamp,
-            coordinate: coord,
-            altitudeMeters: 15.0,
-            relativeClimb8sMeters: 0.0,
-            deltaPitchDegrees: 0.0,
-            speedKmh: cruiseKmh,
-            headingDegrees: brg,
-            hasReliableMovementHeading: true,
-            isDeadReckoningInTunnel: false,
-            inferredLayerLock: preferences.startLayer
-        )
-        await processTelemetrySample(fakeSample)
-    }
-
-    private static func sampleAlongRoute(
-        coordinates: [CLLocationCoordinate2D],
-        cumulativeRemaining: [Double],
-        targetRemainingMeters: Double
-    ) -> (CLLocationCoordinate2D, Double) {
-        guard coordinates.count >= 2 else {
-            return (coordinates.first ?? CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468), 0.0)
-        }
-        // cumulativeRemaining is monotonically decreasing from index 0 to count-1 (0.0)
-        var lo = 0
-        var hi = coordinates.count - 2
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if cumulativeRemaining[mid + 1] > targetRemainingMeters {
-                lo = mid + 1
-            } else {
-                hi = mid
-            }
-        }
-        let segStartRem = cumulativeRemaining[lo]
-        let segEndRem = cumulativeRemaining[lo + 1]
-        let segLen = max(1e-4, segStartRem - segEndRem)
-        let frac = max(0.0, min(1.0, (segStartRem - targetRemainingMeters) / segLen))
-        let a = coordinates[lo]
-        let b = coordinates[lo + 1]
-        let coord = CLLocationCoordinate2D(
-            latitude: a.latitude + (b.latitude - a.latitude) * frac,
-            longitude: a.longitude + (b.longitude - a.longitude) * frac
-        )
-        let brg = bearingDegrees(from: a, to: b)
-        return (coord, brg)
-    }
+    // Simulation Mode extracted to `NavSession+Simulation.swift` (Audit #9, v1.0.25)
 
     // MARK: - Core 1Hz-10Hz Telemetry & Guidance Pipeline
 
-    private func processTelemetrySample(_ sample: NKFusedTelemetrySample) async {
+    func processTelemetrySample(_ sample: NKFusedTelemetrySample) async {
         rawGPSCoordinate = sample.coordinate
         currentSpeedKmh = sample.speedKmh
         isDeadReckoningInTunnel = sample.isDeadReckoningInTunnel
@@ -2201,216 +1576,7 @@ public final class NavSessionController {
         return nil
     }
 
-    private func updateSectionSpeedZoneMonitor(
-        rawCams: [NKSpeedCameraAlert],
-        gateEvents: [NKVirtualGateEvent],
-        snap: NKRoadSnapInfo?,
-        timestamp: TimeInterval
-    ) {
-        guard driveMode != .idle else {
-            activeSectionSpeedZone = nil
-            pendingSectionStartCam = nil
-            sawSectionEndGateAhead = false
-            announcedSectionEndApproaching = false
-            return
-        }
-
-        // Bug #39 + #43/#44 Fix: Track ONLY verified net.camera Section Speed START gates (camType == 4 with paired endCameraID > 0)
-        if activeSectionSpeedZone == nil,
-           let startCandidate = rawCams.first(where: {
-               $0.camType == 4 && $0.endCameraID > 0 && $0.extraZoneLengthMeters > 0 && $0.distanceMeters <= 120.0
-           }) {
-            pendingSectionStartCam = startCandidate
-        }
-
-        // Bug #43 & #44 Fix: Strictly stay active from Start Gate until paired End Gate (camType == 5) is crossed!
-        if var zone = activeSectionSpeedZone {
-            let endCam = rawCams.first(where: { $0.id == zone.endCameraID })
-            if endCam != nil {
-                sawSectionEndGateAhead = true
-            }
-            if let endC = endCam,
-               endC.distanceMeters <= 250.0,
-               !announcedSectionEndApproaching,
-               themeManager.enableVoiceGuidance {
-                announcedSectionEndApproaching = true
-                audioManager.enqueueSafetyTokens(
-                    [NKVoiceToken(slotID: 800402, text: NKVoiceSlotCatalog.defaultText(for: 800402), pauseAfter: false)],
-                    priority: .p3Preview
-                )
-            }
-
-            let crossedEndGate = zone.endCameraID > 0 && gateEvents.contains(where: { $0.cameraID == zone.endCameraID })
-            let nearEndGateCam = (endCam?.distanceMeters ?? 9999.0) <= 15.0
-            let passedEndGate = sawSectionEndGateAhead && endCam == nil && (currentSpeedKmh >= 5.0 || isSimulating)
-            let corridorTimeout = sectionTraveledMeters >= Double(zone.zoneLengthMeters) + 500.0
-            if crossedEndGate || nearEndGateCam || passedEndGate || corridorTimeout {
-                if (crossedEndGate || nearEndGateCam || passedEndGate) && themeManager.enableVoiceGuidance {
-                    // Bug #54 Fix: Protected spoken end-gate announcement ONLY (cannot be eaten by next prompt!)
-                    audioManager.enqueueSafetyTokens(
-                        [NKVoiceToken(slotID: 800403, text: NKVoiceSlotCatalog.defaultText(for: 800403), pauseAfter: false)],
-                        priority: .p2PreManeuver,
-                        protected: true
-                    )
-                }
-                activeSectionSpeedZone = nil
-                pendingSectionStartCam = nil
-                sectionLastCoord = nil
-                sawSectionEndGateAhead = false
-                announcedSectionEndApproaching = false
-                return
-            }
-
-            if let prevC = sectionLastCoord {
-                let delta = min(150.0, Self.planarApproxDistanceMeters(prevC, currentCoordinate))
-                sectionTraveledMeters += delta
-            }
-            sectionLastCoord = currentCoordinate
-            let elapsed = max(0.5, timestamp - sectionStartTimestamp)
-            zone.traveledMeters = sectionTraveledMeters
-            zone.elapsedSeconds = elapsed
-            zone.averageSpeedKmh = (sectionTraveledMeters / elapsed) * 3.6
-            if let endC = endCam {
-                zone.remainingMeters = max(0.0, endC.distanceMeters)
-            } else {
-                zone.remainingMeters = max(0.0, Double(zone.zoneLengthMeters) - sectionTraveledMeters)
-            }
-
-            // Req #53 (v1.0.24): Section Speed Overspeed Target Recovery Speed Calculation & Adaptive Voice Reminder
-            // When averageSpeedKmh > speedLimit + tolerance (after >=120m & >=5s to avoid gate entry noise),
-            // compute exact remaining-corridor max speed so final average returns <= speedLimit, strictly floored
-            // to a multiple of 10 km/h ("可報低不可報高")!
-            let tol = Double(themeManager.overspeedToleranceKmh)
-            let isAvgOverGrace = themeManager.enableOverspeedWarning &&
-                zone.speedLimitKmh > 0 &&
-                zone.traveledMeters >= 120.0 &&
-                elapsed >= 5.0 &&
-                zone.averageSpeedKmh > (Double(zone.speedLimitKmh) + tol)
-
-            if isAvgOverGrace {
-                let remM = max(1.0, zone.remainingMeters)
-                let totalEffM = zone.traveledMeters + remM
-                let minLegalTimeSec = totalEffM / (Double(zone.speedLimitKmh) / 3.6)
-                let remTimeBudgetSec = minLegalTimeSec - elapsed
-                let rawTargetKmh = (remTimeBudgetSec > 1.0) ? ((remM / remTimeBudgetSec) * 3.6) : 10.0
-                let floored10 = max(10, Int(floor(rawTargetKmh / 10.0)) * 10)
-                let targetKmh = min(max(10, zone.speedLimitKmh - 10), floored10)
-                zone.recommendedTargetSpeedKmh = targetKmh
-
-                // Adaptive cadence: repeat every 20s while overspeeding, or earlier after 10s if target drops another >=10 km/h
-                let sinceLast = timestamp - lastSectionOverspeedVoiceTimestamp
-                let tierDropped = lastSectionTargetSpeedKmh.map { targetKmh <= ($0 - 10) } ?? false
-                let shouldSpeakNow = (lastSectionOverspeedVoiceTimestamp == 0) ||
-                    (sinceLast >= 20.0) ||
-                    (tierDropped && sinceLast >= 10.0)
-                if shouldSpeakNow && themeManager.enableVoiceGuidance {
-                    lastSectionOverspeedVoiceTimestamp = timestamp
-                    lastSectionTargetSpeedKmh = targetKmh
-                    let msg = "區間均速超速，接下來請降速至 \(targetKmh) 公里以下"
-                    audioManager.enqueueSafetyTokens(
-                        [NKVoiceToken(slotID: nil, text: msg, pauseAfter: false)],
-                        priority: .p2PreManeuver,
-                        protected: true
-                    )
-                }
-            } else {
-                zone.recommendedTargetSpeedKmh = nil
-            }
-
-            activeSectionSpeedZone = zone
-            return
-        }
-
-        // Bug #39 Fix: Require a verified pending camType == 4 Section Speed Start Gate before entering!
-        guard let pending = pendingSectionStartCam,
-              pending.camType == 4,
-              pending.endCameraID > 0,
-              pending.extraZoneLengthMeters > 0 else {
-            return
-        }
-
-        // Entry trigger 1: Virtual gate crossing physically near the verified Section Speed Start Gate
-        if gateEvents.contains(where: { ev in
-            Self.planarApproxDistanceMeters(
-                pending.coordinate,
-                CLLocationCoordinate2D(latitude: ev.latitude, longitude: ev.longitude)
-            ) <= 40.0
-        }) {
-            startSectionSpeedZone(
-                startCameraID: pending.id,
-                endCameraID: pending.endCameraID,
-                speedLimitKmh: pending.speedLimitKmh > 0 ? pending.speedLimitKmh : (snap?.speedLimitKmh ?? 0),
-                zoneLengthMeters: pending.extraZoneLengthMeters,
-                roadName: pending.roadName.isEmpty ? currentRoadName : pending.roadName,
-                coordinate: pending.coordinate,
-                timestamp: timestamp
-            )
-            pendingSectionStartCam = nil
-            return
-        }
-
-        // Entry trigger 2: Pending start gate crossed closely (<= 15m or just dropped behind vehicle)
-        let stillAhead = rawCams.contains(where: { $0.id == pending.id })
-        let veryClose = pending.distanceMeters <= 15.0
-        let justPassed = !stillAhead && Self.planarApproxDistanceMeters(currentCoordinate, pending.coordinate) <= 85.0 && (currentSpeedKmh >= 5.0 || isSimulating)
-        if veryClose || justPassed {
-            startSectionSpeedZone(
-                startCameraID: pending.id,
-                endCameraID: pending.endCameraID,
-                speedLimitKmh: pending.speedLimitKmh > 0 ? pending.speedLimitKmh : (snap?.speedLimitKmh ?? 0),
-                zoneLengthMeters: pending.extraZoneLengthMeters,
-                roadName: pending.roadName.isEmpty ? currentRoadName : pending.roadName,
-                coordinate: pending.coordinate,
-                timestamp: timestamp
-            )
-            pendingSectionStartCam = nil
-        }
-    }
-
-    private func startSectionSpeedZone(
-        startCameraID: Int32,
-        endCameraID: Int32,
-        speedLimitKmh: Int,
-        zoneLengthMeters: Int,
-        roadName: String,
-        coordinate: CLLocationCoordinate2D,
-        timestamp: TimeInterval
-    ) {
-        sectionStartTimestamp = timestamp
-        sectionTraveledMeters = 0.0
-        sectionLastCoord = currentCoordinate
-        sawSectionEndGateAhead = false
-        announcedSectionEndApproaching = false
-        lastSectionOverspeedVoiceTimestamp = 0
-        lastSectionTargetSpeedKmh = nil
-        activeSectionSpeedZone = NKSectionSpeedZoneState(
-            startCameraID: startCameraID,
-            endCameraID: endCameraID,
-            speedLimitKmh: speedLimitKmh,
-            zoneLengthMeters: zoneLengthMeters,
-            roadName: roadName,
-            traveledMeters: 0.0,
-            elapsedSeconds: 0.5,
-            averageSpeedKmh: currentSpeedKmh,
-            remainingMeters: Double(zoneLengthMeters),
-            coordinate: coordinate
-        )
-        // Bug #43 + #53 Fix: Protected Section Speed Start Gate announcement so it is NEVER silenced or dropped
-        if themeManager.enableVoiceGuidance {
-            var tokens: [NKVoiceToken] = [
-                NKVoiceToken(slotID: 800401, text: NKVoiceSlotCatalog.defaultText(for: 800401), pauseAfter: speedLimitKmh > 0)
-            ]
-            if speedLimitKmh > 0 {
-                let limitSlot = Self.speedLimitVoiceSlot(forKmh: speedLimitKmh)
-                tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(speedLimitKmh) 公里", pauseAfter: false))
-            }
-            audioManager.enqueueSafetyTokens(tokens, priority: .p2PreManeuver, protected: true)
-        }
-        // Clear pending Start Gate lock so downstream cameras inside the corridor don't stay blocked
-        if activeAnnouncedCamera?.id == startCameraID {
-            activeAnnouncedCamera = nil
-        }
-    }
+    // Section Speed Zone monitor extracted to `NavSession+SectionSpeed.swift` (Audit #5, #8, #9, v1.0.25)
 
     /// Req #22 Helper: Computes exact count, distance to 1st upcoming traffic light, and spacing between last two lights.
     private func computeSignalAheadContext(
@@ -2611,7 +1777,7 @@ public final class NavSessionController {
         }
     }
 
-    private static func speedLimitVoiceSlot(forKmh kmh: Int) -> UInt32? {
+    static func speedLimitVoiceSlot(forKmh kmh: Int) -> UInt32? {
         switch kmh {
         case 15: return 700010
         case 20: return 700020
@@ -2637,7 +1803,7 @@ public final class NavSessionController {
         let perpendicularDistanceMeters: Double
     }
 
-    private static func buildCumulativeRemainingTable(for coords: [CLLocationCoordinate2D]) -> [Double] {
+    static func buildCumulativeRemainingTable(for coords: [CLLocationCoordinate2D]) -> [Double] {
         guard coords.count >= 2 else { return [0.0] }
         var rem = Array(repeating: 0.0, count: coords.count)
         for i in stride(from: coords.count - 2, through: 0, by: -1) {
@@ -2735,7 +1901,7 @@ public final class NavSessionController {
         )
     }
 
-    private static func planarApproxDistanceMeters(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
+    static func planarApproxDistanceMeters(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
         let mPerLat = 111_132.0
         let mPerLon = 111_320.0 * cos(a.latitude * .pi / 180.0)
         let dx = (b.longitude - a.longitude) * mPerLon
@@ -2743,7 +1909,7 @@ public final class NavSessionController {
         return hypot(dx, dy)
     }
 
-    private static func bearingDegrees(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> Double {
+    static func bearingDegrees(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> Double {
         let lat1 = a.latitude * .pi / 180, lat2 = b.latitude * .pi / 180
         let dLon = (b.longitude - a.longitude) * .pi / 180
         let y = sin(dLon) * cos(lat2)

@@ -343,6 +343,10 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         private var renderedRouteID: UUID?
         private var lastTrimmedSegmentIndex: Int = -1
         private var lastTrimmedRouteCoord = kCLLocationCoordinate2DInvalid
+        /// Audit #1 (v1.0.25): Cached cumulative arc-length & far-tail split index for long-route segmented rendering.
+        private var cachedRouteArcRouteID: UUID?
+        private var cachedRouteCumMeters: [Double] = []
+        private var renderedFarTailStartIndex: Int = -1
         private var renderedDestinationLat: Double?
         private var renderedDestinationLon: Double?
         private var renderedWaypointSignature: Int = -1
@@ -386,6 +390,9 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             renderedRouteID = nil
             lastTrimmedSegmentIndex = -1
             lastTrimmedRouteCoord = kCLLocationCoordinate2DInvalid
+            cachedRouteArcRouteID = nil
+            cachedRouteCumMeters = []
+            renderedFarTailStartIndex = -1
             renderedDestinationLat = nil
             renderedDestinationLon = nil
             renderedWaypointSignature = -1
@@ -1225,21 +1232,47 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             lastTrimmedSegmentIndex = parent.activeRouteSegmentIndex
             lastTrimmedRouteCoord = puckCoordinate
 
-            let polyShape: MLNShape?
             let fullCoords = parent.activeRouteCoordinates
+            // Rebuild cumulative arc-length table ONCE per route (O(N) once vs O(N) every 6m!)
+            if cachedRouteArcRouteID != parent.activeRouteID || cachedRouteCumMeters.count != fullCoords.count {
+                cachedRouteArcRouteID = parent.activeRouteID
+                renderedFarTailStartIndex = -1
+                if fullCoords.count >= 2 {
+                    var cum = [Double](repeating: 0.0, count: fullCoords.count)
+                    for i in 1..<fullCoords.count {
+                        cum[i] = cum[i - 1] + Self.planarDistanceMeters(fullCoords[i - 1], fullCoords[i])
+                    }
+                    cachedRouteCumMeters = cum
+                } else {
+                    cachedRouteCumMeters = []
+                }
+            }
+
+            let nearShape: MLNShape?
+            var farShapeToUpload: MLNShape? = nil
+            var shouldUpdateFarSource: Bool = false
+
             if fullCoords.count >= 2 {
                 if parent.isRoutePreviewMode {
-                    // Route Preview Mode: ALWAYS render the FULL untrimmed route polyline from origin to destination!
-                    var copy = fullCoords
-                    polyShape = MLNPolylineFeature(coordinates: &copy, count: UInt(copy.count))
+                    // Route Preview Mode: Render the FULL untrimmed route polyline (simplified slightly if > 1200 pts)
+                    var copy = (fullCoords.count > 1200)
+                        ? Self.decimatePolyline(fullCoords, startIndex: 0, minSpacingMeters: 15.0)
+                        : fullCoords
+                    nearShape = MLNPolylineFeature(coordinates: &copy, count: UInt(copy.count))
+                    if force || renderedFarTailStartIndex != -1 {
+                        renderedFarTailStartIndex = -1
+                        shouldUpdateFarSource = true
+                        farShapeToUpload = nil
+                    }
                 } else {
                     let segIdx = min(max(0, parent.activeRouteSegmentIndex), fullCoords.count - 2)
                     let tailStart = segIdx + 1
-                    var remaining: [CLLocationCoordinate2D] = []
-                    remaining.reserveCapacity(fullCoords.count - tailStart + 1)
-                    if CLLocationCoordinate2DIsValid(puckCoordinate) && parent.activeRouteSegmentIndex < fullCoords.count - 1 {
+                    let anchorCoord: CLLocationCoordinate2D? = {
+                        guard CLLocationCoordinate2DIsValid(puckCoordinate),
+                              parent.activeRouteSegmentIndex < fullCoords.count - 1 else {
+                            return nil
+                        }
                         // Bug #27 Fix: Project `puckCoordinate` orthogonally onto segment [segIdx, segIdx+1]
-                        // so CADisplayLink lag near U-turn apexes never draws a flickering chord across the opposite leg!
                         let a = fullCoords[segIdx]
                         let b = fullCoords[segIdx + 1]
                         let cosLat = cos(a.latitude * .pi / 180.0)
@@ -1250,28 +1283,124 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                         let py = (puckCoordinate.latitude - a.latitude)
                         let rawT = (len2 > 1e-12) ? ((px * vx + py * vy) / len2) : 0.0
                         let t = min(1.0, max(0.0, rawT))
-                        let anchorCoord = CLLocationCoordinate2D(
+                        return CLLocationCoordinate2D(
                             latitude: a.latitude + (b.latitude - a.latitude) * t,
                             longitude: a.longitude + (b.longitude - a.longitude) * t
                         )
-                        remaining.append(anchorCoord)
-                        remaining.append(contentsOf: fullCoords[tailStart...])
+                    }()
+
+                    // Audit #1 (v1.0.25): Long-route segmented rendering!
+                    // For routes > 320 vertices, update ONLY the near high-precision 3 km window (< 260 pts) every 6m,
+                    // while keeping the distant tail in a static simplified source rebuilt only every ~1.2 km!
+                    let remainingVerts = fullCoords.count - tailStart
+                    if remainingVerts > 320, cachedRouteCumMeters.count == fullCoords.count {
+                        let startArc = cachedRouteCumMeters[tailStart]
+                        let nearHorizonArc = startArc + 3_000.0
+                        let maxNearIdx = min(fullCoords.count - 1, tailStart + 250)
+                        var nearEndIdx = tailStart
+                        while nearEndIdx < maxNearIdx && cachedRouteCumMeters[nearEndIdx] < nearHorizonArc {
+                            nearEndIdx += 1
+                        }
+                        nearEndIdx = max(nearEndIdx, min(fullCoords.count - 1, tailStart + 1))
+
+                        // Align near window end seamlessly onto current far-tail start when within 1.2 km
+                        let needFarRebuild: Bool = {
+                            if force || routeChanged || renderedFarTailStartIndex < 0 { return true }
+                            if renderedFarTailStartIndex >= fullCoords.count { return true }
+                            if tailStart >= renderedFarTailStartIndex { return true }
+                            let farArc = cachedRouteCumMeters[renderedFarTailStartIndex]
+                            return (farArc - startArc) < 1_800.0 || (farArc - startArc) > 4_800.0
+                        }()
+
+                        let activeJoinIdx: Int
+                        if needFarRebuild {
+                            // Choose join index ~3.2 km ahead so far tail stays static for ~1.4 km of driving!
+                            let farTargetArc = startArc + 3_200.0
+                            let maxFarJoin = min(fullCoords.count - 1, tailStart + 260)
+                            var joinIdx = nearEndIdx
+                            while joinIdx < maxFarJoin && cachedRouteCumMeters[joinIdx] < farTargetArc {
+                                joinIdx += 1
+                            }
+                            activeJoinIdx = joinIdx
+                            renderedFarTailStartIndex = activeJoinIdx
+                            shouldUpdateFarSource = true
+                            if activeJoinIdx < fullCoords.count - 1 {
+                                var farCoords = Self.decimatePolyline(fullCoords, startIndex: activeJoinIdx, minSpacingMeters: 18.0)
+                                farShapeToUpload = (farCoords.count >= 2)
+                                    ? MLNPolylineFeature(coordinates: &farCoords, count: UInt(farCoords.count))
+                                    : nil
+                            } else {
+                                farShapeToUpload = nil
+                            }
+                        } else {
+                            activeJoinIdx = renderedFarTailStartIndex
+                        }
+
+                        var nearCoords: [CLLocationCoordinate2D] = []
+                        nearCoords.reserveCapacity((activeJoinIdx - tailStart) + 3)
+                        if let anchor = anchorCoord {
+                            nearCoords.append(anchor)
+                        }
+                        nearCoords.append(contentsOf: fullCoords[tailStart...activeJoinIdx])
+                        nearShape = (nearCoords.count >= 2)
+                            ? MLNPolylineFeature(coordinates: &nearCoords, count: UInt(nearCoords.count))
+                            : nil
                     } else {
-                        remaining = Array(fullCoords[max(0, fullCoords.count - 2)...])
-                    }
-                    if remaining.count >= 2 {
-                        polyShape = MLNPolylineFeature(coordinates: &remaining, count: UInt(remaining.count))
-                    } else {
-                        polyShape = nil
+                        // Short / urban route (<= 320 vertices): single high-precision slice, clear far tail
+                        var remaining: [CLLocationCoordinate2D] = []
+                        remaining.reserveCapacity(remainingVerts + 2)
+                        if let anchor = anchorCoord {
+                            remaining.append(anchor)
+                            remaining.append(contentsOf: fullCoords[tailStart...])
+                        } else {
+                            remaining = Array(fullCoords[max(0, fullCoords.count - 2)...])
+                        }
+                        nearShape = (remaining.count >= 2)
+                            ? MLNPolylineFeature(coordinates: &remaining, count: UInt(remaining.count))
+                            : nil
+                        if force || renderedFarTailStartIndex != -1 {
+                            renderedFarTailStartIndex = -1
+                            shouldUpdateFarSource = true
+                            farShapeToUpload = nil
+                        }
                     }
                 }
             } else {
-                polyShape = nil
+                nearShape = nil
+                if force || renderedFarTailStartIndex != -1 {
+                    renderedFarTailStartIndex = -1
+                    shouldUpdateFarSource = true
+                    farShapeToUpload = nil
+                }
+            }
+
+            if shouldUpdateFarSource {
+                if let existingFarSrc = style.source(withIdentifier: "nk-route-far-src") as? MLNShapeSource {
+                    existingFarSrc.shape = farShapeToUpload
+                } else if let fShape = farShapeToUpload {
+                    let farSrc = MLNShapeSource(identifier: "nk-route-far-src", shape: fShape, options: nil)
+                    style.addSource(farSrc)
+
+                    let farGlow = MLNLineStyleLayer(identifier: "nk-route-far-glow", source: farSrc)
+                    farGlow.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)).withAlphaComponent(0.38))
+                    farGlow.lineWidth = NSExpression(forConstantValue: 15)
+                    farGlow.lineCap = NSExpression(forConstantValue: "round")
+                    farGlow.lineJoin = NSExpression(forConstantValue: "round")
+                    style.addLayer(farGlow)
+
+                    let farCore = MLNLineStyleLayer(identifier: "nk-route-far-core", source: farSrc)
+                    farCore.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)))
+                    farCore.lineWidth = NSExpression(forConstantValue: 7.5)
+                    farCore.lineCap = NSExpression(forConstantValue: "round")
+                    farCore.lineJoin = NSExpression(forConstantValue: "round")
+                    style.addLayer(farCore)
+                    enforceOverlayZOrder(in: style)
+                }
             }
 
             if let existingSrc = style.source(withIdentifier: "nk-route-src") as? MLNShapeSource {
-                existingSrc.shape = polyShape
-            } else if let shape = polyShape {
+                existingSrc.shape = nearShape
+            } else if let shape = nearShape {
                 let src = MLNShapeSource(identifier: "nk-route-src", shape: shape, options: nil)
                 style.addSource(src)
 
@@ -1290,6 +1419,29 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 style.addLayer(core)
                 enforceOverlayZOrder(in: style)
             }
+        }
+
+        /// Audit #1 Helper: Lightweight O(N) radial-distance polyline simplification preserving exact start & end vertices.
+        private static func decimatePolyline(
+            _ coords: [CLLocationCoordinate2D],
+            startIndex: Int,
+            minSpacingMeters: Double
+        ) -> [CLLocationCoordinate2D] {
+            guard startIndex < coords.count - 1 else { return [] }
+            var out: [CLLocationCoordinate2D] = []
+            out.reserveCapacity(max(16, (coords.count - startIndex) / 6))
+            var lastKept = coords[startIndex]
+            out.append(lastKept)
+            let lastIdx = coords.count - 1
+            for i in (startIndex + 1)..<lastIdx {
+                let c = coords[i]
+                if planarDistanceMeters(lastKept, c) >= minSpacingMeters {
+                    out.append(c)
+                    lastKept = c
+                }
+            }
+            out.append(coords[lastIdx])
+            return out
         }
 
         func updatePuckOverlay(on mapView: MLNMapView, coordinate: CLLocationCoordinate2D, heading: Double) {
@@ -1365,6 +1517,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             if let anchor = sectionOrLabelAnchor {
                 moveLayer("nk-alt-routes-casing", below: anchor)
                 moveLayer("nk-alt-routes-core", below: anchor)
+                moveLayer("nk-route-far-glow", below: anchor)
+                moveLayer("nk-route-far-core", below: anchor)
                 moveLayer("nk-route-glow", below: anchor)
                 moveLayer("nk-route-core", below: anchor)
             }

@@ -163,13 +163,25 @@ public actor TripTrackStoreActor {
     }
 
     public func appendTrackPoint(tripID: String, point: NKTripTrackPoint) {
-        guard let db else { return }
+        appendTrackPoints(tripID: tripID, points: [point])
+    }
+
+    /// Audit #4 (v1.0.25): Batched WAL transaction insert reusing a single prepared statement to minimize SSD wakes.
+    public func appendTrackPoints(tripID: String, points: [NKTripTrackPoint]) {
+        guard let db, !points.isEmpty else { return }
         let sql = """
         INSERT INTO track_points (trip_id, ts, lat, lon, alt_m, speed_kmh, heading_deg, road_layer)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?);
         """
         var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+
+        let useTx = points.count > 1
+        if useTx { Self.execStatic(on: db, sql: "BEGIN IMMEDIATE;") }
+        for point in points {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
             bindText(stmt, index: 1, value: tripID)
             sqlite3_bind_double(stmt, 2, point.timestamp)
             sqlite3_bind_double(stmt, 3, point.latitude)
@@ -180,7 +192,7 @@ public actor TripTrackStoreActor {
             sqlite3_bind_int(stmt, 8, Int32(point.roadLayer))
             sqlite3_step(stmt)
         }
-        sqlite3_finalize(stmt)
+        if useTx { Self.execStatic(on: db, sql: "COMMIT;") }
     }
 
     public func fetchTrackPoints(forTrip tripID: String) -> [NKTripTrackPoint] {

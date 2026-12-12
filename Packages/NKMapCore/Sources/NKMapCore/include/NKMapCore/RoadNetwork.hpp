@@ -557,8 +557,9 @@ private:
     std::vector<uint16_t> link_rno_name_idx_;
     std::vector<std::string> rno_names_;
 
-    std::unordered_map<uint32_t, float> extra_height_limits_; // global_link_id -> meters
-    std::unordered_map<uint32_t, float> extra_weight_limits_; // global_link_id -> tons/val
+    // Audit #3 (v1.0.25): Compact sorted vectors + binary search (~770 KB vs ~4.5 MB unordered_map)
+    std::vector<std::pair<uint32_t, float>> extra_height_limits_; // sorted by global_link_id -> meters
+    std::vector<std::pair<uint32_t, float>> extra_weight_limits_; // sorted by global_link_id -> tons/val
 
     std::vector<uint8_t> ipc_bits_se_;
     std::vector<uint8_t> ipc_bits_es_;

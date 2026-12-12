@@ -92,7 +92,7 @@ public enum NKVoiceSlotCatalog {
         .init(id: 200009, slotNumber: 50, category: .rampAndTunnel, title: "進入圓環",              teleprompterLine: "進入圓環", fallbackVawFile: nil),
         .init(id: 200010, slotNumber: 51, category: .rampAndTunnel, title: "請離開圓環",            teleprompterLine: "請離開圓環", fallbackVawFile: nil),
 
-        // 3. 測速與執法警示 (13 句)
+        // 3. 測速與執法警示 (14 句)
         .init(id: 700800, slotNumber: 52, category: .speedAndCamera, title: "固定測速照相",         teleprompterLine: "有固定測速照相", fallbackVawFile: "speedLimit.vaw"),
         .init(id: 700804, slotNumber: 53, category: .speedAndCamera, title: "區間測速",             teleprompterLine: "有區間測速", fallbackVawFile: "speedLimit.vaw"),
         .init(id: 700803, slotNumber: 54, category: .speedAndCamera, title: "闖紅燈兼測速照相",     teleprompterLine: "有闖紅燈兼測速照相", fallbackVawFile: nil),
@@ -106,18 +106,19 @@ public enum NKVoiceSlotCatalog {
         .init(id: 800401, slotNumber: 62, category: .speedAndCamera, title: "進入區間測速",         teleprompterLine: "進入區間測速", fallbackVawFile: nil),
         .init(id: 800402, slotNumber: 63, category: .speedAndCamera, title: "即將通過區間終點",     teleprompterLine: "前方即將通過區間測速終點", fallbackVawFile: nil),
         .init(id: 800403, slotNumber: 64, category: .speedAndCamera, title: "已通過區間測速終點",   teleprompterLine: "已通過區間測速終點", fallbackVawFile: nil),
+        .init(id: 800404, slotNumber: 65, category: .speedAndCamera, title: "區間超速降速提醒前綴", teleprompterLine: "區間均速超速，接下來請降速至", fallbackVawFile: nil),
 
         // 4. 路線狀態與行程事件 (10 句)
-        .init(id: 700007, slotNumber: 65, category: .sessionStatus, title: "請小心駕駛",            teleprompterLine: "請小心駕駛", fallbackVawFile: nil),
-        .init(id: 900013, slotNumber: 66, category: .sessionStatus, title: "偏離重新規劃",          teleprompterLine: "偏離行程，重新規劃路線", fallbackVawFile: nil),
-        .init(id: 900018, slotNumber: 67, category: .sessionStatus, title: "已到達中途點",          teleprompterLine: "已到達中途點", fallbackVawFile: nil),
-        .init(id: 800301, slotNumber: 68, category: .sessionStatus, title: "抵達目的地（動作詞）",  teleprompterLine: "抵達目的地", fallbackVawFile: nil),
-        .init(id: 800302, slotNumber: 69, category: .sessionStatus, title: "目的地在左側",          teleprompterLine: "目的地就在您的左側", fallbackVawFile: nil),
-        .init(id: 800303, slotNumber: 70, category: .sessionStatus, title: "目的地在右側",          teleprompterLine: "目的地就在您的右側", fallbackVawFile: nil),
-        .init(id: 800304, slotNumber: 71, category: .sessionStatus, title: "目的地就在前方",        teleprompterLine: "目的地就在前方", fallbackVawFile: nil),
-        .init(id: 900016, slotNumber: 72, category: .sessionStatus, title: "已抵達目的地",          teleprompterLine: "已抵達目的地", fallbackVawFile: nil),
-        .init(id: 900070, slotNumber: 73, category: .sessionStatus, title: "導航模擬開始",          teleprompterLine: "導航模擬開始", fallbackVawFile: nil),
-        .init(id: 900071, slotNumber: 74, category: .sessionStatus, title: "導航模擬結束",          teleprompterLine: "導航模擬結束", fallbackVawFile: nil)
+        .init(id: 700007, slotNumber: 66, category: .sessionStatus, title: "請小心駕駛",            teleprompterLine: "請小心駕駛", fallbackVawFile: nil),
+        .init(id: 900013, slotNumber: 67, category: .sessionStatus, title: "偏離重新規劃",          teleprompterLine: "偏離行程，重新規劃路線", fallbackVawFile: nil),
+        .init(id: 900018, slotNumber: 68, category: .sessionStatus, title: "已到達中途點",          teleprompterLine: "已到達中途點", fallbackVawFile: nil),
+        .init(id: 800301, slotNumber: 69, category: .sessionStatus, title: "抵達目的地（動作詞）",  teleprompterLine: "抵達目的地", fallbackVawFile: nil),
+        .init(id: 800302, slotNumber: 70, category: .sessionStatus, title: "目的地在左側",          teleprompterLine: "目的地就在您的左側", fallbackVawFile: nil),
+        .init(id: 800303, slotNumber: 71, category: .sessionStatus, title: "目的地在右側",          teleprompterLine: "目的地就在您的右側", fallbackVawFile: nil),
+        .init(id: 800304, slotNumber: 72, category: .sessionStatus, title: "目的地就在前方",        teleprompterLine: "目的地就在前方", fallbackVawFile: nil),
+        .init(id: 900016, slotNumber: 73, category: .sessionStatus, title: "已抵達目的地",          teleprompterLine: "已抵達目的地", fallbackVawFile: nil),
+        .init(id: 900070, slotNumber: 74, category: .sessionStatus, title: "導航模擬開始",          teleprompterLine: "導航模擬開始", fallbackVawFile: nil),
+        .init(id: 900071, slotNumber: 75, category: .sessionStatus, title: "導航模擬結束",          teleprompterLine: "導航模擬結束", fallbackVawFile: nil)
     ]
 
     private static let slotMap: [UInt32: NKVoiceSlot] = Dictionary(uniqueKeysWithValues: allSlots.map { ($0.id, $0) })

@@ -1,0 +1,257 @@
+import SwiftUI
+import NKMapCoreSwift
+
+/// Item #5 Refinement: Tappable bottom road-status strip showing Current Road Name,
+/// Fast/Slow/Elevated lane badge, Administrative District (`DB/pNavi.adm`), and Nearest Doorplate (`鄰近 XX 號`).
+/// Strictly verifies whether parallel fast/slow lanes or elevated/surface layers actually exist at the current location,
+/// and opens a smooth inline Liquid Glass Wheel Picker when switchable lanes exist!
+struct CurrentRoadFooterStripView: View {
+    let nav: NavSessionController
+    let theme: ThemeManager
+
+    @State private var showingWheelPicker: Bool = false
+    @State private var pickerSelection: NKRoadLayerLock = .automatic
+    @State private var showNoParallelToast: Bool = false
+    @State private var toastDismissTask: Task<Void, Never>?
+
+    private var laneBadgeColor: Color {
+        switch nav.currentLaneLabel {
+        case "快車道": return .cyan
+        case "慢車道": return .mint
+        case "快速道路": return .blue
+        case "高架道路": return .orange
+        case "隧道", "地下道": return .indigo
+        default: return theme.routeGlowColor
+        }
+    }
+
+    private struct LaneWheelEntry: Identifiable, Hashable {
+        let lock: NKRoadLayerLock
+        let displayTitle: String
+        var id: NKRoadLayerLock { lock }
+    }
+
+    private var wheelEntries: [LaneWheelEntry] {
+        var list: [LaneWheelEntry] = []
+        var seenLocks: Set<NKRoadLayerLock> = []
+        for opt in nav.availableParallelRoadOptions {
+            if seenLocks.insert(opt.targetLock).inserted {
+                let roadPrefix = opt.roadName.isEmpty ? "" : "\(opt.roadName) • "
+                let suffix = opt.isCurrent ? "（目前）" : ""
+                list.append(LaneWheelEntry(lock: opt.targetLock, displayTitle: "\(roadPrefix)\(opt.label)\(suffix)"))
+            }
+        }
+        if nav.preferences.startLayer != .automatic || !list.isEmpty {
+            list.append(LaneWheelEntry(lock: .automatic, displayTitle: "智慧自動判別"))
+        }
+        return list
+    }
+
+    private var hasSwitchableParallelRoad: Bool {
+        nav.availableParallelRoadOptions.count >= 2 || nav.preferences.startLayer != .automatic
+    }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if showNoParallelToast {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.yellow)
+                    Text("此路段無平行高架或快慢車道可切換")
+                        .font(.caption.weight(.semibold))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .nkLiquidGlass(theme, cornerRadius: 16, prominent: true)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            if showingWheelPicker && !wheelEntries.isEmpty {
+                VStack(spacing: 6) {
+                    HStack {
+                        Button("取消") {
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                                showingWheelPicker = false
+                            }
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+
+                        Spacer()
+
+                        Text("滾動切換行駛車道")
+                            .font(.subheadline.weight(.bold))
+
+                        Spacer()
+
+                        Button("套用") {
+                            let chosen = pickerSelection
+                            withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                                showingWheelPicker = false
+                            }
+                            Task { await nav.selectRoadLayerLock(chosen) }
+                        }
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(theme.routeGlowColor)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+
+                    Picker("切換目標車道", selection: $pickerSelection) {
+                        ForEach(wheelEntries) { entry in
+                            Text(entry.displayTitle)
+                                .font(.callout.weight(.semibold))
+                                .tag(entry.lock)
+                        }
+                    }
+                    .pickerStyle(.wheel)
+                    .frame(height: 118)
+                    .clipped()
+                }
+                .padding(.bottom, 6)
+                .nkLiquidGlass(theme, cornerRadius: 22, prominent: true)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            Button {
+                if showingWheelPicker {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
+                        showingWheelPicker = false
+                    }
+                    return
+                }
+                Task {
+                    await nav.refreshParallelRoadOptions()
+                    if nav.availableParallelRoadOptions.count >= 2 || nav.preferences.startLayer != .automatic {
+                        if let currentOpt = nav.availableParallelRoadOptions.first(where: { $0.isCurrent }) {
+                            pickerSelection = currentOpt.targetLock
+                        } else if let firstOpt = nav.availableParallelRoadOptions.first {
+                            pickerSelection = firstOpt.targetLock
+                        } else {
+                            pickerSelection = .automatic
+                        }
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                            showNoParallelToast = false
+                            showingWheelPicker = true
+                        }
+                    } else {
+                        triggerNoParallelToast()
+                    }
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    if !nav.currentRouteNumber.isEmpty {
+                        routeShieldBadge(nav.currentRouteNumber)
+                    } else {
+                        Image(systemName: "road.lanes")
+                            .font(.caption.bold())
+                            .foregroundStyle(theme.routeGlowColor)
+                        if !nav.currentAdminDistrict.isEmpty {
+                            Text(nav.currentAdminDistrict)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                        }
+                    }
+
+                    Text(nav.currentRoadName.isEmpty ? "定位道路中..." : nav.currentRoadName)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                        .allowsTightening(true)
+
+                    if !nav.currentLaneLabel.isEmpty {
+                        Text(nav.currentLaneLabel)
+                            .font(.system(size: 11, weight: .bold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(laneBadgeColor.opacity(0.24), in: Capsule())
+                            .foregroundStyle(laneBadgeColor)
+                            .fixedSize()
+                    }
+
+                    if nav.preferences.startLayer != .automatic {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.yellow)
+                    }
+
+                    if !nav.currentNearbyDoorplate.isEmpty {
+                        Text("•")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(nav.currentNearbyDoorplate)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.72)
+                    }
+
+                    if !nav.currentRouteNumber.isEmpty,
+                       let rightBadge = routeDirectionAndMileageText {
+                        Text("•")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(rightBadge)
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(theme.routeGlowColor)
+                            .fixedSize()
+                    }
+
+                    if hasSwitchableParallelRoad {
+                        Image(systemName: showingWheelPicker ? "chevron.down" : "chevron.up.chevron.down")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(theme.routeGlowColor)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .nkLiquidGlass(theme, cornerRadius: 18)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var routeDirectionAndMileageText: String? {
+        var parts: [String] = []
+        if !nav.currentRouteDirection.isEmpty {
+            parts.append(nav.currentRouteDirection)
+        }
+        if let km = nav.currentRouteMileageKm {
+            parts.append(String(format: "%.1fK", km))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    @ViewBuilder
+    private func routeShieldBadge(_ number: String) -> some View {
+        let bg: Color = {
+            if number.hasPrefix("國道") { return Color.green }
+            if number.hasPrefix("台") { return Color.red }
+            return Color.indigo
+        }()
+        Text(number)
+            .font(.system(size: 10, weight: .black))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(bg, in: Capsule())
+            .fixedSize()
+    }
+
+    private func triggerNoParallelToast() {
+        toastDismissTask?.cancel()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+            showNoParallelToast = true
+        }
+        toastDismissTask = Task {
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) {
+                showNoParallelToast = false
+            }
+        }
+    }
+}

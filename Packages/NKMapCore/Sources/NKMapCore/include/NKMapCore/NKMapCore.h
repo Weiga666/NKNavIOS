@@ -40,6 +40,8 @@ public:
 
     // Open extracted MAP/ root directory directly on iOS sandbox / desktop without conversion
     bool openMapDirectory(const std::string& map_root_utf8);
+    // Audit #3 (v1.0.25): Optional background warm-up for lazy POI 2km spatial grid after map mount
+    void warmUpOfflineSearchIndex() const;
     void close();
     bool isOpen() const noexcept;
 

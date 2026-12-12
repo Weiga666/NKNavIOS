@@ -94,7 +94,13 @@ public struct SettingsAndThemeSheetView: View {
 
                 Section("離線圖資與資料管理") {
                     NavigationLink {
-                        MapAndBackupSubView(mapManager: mapManager, backup: backup)
+                        MapAndBackupSubView(
+                            mapManager: mapManager,
+                            backup: backup,
+                            theme: theme,
+                            audio: audio,
+                            nav: nav
+                        )
                     } label: {
                         settingsCategoryRow(
                             icon: "map.fill",
@@ -170,7 +176,7 @@ private struct NavAlertSettingsSubView: View {
                 Toggle(isOn: $theme.enableSectionSpeedAlerts) {
                     Label("區間測速提醒", systemImage: "gauge.with.dots.needle.67percent")
                 }
-                Text("提醒距離一律依車速動態公式自動計算（200m–650m，區間起點至少 350m）。")
+                Text("提醒距離一律依車速動態公式自動計算（350m–900m，區間起點 500m–1000m）。")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -382,6 +388,9 @@ private struct PerformanceSettingsSubView: View {
 private struct MapAndBackupSubView: View {
     let mapManager: MapDataManager
     let backup: BackupManager
+    let theme: ThemeManager
+    let audio: AudioPromptManager
+    let nav: NavSessionController
 
     @State private var showingMapZipImporter: Bool = false
     @State private var showingBackupRestoreImporter: Bool = false
@@ -472,7 +481,14 @@ private struct MapAndBackupSubView: View {
             allowsMultipleSelection: false
         ) { result in
             if case .success(let urls) = result, let url = urls.first {
-                Task { try? await backup.restoreBackupArchive(from: url) }
+                Task {
+                    if (try? await backup.restoreBackupArchive(from: url)) != nil {
+                        // Audit #12 (v1.0.25): Hot-reload restored preferences & voice packs immediately!
+                        theme.reloadFromUserDefaults()
+                        audio.reloadFromUserDefaults()
+                        nav.refreshIdleTimerAndPerformanceMode()
+                    }
+                }
             }
         }
     }

@@ -248,33 +248,12 @@ bool OfflineSearch::open(const std::filesystem::path& map_root_dir) {
         }
     }
 
-    // 2. Index poi.dbz (898,580 * 48B) into 2km spatial grid using chunked streaming reads
+    // 2. Record poi.dbz metadata only; defer building the 898,580-record 2km spatial grid until background warm-up or first searchPoi (Audit #3)
     const auto poi_body = poi_vfs_.subfileInfo("body");
     poi_body_vfs_offset_ = poi_body.offset;
     total_pois_ = poi_body.size / 48u;
-
-    constexpr uint32_t kBatchRecs = 4096;
-    std::vector<uint8_t> batch_buf(kBatchRecs * 48);
-    poi_grid_.reserve(4096);
-
-    for (uint32_t base_idx = 0; base_idx < total_pois_; base_idx += kBatchRecs) {
-        const uint32_t cnt = std::min(kBatchRecs, total_pois_ - base_idx);
-        const uint64_t byte_off = static_cast<uint64_t>(poi_body_vfs_offset_) + static_cast<uint64_t>(base_idx) * 48ull;
-        if (!poi_vfs_.readBytes(byte_off, batch_buf.data(), static_cast<size_t>(cnt) * 48)) {
-            break;
-        }
-        for (uint32_t k = 0; k < cnt; ++k) {
-            const uint8_t* rec = batch_buf.data() + static_cast<size_t>(k) * 48;
-            uint32_t name_idx = 0;
-            int32_t px = 0, py = 0;
-            std::memcpy(&name_idx, rec + 0, 4);
-            std::memcpy(&px, rec + 40, 4);
-            std::memcpy(&py, rec + 44, 4);
-            const int32_t gx = px / 2000;
-            const int32_t gy = py / 2000;
-            poi_grid_[packPoiCell(gx, gy)].push_back(PoiSpatialItem{base_idx + k, name_idx, px, py});
-        }
-    }
+    poi_grid_.clear();
+    poi_grid_ready_.store(false, std::memory_order_release);
 
     // v1.0.22: Open zero-copy DB/pNavi.adm VTBL2.0 administrative polygon grid
     if (adm_file_.open(db_dir / "pNavi.adm") && adm_file_.size() >= 88 &&
@@ -298,14 +277,49 @@ bool OfflineSearch::open(const std::filesystem::path& map_root_dir) {
     return true;
 }
 
+void OfflineSearch::ensurePoiGridBuilt() const {
+    if (!loaded_ || poi_grid_ready_.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lock(poi_grid_mutex_);
+    if (!loaded_ || poi_grid_ready_.load(std::memory_order_relaxed)) return;
+
+    poi_grid_.clear();
+    poi_grid_.reserve(4096);
+    constexpr uint32_t kBatchRecs = 4096;
+    std::vector<uint8_t> batch_buf(kBatchRecs * 48);
+
+    for (uint32_t base_idx = 0; base_idx < total_pois_; base_idx += kBatchRecs) {
+        const uint32_t cnt = std::min(kBatchRecs, total_pois_ - base_idx);
+        const uint64_t byte_off = static_cast<uint64_t>(poi_body_vfs_offset_) + static_cast<uint64_t>(base_idx) * 48ull;
+        if (!poi_vfs_.readBytes(byte_off, batch_buf.data(), static_cast<size_t>(cnt) * 48)) {
+            break;
+        }
+        for (uint32_t k = 0; k < cnt; ++k) {
+            const uint8_t* rec = batch_buf.data() + static_cast<size_t>(k) * 48;
+            uint32_t name_idx = 0;
+            int32_t px = 0, py = 0;
+            std::memcpy(&name_idx, rec + 0, 4);
+            std::memcpy(&px, rec + 40, 4);
+            std::memcpy(&py, rec + 44, 4);
+            const int32_t gx = px / 2000;
+            const int32_t gy = py / 2000;
+            poi_grid_[packPoiCell(gx, gy)].push_back(PoiSpatialItem{base_idx + k, name_idx, px, py});
+        }
+    }
+    poi_grid_ready_.store(true, std::memory_order_release);
+}
+
 void OfflineSearch::close() {
     loaded_ = false;
+    {
+        std::lock_guard<std::mutex> lock(poi_grid_mutex_);
+        poi_grid_ready_.store(false, std::memory_order_release);
+        poi_grid_.clear();
+    }
     admins_.clear();
     addr_roads_.clear();
     net2hn_mesh_offsets_.clear();
     net2hn_rec_base_vfs_offset_ = 0;
     net2hn_total_entries_ = 0;
-    poi_grid_.clear();
     total_doorplates_ = 0;
     total_pois_ = 0;
     adm_cell_count_ = 0;
@@ -644,6 +658,7 @@ std::vector<PoiResult> OfflineSearch::searchPoi(
     std::string_view keyword, Wgs84Coord center, double max_radius_m, size_t max_results) const {
     std::vector<PoiResult> out;
     if (!loaded_ || max_radius_m <= 0.0) return out;
+    ensurePoiGridBuilt();
 
     const std::string norm_kw = normalizeTaiwanQuery(keyword);
     const Twd97Coord c = GeoProjection::wgs84ToTwd97(center.lon, center.lat);

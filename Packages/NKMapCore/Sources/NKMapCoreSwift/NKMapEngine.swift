@@ -1119,6 +1119,19 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         }
     }
 
+    /// Audit #3 (v1.0.25): Builds the 898k POI spatial grid off-main on a low-priority utility queue
+    /// under a shared read lock so cold-start map rendering and routing never wait for POI indexing!
+    public func warmUpOfflineSearchIndex() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .utility).async { [self] in
+                pthread_rwlock_rdlock(&rwLock)
+                ctx.warmUpOfflineSearchIndex()
+                pthread_rwlock_unlock(&rwLock)
+                continuation.resume()
+            }
+        }
+    }
+
     public func close() async {
         await runExclusiveWrite { [self] () -> Void in
             mvtTileCache.removeAllObjects()
