@@ -118,6 +118,56 @@ struct LaneGuidanceResult {
     uint8_t recommended_mask = 0; // Bit 0 = leftmost lane .. bit (lane_count-1) = rightmost lane
 };
 
+// v1.0.22: Parsed NET/rpcost.ini official Naviking routing cost tuning parameters
+struct RpcostConfig {
+    float turn_cost_sec = 10.0f;
+    float uturn_cost_sec = 60.0f;
+    float reroute_uturn_cost_dist_m = 100.0f;
+    float reroute_uturn_cost_add_sec = 115.0f;
+    float add_cost_freeway_exit_sec = 120.0f;
+    float add_cost_enter_service_area_sec = 300.0f;
+    float heuristic_speed_kmh = 200.0f;
+    float heuristic_speed_scooter_kmh = 120.0f;
+    float no_highway_mode_speed_kmh = 10.0f;
+    bool loaded_from_file = false;
+};
+
+// v1.0.22: NET/SignpostInfo.dat matched highway/arterial overhead direction signpost
+struct SignpostMatch {
+    std::string exit_label;       // e.g. "288 新營" (high 16-bit string index if present)
+    std::string destination_text; // e.g. "北門 學甲" / "國3 新化"
+    std::string combined_text;    // Formatted single-line display string
+    uint8_t board_style = 0;      // 1=freeway_green, 2=expressway_red_blue, 3=arterial_blue
+};
+
+// v1.0.22: NET/RealImage.dat Day/Night/Overlay complex junction photo record
+struct RealImageMatch {
+    std::string day_png;
+    std::string overlay_png;
+    std::string night_png;
+};
+
+// v1.0.22: NET/HSRInfo.dat active freeway open-shoulder status
+struct OpenShoulderInfo {
+    bool is_open_now = false;
+    uint16_t speed_limit_kmh = 60;
+    float length_m = 0.0f;
+    std::string hours_label; // e.g. "06:00-20:00"
+};
+
+// v1.0.22: NET/RoadkillInfo.dat approaching wildlife/roadkill hazard
+struct RoadkillMatch {
+    uint32_t id = 0;
+    double distance_m = 0.0;
+};
+
+// v1.0.22: network.dbz -> net.highway upcoming interchange / service area
+struct HighwayFacilityMatch {
+    std::string name; // e.g. "國1-下營系統交流道-北上出口"
+    std::string code;
+    double distance_m = 0.0;
+};
+
 // Compact 28-byte in-memory road edge for sub-40ms full-Taiwan Bidirectional A*
 struct CompactLink {
     uint32_t u_node = 0;          // Unified global start node ID
@@ -204,6 +254,16 @@ struct RoadSnapResult {
     std::string route_number;      // Req #19: Numbered Taiwan highway/provincial/city route (e.g. "國道1號", "台61線") or ""
     std::string route_direction;   // Req #19: Travel direction on numbered route ("北上", "南下", "東向", "西向") or ""
     double route_mileage_km = -1.0; // Req #19: Interpolated RoadMileageInfo.dat km post (< 0 if unavailable)
+    // v1.0.22 Integrated MAP datasets:
+    std::string admin_district;             // DB/pNavi.adm: Exact county + district (e.g. "台北市信義區")
+    float height_limit_m = 0.0f;            // net.extra (type==1): Overhead clearance limit in meters (0 = none)
+    bool open_shoulder_active = false;      // NET/HSRInfo.dat: True if currently inside an active freeway open-shoulder window
+    uint16_t open_shoulder_speed_kmh = 0;   // NET/HSRInfo.dat: Open-shoulder speed limit (typically 60 km/h)
+    std::string open_shoulder_hours;        // NET/HSRInfo.dat: Active schedule window (e.g. "06:00-20:00")
+    bool roadkill_hazard_ahead = false;     // NET/RoadkillInfo.dat: Wildlife hazard within 350m ahead
+    double roadkill_distance_m = 0.0;       // NET/RoadkillInfo.dat: Distance to hazard point
+    std::string next_highway_facility_name; // net.highway: Next interchange / service area ahead
+    double next_highway_facility_dist_m = 0.0;
 };
 
 class RoadNetwork {
@@ -220,6 +280,18 @@ public:
     size_t multiLinkNoTurnCount() const noexcept { return noturn_rules_.size(); }
     size_t netCameraCount() const noexcept { return net_cameras_.size(); }
     size_t sectionSpeedCorridorCount() const noexcept { return section_corridors_.size(); }
+    // v1.0.22 Diagnostics for newly integrated datasets
+    size_t signpostCount() const noexcept { return signposts_.size(); }
+    size_t laneTemplateCount() const noexcept { return lane_templates_.size(); }
+    size_t realImageCount() const noexcept { return real_image_record_count_; }
+    size_t roadkillCount() const noexcept { return roadkill_zones_.size(); }
+    size_t hsrZoneCount() const noexcept { return hsr_zones_.size(); }
+    size_t highwayFacilityCount() const noexcept { return highway_facilities_.size(); }
+    size_t extraAttrCount() const noexcept { return extra_height_limits_.size() + extra_weight_limits_.size(); }
+    size_t routeNumberNameCount() const noexcept { return rno_names_.size(); }
+    size_t ipcBitsetBytes() const noexcept { return ipc_bits_se_.size() + ipc_bits_es_.size(); }
+    size_t linkGroupCount() const noexcept { return link_groups_.size(); }
+    const RpcostConfig& rpcost() const noexcept { return rpcost_; }
 
     const CompactLink& link(uint32_t global_link_id) const noexcept { return links_[global_link_id]; }
     const GlobalNode& node(uint32_t node_id) const noexcept { return nodes_[node_id]; }
@@ -264,6 +336,22 @@ public:
                                        double travel_heading_deg,
                                        std::string& out_route_number,
                                        std::string& out_direction) const;
+
+    // v1.0.22 Integrated MAP dataset queries:
+    std::optional<SignpostMatch> findSignpostForRouteStep(const std::vector<uint32_t>& state_seq, size_t step_idx) const;
+    std::vector<uint16_t> resolveLaneArrowMasks(uint8_t lane_count, uint8_t recommended_mask, uint8_t maneuver_raw) const;
+    std::optional<RealImageMatch> findRealImage(uint32_t in_global_link, uint32_t out_global_link) const;
+    std::optional<RoadkillMatch> findRoadkillAhead(uint32_t start_link_id, bool forward_se,
+                                                   double fraction_along_link, double lookahead_m = 350.0) const;
+    std::optional<OpenShoulderInfo> queryOpenShoulder(uint32_t global_link_id, bool forward_se,
+                                                      uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const;
+    std::optional<HighwayFacilityMatch> findUpcomingHighwayFacility(uint32_t start_link_id, bool forward_se,
+                                                                    double fraction_along_link,
+                                                                    double lookahead_m = 3500.0) const;
+    float linkHeightLimitMeters(uint32_t global_link_id) const noexcept;
+    std::string linkRouteNumberBadge(uint32_t global_link_id) const;
+    uint8_t linkGroupId(uint32_t global_link_id) const noexcept;
+    bool hasIpcFlag(uint32_t global_link_id, bool forward_se) const noexcept;
 
     // Bug #16 Fix: Strictly road-link & direction-bound approaching cameras along an active route
     std::vector<NetCameraMatch> findCamerasAlongRoute(
@@ -340,6 +428,17 @@ private:
     void loadRoadMileages(const std::filesystem::path& path);
     void buildSectionSpeedCorridors();
     bool loadLaneCon(const std::filesystem::path& path, uint32_t total_links);
+    // v1.0.22 Integrated loaders:
+    void loadRpcostConfig(const std::filesystem::path& path);
+    void loadSignposts(const std::filesystem::path& path);
+    void loadLaneTemplates(const std::filesystem::path& path);
+    void loadRealImages(const std::filesystem::path& path);
+    void loadRoadkillZones(const std::filesystem::path& path);
+    void loadHsrOpenShoulders(const std::filesystem::path& path);
+    void loadHighwayFacilities();
+    void loadRouteNumbers(uint32_t total_links);
+    void loadNetExtra();
+    void loadIpcAndGroup(uint32_t total_links);
 
     FourKzVfs net_vfs_;
     FourKzVfs lanecon_vfs_{64};
@@ -393,6 +492,77 @@ private:
         uint16_t km_mark = 0;
     };
     std::unordered_map<uint32_t, std::vector<RoadMileageMark>> road_mileages_;
+
+    // v1.0.22 Integrated MAP datasets storage:
+    RpcostConfig rpcost_{};
+
+    struct SignpostEntry {
+        std::vector<uint32_t> states; // directed states (gl << 1) | (es ? 1 : 0)
+        std::string exit_label;
+        std::string destination_text;
+        uint32_t sign_type = 0;
+    };
+    std::vector<SignpostEntry> signposts_;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> signposts_by_first_state_;
+
+    struct LaneTemplateEntry {
+        uint8_t lane_count = 0;
+        uint16_t arrows[8]{};
+    };
+    std::vector<LaneTemplateEntry> lane_templates_;
+
+    size_t real_image_record_count_ = 0;
+    std::unordered_map<uint64_t, RealImageMatch> real_images_;
+
+    struct RoadkillEntry {
+        uint32_t id = 0;
+        float x = 0.0f, y = 0.0f;
+        uint32_t global_link_id = 0;
+        bool forward_se = true;
+        float offset_m = 0.0f;
+    };
+    std::vector<RoadkillEntry> roadkill_zones_;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> roadkill_by_state_;
+
+    struct HsrSchedule {
+        uint16_t start_mmdd = 101;
+        uint16_t end_mmdd = 1231;
+        uint16_t start_hhmm = 0;
+        uint16_t end_hhmm = 2400;
+        uint32_t weekday_flags = 0;
+    };
+    struct HsrZoneEntry {
+        uint32_t id = 0;
+        uint16_t speed_limit_kmh = 60;
+        float length_m = 0.0f;
+        uint32_t sched_start = 0;
+        uint32_t sched_count = 0;
+    };
+    std::vector<HsrSchedule> hsr_schedules_;
+    std::vector<HsrZoneEntry> hsr_zones_;
+    std::unordered_map<uint32_t, uint32_t> hsr_by_state_; // directed state -> hsr_zones_ index
+
+    struct HighwayFacilityEntry {
+        int32_t x = 0, y = 0;
+        uint32_t global_link_id = 0;
+        bool forward_se = true;
+        std::string name;
+        std::string code;
+    };
+    std::vector<HighwayFacilityEntry> highway_facilities_;
+    std::unordered_map<uint32_t, std::vector<uint32_t>> highway_facilities_by_state_;
+    std::unordered_map<int64_t, std::vector<uint32_t>> highway_facility_grid_;
+
+    std::vector<uint16_t> link_rno_code_;
+    std::vector<uint16_t> link_rno_name_idx_;
+    std::vector<std::string> rno_names_;
+
+    std::unordered_map<uint32_t, float> extra_height_limits_; // global_link_id -> meters
+    std::unordered_map<uint32_t, float> extra_weight_limits_; // global_link_id -> tons/val
+
+    std::vector<uint8_t> ipc_bits_se_;
+    std::vector<uint8_t> ipc_bits_es_;
+    std::vector<uint8_t> link_groups_;
 
     bool loaded_ = false;
 };

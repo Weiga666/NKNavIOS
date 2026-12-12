@@ -1,6 +1,7 @@
 #include "NKMapCore/NKMapCore.h"
 #include <algorithm>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 
 namespace nkmap {
@@ -221,6 +222,40 @@ RoadSnapResult NKMapContext::snapLocationWithContext(
                 res.global_link_id, res.road_heading_deg, res.route_number, res.route_direction);
             if (!res.route_number.empty()) {
                 res.route_mileage_km = impl_->network.lookupMileageKm(res.global_link_id, res.fraction_along_link);
+            }
+
+            // v1.0.22: Populate DB/pNavi.adm district, net.extra height limit, HSRInfo open shoulder,
+            // RoadkillInfo wildlife hazard, and net.highway upcoming interchange/service area!
+            res.admin_district = impl_->search.lookupAdminDistrict(res.projected_pt.x, res.projected_pt.y);
+            res.height_limit_m = impl_->network.linkHeightLimitMeters(res.global_link_id);
+
+            const std::time_t now_t = std::time(nullptr);
+            std::tm local_tm{};
+#ifdef _WIN32
+            localtime_s(&local_tm, &now_t);
+#else
+            localtime_r(&now_t, &local_tm);
+#endif
+            const uint16_t cur_mmdd = static_cast<uint16_t>((local_tm.tm_mon + 1) * 100 + local_tm.tm_mday);
+            const uint16_t cur_hhmm = static_cast<uint16_t>(local_tm.tm_hour * 100 + local_tm.tm_min);
+            const uint8_t cur_wday_bit = static_cast<uint8_t>(1u << (local_tm.tm_wday % 7));
+            if (const auto hsr = impl_->network.queryOpenShoulder(
+                    res.global_link_id, res.snapped_forward_se, cur_mmdd, cur_hhmm, cur_wday_bit)) {
+                res.open_shoulder_active = hsr->is_open_now;
+                res.open_shoulder_speed_kmh = hsr->speed_limit_kmh;
+                res.open_shoulder_hours = hsr->hours_label;
+            }
+            if (const auto rk = impl_->network.findRoadkillAhead(
+                    res.global_link_id, res.snapped_forward_se, res.fraction_along_link, 350.0)) {
+                res.roadkill_hazard_ahead = true;
+                res.roadkill_distance_m = rk->distance_m;
+            }
+            if (lnk.frc <= 1) {
+                if (const auto hwf = impl_->network.findUpcomingHighwayFacility(
+                        res.global_link_id, res.snapped_forward_se, res.fraction_along_link, 3500.0)) {
+                    res.next_highway_facility_name = hwf->name;
+                    res.next_highway_facility_dist_m = hwf->distance_m;
+                }
             }
         }
         return res;

@@ -64,6 +64,12 @@ struct RouteStep {
     bool is_first_intersection_after_signal = false; // Voice Spec S3: True if non-signalized turn is first intersection after a signal
     uint8_t roundabout_exit_number = 0;     // Bug #69: 1-based distinct road-name exit index when entering a roundabout
     bool is_roundabout_exit = false;        // Bug #69: True for the explicit exit-roundabout maneuver step
+    // v1.0.22 Integrated MAP datasets:
+    std::string signpost_text;              // NET/SignpostInfo.dat: Official overhead highway/arterial signpost (e.g. "288 新營｜北門 學甲")
+    uint8_t signpost_board_style = 0;       // 0=none, 1=freeway_green, 2=expressway_blue_red, 3=arterial_blue
+    std::string real_image_day;             // NET/RealImage.dat: Day junction photo filename (_D_)
+    std::string real_image_night;           // NET/RealImage.dat: Night junction photo filename (_N_)
+    std::vector<uint16_t> lane_arrow_masks; // NET/LaneT.dat + LaneCon.dbz: Per-lane arrow direction bitmasks (0x02=straight, 0x08=right, 0x20=left)
 };
 
 struct RouteResult {

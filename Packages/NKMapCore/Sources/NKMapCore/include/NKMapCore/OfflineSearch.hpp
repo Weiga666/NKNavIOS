@@ -1,6 +1,7 @@
 #pragma once
 #include "NKMapCore/FourKzVfs.hpp"
 #include "NKMapCore/GeoProjection.hpp"
+#include "NKMapCore/MappedFile.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -53,6 +54,10 @@ public:
     size_t roadCount() const noexcept { return addr_roads_.size(); }
     uint32_t doorplateCount() const noexcept { return total_doorplates_; }
     uint32_t poiCount() const noexcept { return total_pois_; }
+    uint32_t adminCellCount() const noexcept { return adm_cell_count_; }
+
+    // v1.0.22: Zero-copy point-in-polygon district lookup from DB/pNavi.adm (e.g. "台北市信義區", "新北市永和區")
+    std::string lookupAdminDistrict(double twd97_x, double twd97_y) const;
 
     // Normalize Taiwan address text: "臺"->"台", fullwidth digits/letters -> ASCII,
     // Arabic section numbers "5段"->"五段" for road matching.
@@ -122,6 +127,16 @@ private:
     uint32_t total_pois_ = 0;
     // 2km spatial grid for instant nearby POI queries without scanning all 898k records
     std::unordered_map<int64_t, std::vector<PoiSpatialItem>> poi_grid_;
+
+    // v1.0.22: DB/pNavi.adm VTBL2.0 zero-copy administrative polygon grid
+    MappedFile adm_file_;
+    double adm_origin_x_ = 0.0;
+    double adm_origin_y_ = 0.0;
+    double adm_cell_w_ = 2032.0;
+    double adm_cell_h_ = 2032.0;
+    uint16_t adm_nx_ = 0;
+    uint16_t adm_ny_ = 0;
+    uint32_t adm_cell_count_ = 0;
 
     bool loaded_ = false;
 };

@@ -1,5 +1,9 @@
 import Foundation
 import NKMapCoreSwift
+#if canImport(CoreGraphics) && canImport(CoreText)
+import CoreGraphics
+import CoreText
+#endif
 #if canImport(ZIPFoundation)
 import ZIPFoundation
 #endif
@@ -30,6 +34,8 @@ public final class MapDataManager {
     }
 
     public private(set) var state: State = .notInstalled
+    /// v1.0.22: PostScript font name dynamically registered from `MAP/IMAGE/icont.uib` (DFPLiHei-Md / 華康儷黑體).
+    public static private(set) var naviKingFontPostScriptName: String?
     private let extractionQueue = DispatchQueue(label: "com.personal.nknav.mapzip", qos: .userInitiated)
 
     nonisolated public static var documentsDirectory: URL {
@@ -53,6 +59,7 @@ public final class MapDataManager {
 
         state = .mounting
         Self.excludeFromCloudBackup(directoryURL: mapURL) // DEF-12c: Never bloat 5GB iCloud backup with 2.5GB static map!
+        Self.registerNaviKingFontIfPresent(in: mapURL)
         let ok = await NKMapEngine.shared.openMapDirectory(at: mapURL)
         guard ok else {
             state = .failed("無法掛載 Documents/MAP 圖資目錄，請確認 MAP.zip 是否完整。")
@@ -177,6 +184,31 @@ public final class MapDataManager {
         throw NSError(domain: "MapDataManager", code: -1, userInfo: [
             NSLocalizedDescriptionKey: "ZIPFoundation 未啟用，請直接透過 Finder 檔案共享放入解壓後之 MAP 資料夾。"
         ])
+        #endif
+    }
+
+    /// v1.0.22: Registers the official TrueType font embedded in `MAP/IMAGE/icont.uib` (`DFPLiHei-Md`) via CoreText
+    /// so overhead highway signposts and map UI can render authentic Taiwan road typography offline.
+    private static func registerNaviKingFontIfPresent(in mapDir: URL) {
+        #if canImport(CoreGraphics) && canImport(CoreText)
+        if naviKingFontPostScriptName != nil { return }
+        let fontURL = mapDir.appendingPathComponent("IMAGE/icont.uib")
+        guard let fontData = try? Data(contentsOf: fontURL, options: .mappedIfSafe),
+              fontData.count >= 12,
+              let provider = CGDataProvider(data: fontData as CFData),
+              let cgFont = CGFont(provider),
+              let psName = cgFont.postScriptName as String? else {
+            return
+        }
+        var errRef: Unmanaged<CFError>?
+        if CTFontManagerRegisterGraphicsFont(cgFont, &errRef) {
+            naviKingFontPostScriptName = psName
+        } else if let cfErr = errRef?.takeRetainedValue() {
+            let nsErr = cfErr as Error as NSError
+            if nsErr.code == CTFontManagerError.alreadyRegistered.rawValue {
+                naviKingFontPostScriptName = psName
+            }
+        }
         #endif
     }
 

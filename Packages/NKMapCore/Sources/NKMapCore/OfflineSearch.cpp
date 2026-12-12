@@ -276,6 +276,24 @@ bool OfflineSearch::open(const std::filesystem::path& map_root_dir) {
         }
     }
 
+    // v1.0.22: Open zero-copy DB/pNavi.adm VTBL2.0 administrative polygon grid
+    if (adm_file_.open(db_dir / "pNavi.adm") && adm_file_.size() >= 88 &&
+        std::memcmp(adm_file_.data(), "VTBL2.0", 7) == 0) {
+        const uint8_t* ap = adm_file_.data();
+        std::memcpy(&adm_origin_x_, ap + 48, 8);
+        std::memcpy(&adm_origin_y_, ap + 56, 8);
+        std::memcpy(&adm_nx_, ap + 64, 2);
+        std::memcpy(&adm_ny_, ap + 66, 2);
+        std::memcpy(&adm_cell_w_, ap + 68, 8);
+        std::memcpy(&adm_cell_h_, ap + 76, 8);
+        std::memcpy(&adm_cell_count_, ap + 84, 4);
+        if (adm_nx_ == 0 || adm_ny_ == 0 || adm_cell_w_ <= 1.0 || adm_cell_h_ <= 1.0 ||
+            88ull + static_cast<uint64_t>(adm_cell_count_) * 28ull > adm_file_.size()) {
+            adm_cell_count_ = 0;
+            adm_file_.close();
+        }
+    }
+
     loaded_ = true;
     return true;
 }
@@ -290,9 +308,141 @@ void OfflineSearch::close() {
     poi_grid_.clear();
     total_doorplates_ = 0;
     total_pois_ = 0;
+    adm_cell_count_ = 0;
+    adm_file_.close();
     addr_vfs_.close();
     poi_vfs_.close();
     inters_vfs_.close();
+}
+
+std::string OfflineSearch::lookupAdminDistrict(double twd97_x, double twd97_y) const {
+    if (!adm_file_.isOpen() || adm_cell_count_ == 0 || adm_nx_ == 0 || adm_ny_ == 0) {
+        return {};
+    }
+    const uint8_t* base = adm_file_.data();
+    const size_t fsize = adm_file_.size();
+
+    const int32_t cx0 = static_cast<int32_t>(std::floor((twd97_x - adm_origin_x_) / adm_cell_w_));
+    const int32_t cy0 = static_cast<int32_t>(std::floor((twd97_y - adm_origin_y_) / adm_cell_h_));
+
+    auto findCell = [&](uint32_t cid, uint32_t& out_off, uint32_t& out_sz) -> bool {
+        uint32_t lo = 0, hi = adm_cell_count_;
+        while (lo < hi) {
+            const uint32_t mid = lo + (hi - lo) / 2u;
+            uint32_t mc = 0;
+            std::memcpy(&mc, base + 88u + static_cast<size_t>(mid) * 28u, 4);
+            if (mc == cid) {
+                std::memcpy(&out_off, base + 88u + static_cast<size_t>(mid) * 28u + 4u, 4);
+                std::memcpy(&out_sz, base + 88u + static_cast<size_t>(mid) * 28u + 8u, 4);
+                return out_off + out_sz <= fsize && out_sz >= 56u;
+            }
+            if (mc < cid) lo = mid + 1u;
+            else hi = mid;
+        }
+        return false;
+    };
+
+    auto testCell = [&](int32_t cx, int32_t cy) -> std::string {
+        if (cx < 0 || cy < 0 || cx >= adm_nx_ || cy >= adm_ny_) return {};
+        const uint32_t cid = static_cast<uint32_t>(cy) * static_cast<uint32_t>(adm_nx_) + static_cast<uint32_t>(cx);
+        uint32_t off = 0, sz = 0;
+        if (!findCell(cid, off, sz)) return {};
+
+        const uint8_t* tb = base + off;
+        double x0 = 0.0, y0 = 0.0, sx = 0.0, sy = 0.0;
+        std::memcpy(&x0, tb + 8, 8);
+        std::memcpy(&y0, tb + 16, 8);
+        std::memcpy(&sx, tb + 24, 8);
+        std::memcpy(&sy, tb + 32, 8);
+        if (sx <= 0.0 || sy <= 0.0) return {};
+        if (twd97_x < x0 - 1.0 || twd97_x > x0 + 4096.0 * sx + 1.0 ||
+            twd97_y < y0 - 1.0 || twd97_y > y0 + 4096.0 * sy + 1.0) {
+            return {};
+        }
+
+        uint32_t pcnt = 0, gbytes = 0;
+        std::memcpy(&pcnt, tb + 40, 4);
+        std::memcpy(&gbytes, tb + 44, 4);
+        const size_t gbase = 48u + static_cast<size_t>(pcnt) * 8u;
+        if (pcnt == 0 || pcnt > 1024 || gbase + gbytes > sz) return {};
+
+        std::vector<std::pair<double, double>> pts;
+        for (uint32_t i = 0; i < pcnt; ++i) {
+            uint32_t parts = 0, poff = 0;
+            std::memcpy(&parts, tb + 48u + static_cast<size_t>(i) * 8u, 4);
+            std::memcpy(&poff, tb + 48u + static_cast<size_t>(i) * 8u + 4u, 4);
+            uint32_t next_off = gbytes;
+            if (i + 1u < pcnt) {
+                std::memcpy(&next_off, tb + 48u + static_cast<size_t>(i + 1u) * 8u + 4u, 4);
+            }
+            if (poff >= next_off || next_off > gbytes) continue;
+
+            const uint8_t* pb = tb + gbase + poff;
+            const size_t plen = next_off - poff;
+            size_t pos = 0;
+            bool inside_poly = false;
+            bool ok = true;
+            for (uint32_t prt = 0; prt < parts; ++prt) {
+                if (pos + 2u > plen) { ok = false; break; }
+                const uint8_t flags = pb[pos++];
+                uint16_t npts = 0;
+                if ((flags & 0x80u) != 0) {
+                    if (pos + 2u > plen) { ok = false; break; }
+                    std::memcpy(&npts, pb + pos, 2);
+                    pos += 2u;
+                } else {
+                    npts = pb[pos++];
+                }
+                if (pos + static_cast<size_t>(npts) * 3u > plen) { ok = false; break; }
+                pts.clear();
+                pts.reserve(npts);
+                for (uint16_t k = 0; k < npts; ++k) {
+                    const uint8_t b0 = pb[pos++];
+                    const uint8_t b1 = pb[pos++];
+                    const uint8_t b2 = pb[pos++];
+                    const uint16_t qx = static_cast<uint16_t>((static_cast<uint16_t>(b0) << 4) | (b1 >> 4));
+                    const uint16_t qy = static_cast<uint16_t>((static_cast<uint16_t>(b1 & 0x0Fu) << 8) | b2);
+                    pts.emplace_back(x0 + static_cast<double>(qx) * sx, y0 + static_cast<double>(qy) * sy);
+                }
+                if (pts.size() >= 3) {
+                    bool ring_in = false;
+                    size_t j = pts.size() - 1;
+                    for (size_t k = 0; k < pts.size(); ++k) {
+                        const double xi = pts[k].first, yi = pts[k].second;
+                        const double xj = pts[j].first, yj = pts[j].second;
+                        if (((yi > twd97_y) != (yj > twd97_y)) &&
+                            (twd97_x < (xj - xi) * (twd97_y - yi) / (yj - yi) + xi)) {
+                            ring_in = !ring_in;
+                        }
+                        j = k;
+                    }
+                    if (ring_in) inside_poly = !inside_poly;
+                }
+            }
+            if (!ok || pos >= plen) continue;
+            const uint8_t slen = pb[pos++];
+            if (inside_poly && slen > 0 && pos + slen <= plen) {
+                std::string raw(reinterpret_cast<const char*>(pb + pos), slen);
+                // Strip internal space ("台北市 信義區" -> "台北市信義區")
+                raw.erase(std::remove(raw.begin(), raw.end(), ' '), raw.end());
+                return raw;
+            }
+        }
+        return {};
+    };
+
+    // Cells in VTBL2.0 can span up to 4x4 grid units from their SW origin -> probe local neighborhood (dx, dy in 0..-3)
+    for (int32_t d = 0; d <= 3; ++d) {
+        for (int32_t dx = 0; dx <= d; ++dx) {
+            for (int32_t dy = 0; dy <= d; ++dy) {
+                if (std::max(dx, dy) != d) continue;
+                if (std::string hit = testCell(cx0 - dx, cy0 - dy); !hit.empty()) {
+                    return hit;
+                }
+            }
+        }
+    }
+    return {};
 }
 
 std::string OfflineSearch::findNearestDoorplateForLink(

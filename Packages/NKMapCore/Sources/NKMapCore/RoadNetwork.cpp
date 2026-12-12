@@ -1,7 +1,10 @@
 #include "NKMapCore/RoadNetwork.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <numeric>
 #include <queue>
 
@@ -56,6 +59,27 @@ void RoadNetwork::close() {
     camera_grid_.clear();
     section_corridors_.clear();
     road_mileages_.clear();
+    rpcost_ = RpcostConfig{};
+    signposts_.clear();
+    signposts_by_first_state_.clear();
+    lane_templates_.clear();
+    real_images_.clear();
+    roadkill_zones_.clear();
+    roadkill_by_state_.clear();
+    hsr_schedules_.clear();
+    hsr_zones_.clear();
+    hsr_by_state_.clear();
+    highway_facilities_.clear();
+    highway_facilities_by_state_.clear();
+    highway_facility_grid_.clear();
+    link_rno_code_.clear();
+    link_rno_name_idx_.clear();
+    rno_names_.clear();
+    extra_height_limits_.clear();
+    extra_weight_limits_.clear();
+    ipc_bits_se_.clear();
+    ipc_bits_es_.clear();
+    link_groups_.clear();
     adj_edges_.clear();
     nodes_.clear();
     links_.clear();
@@ -518,6 +542,17 @@ bool RoadNetwork::open(const std::filesystem::path& map_root_dir) {
     loadLaneCon(net_dir / "LaneCon.dbz", total_links);
     // Req #19: Load real MAP/NET/RoadMileageInfo.dat highway mileage posts
     loadRoadMileages(net_dir / "RoadMileageInfo.dat");
+    // v1.0.22: Load all remaining offline NET datasets & network.dbz subfiles
+    loadRpcostConfig(net_dir / "rpcost.ini");
+    loadSignposts(net_dir / "SignpostInfo.dat");
+    loadLaneTemplates(net_dir / "LaneT.dat");
+    loadRealImages(net_dir / "RealImage.dat");
+    loadRoadkillZones(net_dir / "RoadkillInfo.dat");
+    loadHsrOpenShoulders(net_dir / "HSRInfo.dat");
+    loadHighwayFacilities();
+    loadRouteNumbers(total_links);
+    loadNetExtra();
+    loadIpcAndGroup(total_links);
     loaded_ = true;
     buildSectionSpeedCorridors();
     return true;
@@ -1226,6 +1261,16 @@ void RoadNetwork::deriveRouteNumberAndDirection(
 
     int route_num = -1;
     std::string found = extractNumberedRoute(roadName(links_[global_link_id].rname_idx), route_num);
+    // v1.0.22: Fallback to network.dbz -> net.rno / net.rnonameidx / net.rnoname for ALL 1.5M links!
+    if (found.empty()) {
+        std::string rno_badge = linkRouteNumberBadge(global_link_id);
+        if (!rno_badge.empty()) {
+            found = extractNumberedRoute(rno_badge, route_num);
+            if (found.empty()) {
+                found = std::move(rno_badge);
+            }
+        }
+    }
 
     // If driving on a highway tunnel/bridge link (e.g. 雪山隧道 on National 5), walk up to 4 mainline hops
     const auto& cur_cl = links_[global_link_id];
@@ -2412,6 +2457,808 @@ std::vector<RoadSnapResult> RoadNetwork::collectCandidateSnaps(
     });
     if (cands.size() > max_candidates) cands.resize(max_candidates);
     return cands;
+}
+
+// ============================================================================
+// v1.0.22 Integrated MAP Datasets:
+// NET/rpcost.ini, SignpostInfo.dat, LaneT.dat, RealImage.dat, RoadkillInfo.dat,
+// HSRInfo.dat, and network.dbz subfiles (net.highway, net.rno/rnoname, net.extra,
+// net.ipc, net.group).
+// ============================================================================
+
+void RoadNetwork::loadRpcostConfig(const std::filesystem::path& path) {
+    rpcost_ = RpcostConfig{};
+    std::ifstream ifs(path);
+    if (!ifs.is_open()) return;
+
+    auto trim = [](std::string& s) {
+        size_t b = 0;
+        while (b < s.size() && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) ++b;
+        size_t e = s.size();
+        while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
+        s = s.substr(b, e - b);
+    };
+
+    std::string line;
+    bool any = false;
+    while (std::getline(ifs, line)) {
+        if (const size_t c1 = line.find("//"); c1 != std::string::npos) line.erase(c1);
+        if (const size_t c2 = line.find('#'); c2 != std::string::npos) line.erase(c2);
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = line.substr(0, eq);
+        std::string val = line.substr(eq + 1);
+        trim(key);
+        trim(val);
+        if (key.empty() || val.empty()) continue;
+
+        const float fval = std::strtof(val.c_str(), nullptr);
+        if (key == "turn_cost") { rpcost_.turn_cost_sec = fval; any = true; }
+        else if (key == "uturn_cost") { rpcost_.uturn_cost_sec = fval; any = true; }
+        else if (key == "reroute_uturn_cost_dist") { rpcost_.reroute_uturn_cost_dist_m = fval; any = true; }
+        else if (key == "reroute_uturn_cost_add") { rpcost_.reroute_uturn_cost_add_sec = fval; any = true; }
+        else if (key == "add_cost_freeway_exit") { rpcost_.add_cost_freeway_exit_sec = fval; any = true; }
+        else if (key == "add_cost_enter_service_area") { rpcost_.add_cost_enter_service_area_sec = fval; any = true; }
+        else if (key == "heuristic_speed") { rpcost_.heuristic_speed_kmh = fval; any = true; }
+        else if (key == "heuristic_speed_bicycle_scooter") { rpcost_.heuristic_speed_scooter_kmh = fval; any = true; }
+        else if (key == "no_highway_mode_highway_speed") { rpcost_.no_highway_mode_speed_kmh = fval; any = true; }
+    }
+    rpcost_.loaded_from_file = any;
+}
+
+void RoadNetwork::loadSignposts(const std::filesystem::path& path) {
+    signposts_.clear();
+    signposts_by_first_state_.clear();
+    MappedFile mf;
+    if (!mf.open(path) || mf.size() < 48) return;
+    const uint8_t* p = mf.data();
+    if (std::memcmp(p, "CITUS SIGNPOST", 14) != 0) return;
+
+    uint32_t hdr_sz = 0, data_off = 0, rec_cnt = 0, str_off = 0;
+    std::memcpy(&hdr_sz, p + 20, 4);
+    std::memcpy(&data_off, p + 32, 4);
+    std::memcpy(&rec_cnt, p + 36, 4);
+    std::memcpy(&str_off, p + 40, 4);
+
+    const size_t rec_base = static_cast<size_t>(hdr_sz) + static_cast<size_t>(data_off);
+    const size_t str_base = static_cast<size_t>(hdr_sz) + static_cast<size_t>(str_off);
+    if (rec_cnt == 0 || rec_base + static_cast<size_t>(rec_cnt) * 40u > mf.size() || str_base + 16u > mf.size()) {
+        return;
+    }
+
+    uint32_t scnt = 0, shdr = 0, sdata_off = 0;
+    std::memcpy(&scnt, p + str_base + 4, 4);
+    std::memcpy(&shdr, p + str_base + 8, 4);
+    std::memcpy(&sdata_off, p + str_base + 12, 4);
+    const size_t offs_base = str_base + shdr;
+    const size_t pool_base = offs_base + static_cast<size_t>(scnt) * 4u;
+    if (scnt == 0 || pool_base > mf.size()) return;
+    const size_t pool_len = mf.size() - pool_base;
+
+    auto decodeStr = [&](uint32_t idx) -> std::string {
+        if (idx >= scnt) return {};
+        uint32_t a = 0, b = static_cast<uint32_t>(pool_len);
+        std::memcpy(&a, p + offs_base + static_cast<size_t>(idx) * 4u, 4);
+        if (idx + 1u < scnt) {
+            std::memcpy(&b, p + offs_base + static_cast<size_t>(idx + 1u) * 4u, 4);
+        }
+        if (a >= b || b > pool_len) return {};
+        std::string s = FourKzVfs::utf16leToUtf8(p + pool_base + a, b - a, true);
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\0')) s.pop_back();
+        size_t lead = 0;
+        while (lead < s.size() && s[lead] == ' ') ++lead;
+        if (lead > 0) s.erase(0, lead);
+        // Replace Naviking multi-line '&' separator with clean Taiwan signboard middle dot "・"
+        for (size_t pos = 0; (pos = s.find('&', pos)) != std::string::npos; ) {
+            s.replace(pos, 1, "\xE3\x83\xBB");
+            pos += 3;
+        }
+        return s;
+    };
+
+    signposts_.reserve(rec_cnt);
+    signposts_by_first_state_.reserve(rec_cnt);
+    for (uint32_t i = 0; i < rec_cnt; ++i) {
+        const uint8_t* rec = p + rec_base + static_cast<size_t>(i) * 40u;
+        uint32_t u[10]{};
+        std::memcpy(u, rec, 40);
+
+        SignpostEntry entry{};
+        entry.sign_type = u[9];
+        const uint32_t lo_idx = u[8] & 0xFFFFu;
+        const uint32_t hi_idx = (u[8] >> 16) & 0xFFFFu;
+        entry.destination_text = decodeStr(lo_idx);
+        if (hi_idx > 0) {
+            entry.exit_label = decodeStr(hi_idx);
+        }
+        if (entry.destination_text.empty() && entry.exit_label.empty()) continue;
+
+        bool valid = true;
+        for (int k = 0; k < 8; ++k) {
+            if (u[k] == 0) break;
+            // Verified empirically on Taiwan MAP: bit31==1 means SE forward (allowSE), bit31==0 means ES reverse!
+            const bool is_se = (u[k] & 0x80000000u) != 0;
+            const uint32_t mesh_i = (u[k] >> 16) & 0x7FFFu;
+            const uint32_t lid = u[k] & 0xFFFFu;
+            if (mesh_i >= meshes_.size() || lid >= meshes_[mesh_i].link_count) {
+                valid = false;
+                break;
+            }
+            const uint32_t gl = meshes_[mesh_i].global_link_base + lid;
+            entry.states.push_back((gl << 1) | (is_se ? 0u : 1u));
+        }
+        if (!valid || entry.states.empty()) continue;
+
+        const uint32_t idx = static_cast<uint32_t>(signposts_.size());
+        const uint32_t first_st = entry.states.front();
+        signposts_.push_back(std::move(entry));
+        signposts_by_first_state_[first_st].push_back(idx);
+    }
+}
+
+std::optional<SignpostMatch> RoadNetwork::findSignpostForRouteStep(
+    const std::vector<uint32_t>& state_seq, size_t step_idx) const {
+    if (signposts_by_first_state_.empty() || step_idx == 0 || step_idx >= state_seq.size()) {
+        return std::nullopt;
+    }
+
+    // Probe approach window [max(0, step_idx-3) .. step_idx] for SignpostInfo.dat sequences spanning step_idx
+    const size_t min_p = (step_idx >= 3u) ? (step_idx - 3u) : 0u;
+    const SignpostEntry* best = nullptr;
+    size_t best_len = 0;
+
+    for (size_t p_idx = min_p; p_idx <= step_idx; ++p_idx) {
+        const uint32_t st0 = state_seq[p_idx];
+        auto it = signposts_by_first_state_.find(st0);
+        if (it == signposts_by_first_state_.end()) continue;
+
+        for (uint32_t sp_idx : it->second) {
+            const auto& sp = signposts_[sp_idx];
+            if (sp.states.size() < 2) continue;
+            if (p_idx + sp.states.size() > state_seq.size()) continue;
+            // Ensure this signpost sequence actually spans across step_idx (entry -> exit)
+            if (p_idx + sp.states.size() <= step_idx) continue;
+            bool match = true;
+            for (size_t k = 1; k < sp.states.size(); ++k) {
+                if ((state_seq[p_idx + k] >> 1) != (sp.states[k] >> 1)) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match && sp.states.size() > best_len) {
+                best = &sp;
+                best_len = sp.states.size();
+            }
+        }
+    }
+
+    if (best != nullptr) {
+        SignpostMatch out{};
+        out.exit_label = best->exit_label;
+        out.destination_text = best->destination_text;
+        if (!out.exit_label.empty() && !out.destination_text.empty()) {
+            out.combined_text = out.exit_label + "\xEF\xBD\x9C" + out.destination_text; // "｜"
+        } else {
+            out.combined_text = !out.destination_text.empty() ? out.destination_text : out.exit_label;
+        }
+        const uint8_t raw_t = static_cast<uint8_t>(best->sign_type & 0xFFu);
+        const auto& cl = links_[state_seq[step_idx] >> 1];
+        const auto& prev_cl = links_[state_seq[step_idx - 1] >> 1];
+        if (cl.frc == 0 || prev_cl.frc == 0 || raw_t == 1u || raw_t == 3u) {
+            out.board_style = 1; // Freeway Green
+        } else if (cl.frc == 1 || prev_cl.frc == 1 || raw_t == 2u) {
+            out.board_style = 2; // Expressway Blue/Red
+        } else {
+            out.board_style = 3; // Arterial Blue
+        }
+        return out;
+    }
+    return std::nullopt;
+}
+
+void RoadNetwork::loadLaneTemplates(const std::filesystem::path& path) {
+    lane_templates_.clear();
+    MappedFile mf;
+    if (!mf.open(path) || mf.size() < 48) return;
+    const uint8_t* p = mf.data();
+    uint32_t cnt = 0;
+    std::memcpy(&cnt, p + 0, 4);
+    if (cnt == 0 || 48ull + static_cast<uint64_t>(cnt) * 24ull > mf.size()) return;
+
+    lane_templates_.resize(cnt);
+    for (uint32_t i = 0; i < cnt; ++i) {
+        uint16_t h[12]{};
+        std::memcpy(h, p + 48u + static_cast<size_t>(i) * 24u, 24);
+        LaneTemplateEntry e{};
+        e.lane_count = static_cast<uint8_t>(std::min<uint16_t>(h[0], 8u));
+        for (int k = 0; k < 8; ++k) {
+            e.arrows[k] = h[1 + k];
+        }
+        lane_templates_[i] = e;
+    }
+}
+
+std::vector<uint16_t> RoadNetwork::resolveLaneArrowMasks(
+    uint8_t lane_count, uint8_t recommended_mask, uint8_t maneuver_raw) const {
+    const uint8_t total = std::min<uint8_t>(lane_count, 6u);
+    if (total < 2u || recommended_mask == 0u) return {};
+
+    // Canonical direction bits aligned with LaneT.dat: 0x02=Straight, 0x08=Right, 0x20=Left, 0x80=UTurn
+    uint16_t turn_bit = 0x02u;
+    switch (maneuver_raw) {
+        case 2: case 3: case 4: case 10: turn_bit = 0x08u; break; // Right / Ramp Right
+        case 5: case 6: case 7: case 13: turn_bit = 0x20u; break; // Left / Ramp Left
+        case 8: turn_bit = 0x80u; break;                          // U-Turn
+        default: turn_bit = 0x02u; break;
+    }
+
+    // Try matching an authentic LaneT.dat template with the exact lane_count & side pattern first!
+    if (!lane_templates_.empty() && turn_bit != 0x02u) {
+        for (const auto& tpl : lane_templates_) {
+            if (tpl.lane_count != total) continue;
+            bool ok = true;
+            for (uint8_t idx = 0; idx < total; ++idx) {
+                const bool rec = (recommended_mask & static_cast<uint8_t>(1u << idx)) != 0;
+                const bool has_turn = (tpl.arrows[idx] & turn_bit) != 0;
+                if (rec && !has_turn) { ok = false; break; }
+            }
+            if (ok) {
+                std::vector<uint16_t> out(total);
+                for (uint8_t idx = 0; idx < total; ++idx) {
+                    out[idx] = tpl.arrows[idx] ? tpl.arrows[idx] : 0x02u;
+                }
+                return out;
+            }
+        }
+    }
+
+    // Deterministic clean fallback preserving authentic LaneT bitmasks
+    std::vector<uint16_t> out(total, 0x02u);
+    for (uint8_t idx = 0; idx < total; ++idx) {
+        if ((recommended_mask & static_cast<uint8_t>(1u << idx)) != 0) {
+            out[idx] = turn_bit;
+        }
+    }
+    return out;
+}
+
+void RoadNetwork::loadRealImages(const std::filesystem::path& path) {
+    real_images_.clear();
+    real_image_record_count_ = 0;
+    MappedFile mf;
+    if (!mf.open(path) || mf.size() < 132) return;
+    const uint8_t* p = mf.data();
+    const size_t cnt = mf.size() / 132u;
+    real_image_record_count_ = cnt;
+
+    auto readAscii28 = [](const uint8_t* ptr) -> std::string {
+        char buf[29]{};
+        std::memcpy(buf, ptr, 28);
+        return std::string(buf);
+    };
+
+    for (size_t i = 0; i < cnt; ++i) {
+        const uint8_t* rec = p + i * 132u;
+        double rx = 0.0, ry = 0.0;
+        std::memcpy(&rx, rec + 100, 8);
+        std::memcpy(&ry, rec + 108, 8);
+        // Guard against legacy Citus Korea TM stub coordinates (y ~ 238k..623k) colliding with Taiwan links!
+        if (rx < 100000.0 || rx > 400000.0 || ry < 2000000.0 || ry > 2900000.0) {
+            continue;
+        }
+        uint32_t m1 = 0, l1 = 0, m2 = 0, l2 = 0;
+        std::memcpy(&m1, rec + 84, 4);
+        std::memcpy(&l1, rec + 88, 4);
+        std::memcpy(&m2, rec + 92, 4);
+        std::memcpy(&l2, rec + 96, 4);
+        if (m1 >= meshes_.size() || l1 >= meshes_[m1].link_count ||
+            m2 >= meshes_.size() || l2 >= meshes_[m2].link_count) {
+            continue;
+        }
+        const uint32_t in_gl = meshes_[m1].global_link_base + l1;
+        const uint32_t out_gl = meshes_[m2].global_link_base + l2;
+        const uint64_t key = (static_cast<uint64_t>(in_gl) << 32) | static_cast<uint64_t>(out_gl);
+
+        RealImageMatch m{};
+        m.day_png = readAscii28(rec + 0);
+        m.overlay_png = readAscii28(rec + 28);
+        m.night_png = readAscii28(rec + 56);
+        if (!m.day_png.empty() || !m.night_png.empty()) {
+            real_images_.emplace(key, std::move(m));
+        }
+    }
+}
+
+std::optional<RealImageMatch> RoadNetwork::findRealImage(uint32_t in_global_link, uint32_t out_global_link) const {
+    if (real_images_.empty()) return std::nullopt;
+    const uint64_t key = (static_cast<uint64_t>(in_global_link) << 32) | static_cast<uint64_t>(out_global_link);
+    if (auto it = real_images_.find(key); it != real_images_.end()) {
+        return it->second;
+    }
+    return std::nullopt;
+}
+
+void RoadNetwork::loadRoadkillZones(const std::filesystem::path& path) {
+    roadkill_zones_.clear();
+    roadkill_by_state_.clear();
+    MappedFile mf;
+    if (!mf.open(path) || mf.size() < 40) return;
+    const uint8_t* p = mf.data();
+    if (std::memcmp(p, "KWT ROADKILL", 12) != 0) return;
+
+    uint32_t data_off = 0, rec_cnt = 0;
+    std::memcpy(&data_off, p + 32, 4);
+    std::memcpy(&rec_cnt, p + 36, 4);
+    if (rec_cnt == 0 || static_cast<size_t>(data_off) + static_cast<size_t>(rec_cnt) * 28u > mf.size()) {
+        return;
+    }
+
+    roadkill_zones_.reserve(rec_cnt);
+    for (uint32_t i = 0; i < rec_cnt; ++i) {
+        const uint8_t* rec = p + data_off + static_cast<size_t>(i) * 28u;
+        uint32_t id = 0, pid = 0;
+        float x = 0.0f, y = 0.0f, off_m = 0.0f;
+        std::memcpy(&id, rec + 0, 4);
+        std::memcpy(&x, rec + 4, 4);
+        std::memcpy(&y, rec + 8, 4);
+        std::memcpy(&pid, rec + 12, 4);
+        std::memcpy(&off_m, rec + 16, 4);
+
+        const bool is_es = (pid & 0x80000000u) != 0;
+        const uint32_t mesh_i = (pid >> 16) & 0x7FFFu;
+        const uint32_t lid = pid & 0xFFFFu;
+        if (mesh_i >= meshes_.size() || lid >= meshes_[mesh_i].link_count) continue;
+        const uint32_t gl = meshes_[mesh_i].global_link_base + lid;
+
+        const uint32_t idx = static_cast<uint32_t>(roadkill_zones_.size());
+        roadkill_zones_.push_back({id, x, y, gl, !is_es, off_m});
+        const uint32_t st = (gl << 1) | (is_es ? 1u : 0u);
+        roadkill_by_state_[st].push_back(idx);
+    }
+}
+
+std::optional<RoadkillMatch> RoadNetwork::findRoadkillAhead(
+    uint32_t start_link_id, bool forward_se, double fraction_along_link, double lookahead_m) const {
+    if (roadkill_by_state_.empty() || start_link_id >= links_.size()) return std::nullopt;
+
+    uint32_t cur_gl = start_link_id;
+    bool cur_se = forward_se;
+    double accum_m = 0.0;
+    std::unordered_set<uint32_t> vis;
+
+    for (int hop = 0; hop < 10 && accum_m <= lookahead_m; ++hop) {
+        const uint32_t st = (cur_gl << 1) | (cur_se ? 0u : 1u);
+        if (!vis.insert(st).second) break;
+        const auto& cl = links_[cur_gl];
+        const double veh_frac = (hop == 0)
+                                    ? (cur_se ? std::clamp(fraction_along_link, 0.0, 1.0)
+                                              : std::clamp(1.0 - fraction_along_link, 0.0, 1.0))
+                                    : 0.0;
+        const double veh_dist = veh_frac * static_cast<double>(cl.length_m);
+
+        if (auto it = roadkill_by_state_.find(st); it != roadkill_by_state_.end()) {
+            double best_d = 1e9;
+            uint32_t best_id = 0;
+            for (uint32_t ridx : it->second) {
+                const auto& rk = roadkill_zones_[ridx];
+                const double d_on_link = static_cast<double>(rk.offset_m) - veh_dist;
+                if (hop == 0 && d_on_link < -10.0) continue;
+                const double total_d = std::max(1.0, accum_m + std::max(0.0, d_on_link));
+                if (total_d <= lookahead_m && total_d < best_d) {
+                    best_d = total_d;
+                    best_id = rk.id;
+                }
+            }
+            if (best_id != 0) return RoadkillMatch{best_id, best_d};
+        }
+
+        accum_m += (1.0 - veh_frac) * static_cast<double>(cl.length_m);
+        if (accum_m > lookahead_m) break;
+
+        const uint32_t head = cur_se ? cl.v_node : cl.u_node;
+        const uint32_t tail = cur_se ? cl.u_node : cl.v_node;
+        const double cur_brg = GeoProjection::planarBearingDeg(nodes_[tail].x, nodes_[tail].y,
+                                                               nodes_[head].x, nodes_[head].y);
+        const auto& nd = nodes_[head];
+        uint32_t best_next = UINT32_MAX;
+        bool best_se = true;
+        double best_ang = 45.0;
+        for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+            const auto& ed = adj_edges_[ei];
+            if (ed.global_link_id == cur_gl) continue;
+            const auto& ncl = links_[ed.global_link_id];
+            if (!(ed.forward_se ? ncl.allowSE() : ncl.allowES())) continue;
+            const double nbrg = GeoProjection::planarBearingDeg(nd.x, nd.y, nodes_[ed.to_node].x, nodes_[ed.to_node].y);
+            const double ad = angleDiffDeg(cur_brg, nbrg);
+            if (ad < best_ang) {
+                best_ang = ad;
+                best_next = ed.global_link_id;
+                best_se = ed.forward_se;
+            }
+        }
+        if (best_next == UINT32_MAX) break;
+        cur_gl = best_next;
+        cur_se = best_se;
+    }
+    return std::nullopt;
+}
+
+void RoadNetwork::loadHsrOpenShoulders(const std::filesystem::path& path) {
+    hsr_schedules_.clear();
+    hsr_zones_.clear();
+    hsr_by_state_.clear();
+    MappedFile mf;
+    if (!mf.open(path) || mf.size() < 64) return;
+    const uint8_t* p = mf.data();
+    if (std::memcmp(p, "KWT HSR", 7) != 0) return;
+
+    uint32_t t1_off = 0, t1_cnt = 0, t3_off = 0, t3_cnt = 0, t2_off = 0, t2_cnt = 0;
+    std::memcpy(&t1_off, p + 32, 4);
+    std::memcpy(&t1_cnt, p + 36, 4);
+    std::memcpy(&t3_off, p + 40, 4);
+    std::memcpy(&t3_cnt, p + 44, 4);
+    std::memcpy(&t2_off, p + 48, 4);
+    std::memcpy(&t2_cnt, p + 52, 4);
+
+    if (static_cast<size_t>(t3_off) + static_cast<size_t>(t3_cnt) * 16u > mf.size() ||
+        static_cast<size_t>(t2_off) + static_cast<size_t>(t2_cnt) * 76u > mf.size() ||
+        static_cast<size_t>(t1_off) + static_cast<size_t>(t1_cnt) * 8u > mf.size()) {
+        return;
+    }
+
+    hsr_schedules_.resize(t3_cnt);
+    for (uint32_t i = 0; i < t3_cnt; ++i) {
+        const uint8_t* r = p + t3_off + static_cast<size_t>(i) * 16u;
+        uint32_t s_mmdd = 101, e_mmdd = 1231, packed_hhmm = 0, wflags = 0;
+        std::memcpy(&s_mmdd, r + 0, 4);
+        std::memcpy(&e_mmdd, r + 4, 4);
+        std::memcpy(&packed_hhmm, r + 8, 4);
+        std::memcpy(&wflags, r + 12, 4);
+        hsr_schedules_[i] = {
+            static_cast<uint16_t>(s_mmdd),
+            static_cast<uint16_t>(e_mmdd),
+            static_cast<uint16_t>(packed_hhmm & 0xFFFFu),
+            static_cast<uint16_t>((packed_hhmm >> 16) & 0xFFFFu),
+            wflags
+        };
+    }
+
+    hsr_zones_.resize(t2_cnt);
+    for (uint32_t i = 0; i < t2_cnt; ++i) {
+        const uint8_t* r = p + t2_off + static_cast<size_t>(i) * 76u;
+        HsrZoneEntry z{};
+        std::memcpy(&z.id, r + 0, 4);
+        std::memcpy(&z.speed_limit_kmh, r + 42, 2);
+        std::memcpy(&z.length_m, r + 44, 4);
+        std::memcpy(&z.sched_count, r + 64, 4);
+        std::memcpy(&z.sched_start, r + 68, 4);
+        if (z.speed_limit_kmh == 0 || z.speed_limit_kmh > 120) z.speed_limit_kmh = 60;
+        hsr_zones_[i] = z;
+    }
+
+    hsr_by_state_.reserve(t1_cnt);
+    for (uint32_t i = 0; i < t1_cnt; ++i) {
+        const uint8_t* r = p + t1_off + static_cast<size_t>(i) * 8u;
+        uint16_t lid = 0, mesh_dir = 0, zidx = 0;
+        std::memcpy(&lid, r + 0, 2);
+        std::memcpy(&mesh_dir, r + 2, 2);
+        std::memcpy(&zidx, r + 4, 2);
+        const bool is_es = (mesh_dir & 0x8000u) != 0;
+        const uint16_t mesh_i = mesh_dir & 0x7FFFu;
+        if (mesh_i >= meshes_.size() || lid >= meshes_[mesh_i].link_count || zidx >= hsr_zones_.size()) {
+            continue;
+        }
+        const uint32_t gl = meshes_[mesh_i].global_link_base + lid;
+        const uint32_t st = (gl << 1) | (is_es ? 1u : 0u);
+        hsr_by_state_[st] = zidx;
+    }
+}
+
+std::optional<OpenShoulderInfo> RoadNetwork::queryOpenShoulder(
+    uint32_t global_link_id, bool forward_se, uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const {
+    if (hsr_by_state_.empty() || global_link_id >= links_.size()) return std::nullopt;
+    const uint32_t st = (global_link_id << 1) | (forward_se ? 0u : 1u);
+    auto it = hsr_by_state_.find(st);
+    if (it == hsr_by_state_.end()) return std::nullopt;
+
+    const auto& z = hsr_zones_[it->second];
+    OpenShoulderInfo out{};
+    out.speed_limit_kmh = z.speed_limit_kmh;
+    out.length_m = z.length_m;
+
+    auto fmtHHMM = [](uint16_t v) -> std::string {
+        char buf[8]{};
+        std::snprintf(buf, sizeof(buf), "%02u:%02u", static_cast<unsigned>(v / 100u), static_cast<unsigned>(v % 100u));
+        return std::string(buf);
+    };
+
+    for (uint32_t k = 0; k < z.sched_count; ++k) {
+        const uint32_t si = z.sched_start + k;
+        if (si >= hsr_schedules_.size()) break;
+        const auto& sc = hsr_schedules_[si];
+        const bool date_ok = (sc.start_mmdd <= sc.end_mmdd)
+                                 ? (mmdd >= sc.start_mmdd && mmdd <= sc.end_mmdd)
+                                 : (mmdd >= sc.start_mmdd || mmdd <= sc.end_mmdd);
+        const bool time_ok = (sc.start_hhmm <= sc.end_hhmm)
+                                 ? (hhmm >= sc.start_hhmm && hhmm <= sc.end_hhmm)
+                                 : (hhmm >= sc.start_hhmm || hhmm <= sc.end_hhmm);
+        const bool wday_ok = (sc.weekday_flags == 0u) || ((sc.weekday_flags & weekday_bit) != 0u) ||
+                             ((sc.weekday_flags & 0x7Fu) == 0u);
+        if (out.hours_label.empty() && sc.end_hhmm > 0) {
+            out.hours_label = fmtHHMM(sc.start_hhmm) + "-" + fmtHHMM(sc.end_hhmm);
+        }
+        if (date_ok && time_ok && wday_ok) {
+            out.is_open_now = true;
+            out.hours_label = fmtHHMM(sc.start_hhmm) + "-" + fmtHHMM(sc.end_hhmm);
+            break;
+        }
+    }
+    return out;
+}
+
+void RoadNetwork::loadHighwayFacilities() {
+    highway_facilities_.clear();
+    highway_facilities_by_state_.clear();
+    highway_facility_grid_.clear();
+    if (!net_vfs_.hasSubfile("net.highway")) return;
+
+    const auto sf = net_vfs_.subfileInfo("net.highway");
+    if (sf.size < 16) return;
+    std::vector<uint8_t> buf(sf.size);
+    if (!net_vfs_.readBytes(sf.offset, buf.data(), buf.size())) return;
+
+    uint32_t m_cnt = 0, rec_cnt = 0, bit_bytes = 0;
+    std::memcpy(&m_cnt, buf.data() + 0, 4);
+    std::memcpy(&rec_cnt, buf.data() + 4, 4);
+    std::memcpy(&bit_bytes, buf.data() + 8, 4);
+    const size_t midx_off = 12u + static_cast<size_t>(bit_bytes) * 2u;
+    const size_t rec_off = midx_off + static_cast<size_t>(m_cnt + 1u) * 4u;
+    if (rec_cnt == 0 || rec_off + static_cast<size_t>(rec_cnt) * 88u > buf.size()) return;
+
+    highway_facilities_.reserve(rec_cnt);
+    for (uint32_t i = 0; i < rec_cnt; ++i) {
+        const uint8_t* r = buf.data() + rec_off + static_cast<size_t>(i) * 88u;
+        HighwayFacilityEntry e{};
+        std::memcpy(&e.x, r + 0, 4);
+        std::memcpy(&e.y, r + 4, 4);
+        e.name = FourKzVfs::utf16leToUtf8(r + 16, 64, true);
+        while (!e.name.empty() && (e.name.back() == '\0' || e.name.back() == ' ')) e.name.pop_back();
+        char cbuf[9]{};
+        std::memcpy(cbuf, r + 80, 8);
+        e.code = std::string(cbuf);
+        if (e.name.empty()) continue;
+
+        const uint32_t idx = static_cast<uint32_t>(highway_facilities_.size());
+        const int32_t gx = e.x / 1000;
+        const int32_t gy = e.y / 1000;
+        highway_facility_grid_[makeGridKey(gx, gy)].push_back(idx);
+        highway_facilities_.push_back(std::move(e));
+    }
+}
+
+std::optional<HighwayFacilityMatch> RoadNetwork::findUpcomingHighwayFacility(
+    uint32_t start_link_id, bool forward_se, double fraction_along_link, double lookahead_m) const {
+    if (highway_facility_grid_.empty() || start_link_id >= links_.size()) return std::nullopt;
+
+    uint32_t cur_gl = start_link_id;
+    bool cur_se = forward_se;
+    double accum_m = 0.0;
+    std::unordered_set<uint32_t> vis;
+
+    // Walk up to 25 highway mainline links ahead (<= lookahead_m) and find nearest exit/service-area node along corridor
+    double best_dist = lookahead_m + 1.0;
+    const HighwayFacilityEntry* best_fac = nullptr;
+
+    for (int hop = 0; hop < 25 && accum_m <= lookahead_m; ++hop) {
+        const uint32_t st = (cur_gl << 1) | (cur_se ? 0u : 1u);
+        if (!vis.insert(st).second) break;
+        const auto& cl = links_[cur_gl];
+        const double veh_frac = (hop == 0)
+                                    ? (cur_se ? std::clamp(fraction_along_link, 0.0, 1.0)
+                                              : std::clamp(1.0 - fraction_along_link, 0.0, 1.0))
+                                    : 0.0;
+        const uint32_t head = cur_se ? cl.v_node : cl.u_node;
+        const uint32_t tail = cur_se ? cl.u_node : cl.v_node;
+        const auto& hnd = nodes_[head];
+        const auto& tnd = nodes_[tail];
+        const double link_rem_m = (1.0 - veh_frac) * static_cast<double>(cl.length_m);
+        const double dist_to_head = accum_m + link_rem_m;
+
+        if (dist_to_head >= 80.0 && dist_to_head < best_dist) {
+            const int32_t gx = hnd.x / 1000;
+            const int32_t gy = hnd.y / 1000;
+            for (int32_t dx = -1; dx <= 1; ++dx) {
+                for (int32_t dy = -1; dy <= 1; ++dy) {
+                    auto it = highway_facility_grid_.find(makeGridKey(gx + dx, gy + dy));
+                    if (it == highway_facility_grid_.end()) continue;
+                    for (uint32_t fidx : it->second) {
+                        const auto& f = highway_facilities_[fidx];
+                        // Prefer exits/service areas (skip opposite-direction entries labeled "入口")
+                        if (f.name.find("\xE5\x85\xA5\xE5\x8F\xA3") != std::string::npos) continue;
+                        const double d_pt = std::hypot(static_cast<double>(f.x - hnd.x), static_cast<double>(f.y - hnd.y));
+                        if (d_pt <= 120.0 && dist_to_head < best_dist) {
+                            best_dist = dist_to_head;
+                            best_fac = &f;
+                        }
+                    }
+                }
+            }
+            if (best_fac != nullptr) break;
+        }
+
+        accum_m = dist_to_head;
+        if (accum_m > lookahead_m) break;
+
+        const double cur_brg = GeoProjection::planarBearingDeg(tnd.x, tnd.y, hnd.x, hnd.y);
+        uint32_t best_next = UINT32_MAX;
+        bool best_se = true;
+        double best_ang = 40.0;
+        for (uint32_t ei = hnd.adj_begin; ei < hnd.adj_end; ++ei) {
+            const auto& ed = adj_edges_[ei];
+            if (ed.global_link_id == cur_gl) continue;
+            const auto& ncl = links_[ed.global_link_id];
+            if (!(ed.forward_se ? ncl.allowSE() : ncl.allowES())) continue;
+            if (ncl.frc > 1 || ncl.isRamp()) continue;
+            const double nbrg = GeoProjection::planarBearingDeg(hnd.x, hnd.y, nodes_[ed.to_node].x, nodes_[ed.to_node].y);
+            const double ad = angleDiffDeg(cur_brg, nbrg);
+            if (ad < best_ang) {
+                best_ang = ad;
+                best_next = ed.global_link_id;
+                best_se = ed.forward_se;
+            }
+        }
+        if (best_next == UINT32_MAX) break;
+        cur_gl = best_next;
+        cur_se = best_se;
+    }
+
+    if (best_fac != nullptr) {
+        return HighwayFacilityMatch{best_fac->name, best_fac->code, best_dist};
+    }
+    return std::nullopt;
+}
+
+void RoadNetwork::loadRouteNumbers(uint32_t total_links) {
+    link_rno_code_.clear();
+    link_rno_name_idx_.clear();
+    rno_names_.clear();
+
+    if (net_vfs_.hasSubfile("net.rnoname")) {
+        const auto sf = net_vfs_.subfileInfo("net.rnoname");
+        if (sf.size >= 16) {
+            std::vector<uint8_t> buf(sf.size);
+            if (net_vfs_.readBytes(sf.offset, buf.data(), buf.size())) {
+                uint32_t cnt = 0;
+                std::memcpy(&cnt, buf.data() + 4, 4);
+                const size_t offs_end = 12u + static_cast<size_t>(cnt + 1u) * 4u;
+                if (cnt > 0 && offs_end <= buf.size()) {
+                    rno_names_.resize(cnt);
+                    for (uint32_t i = 0; i < cnt; ++i) {
+                        uint32_t a = 0, b = 0;
+                        std::memcpy(&a, buf.data() + 12u + static_cast<size_t>(i) * 4u, 4);
+                        std::memcpy(&b, buf.data() + 12u + static_cast<size_t>(i + 1u) * 4u, 4);
+                        if (a < b && b <= buf.size()) {
+                            rno_names_[i] = FourKzVfs::utf16leToUtf8(buf.data() + a, b - a, true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (net_vfs_.hasSubfile("net.rno")) {
+        const auto sf = net_vfs_.subfileInfo("net.rno");
+        if (sf.size >= static_cast<uint64_t>(total_links) * 2ull) {
+            link_rno_code_.resize(total_links);
+            net_vfs_.readBytes(sf.offset, link_rno_code_.data(), static_cast<size_t>(total_links) * 2u);
+        }
+    }
+    if (net_vfs_.hasSubfile("net.rnonameidx")) {
+        const auto sf = net_vfs_.subfileInfo("net.rnonameidx");
+        if (sf.size >= static_cast<uint64_t>(total_links) * 2ull) {
+            link_rno_name_idx_.resize(total_links);
+            net_vfs_.readBytes(sf.offset, link_rno_name_idx_.data(), static_cast<size_t>(total_links) * 2u);
+        }
+    }
+}
+
+std::string RoadNetwork::linkRouteNumberBadge(uint32_t global_link_id) const {
+    if (global_link_id >= links_.size() || global_link_id >= link_rno_name_idx_.size()) return {};
+    const uint16_t nidx = link_rno_name_idx_[global_link_id];
+    if (nidx == 0 || nidx >= rno_names_.size() || rno_names_[nidx].empty()) return {};
+    const std::string& raw = rno_names_[nidx];
+    const auto& cl = links_[global_link_id];
+    // Prefix appropriately if raw is pure digits / branch (e.g. "1" -> "國道1號", "64" -> "台64線", "106" -> "市道106線")
+    if (!raw.empty() && raw[0] >= '0' && raw[0] <= '9') {
+        if (cl.frc == 0) return "\xE5\x9C\x8B\xE9\x81\x93" + raw + "\xE8\x99\x9F"; // 國道X號
+        if (cl.frc == 1 || cl.frc == 2) return "\xE5\x8F\xB0" + raw + "\xE7\xB7\x9A"; // 台X線
+        if (cl.frc <= 4) return "\xE5\xB8\x82\xE9\x81\x93" + raw + "\xE7\xB7\x9A"; // 市道X線
+    }
+    return raw;
+}
+
+void RoadNetwork::loadNetExtra() {
+    extra_height_limits_.clear();
+    extra_weight_limits_.clear();
+    if (!net_vfs_.hasSubfile("net.extra")) return;
+
+    const auto sf = net_vfs_.subfileInfo("net.extra");
+    if (sf.size < 16) return;
+    std::vector<uint8_t> buf(sf.size);
+    if (!net_vfs_.readBytes(sf.offset, buf.data(), buf.size())) return;
+
+    uint32_t m_cnt = 0, rec_cnt = 0, bit_bytes = 0;
+    std::memcpy(&m_cnt, buf.data() + 0, 4);
+    std::memcpy(&rec_cnt, buf.data() + 4, 4);
+    std::memcpy(&bit_bytes, buf.data() + 8, 4);
+    const size_t midx_off = 12u + static_cast<size_t>(bit_bytes) * 2u;
+    const size_t rec_off = midx_off + static_cast<size_t>(m_cnt + 1u) * 4u;
+    if (rec_cnt == 0 || rec_off + static_cast<size_t>(rec_cnt) * 16u > buf.size()) return;
+
+    const size_t m_limit = std::min<size_t>(m_cnt, meshes_.size());
+    for (size_t mi = 0; mi < m_limit; ++mi) {
+        uint32_t s_idx = 0, e_idx = 0;
+        std::memcpy(&s_idx, buf.data() + midx_off + mi * 4u, 4);
+        std::memcpy(&e_idx, buf.data() + midx_off + (mi + 1u) * 4u, 4);
+        if (e_idx > rec_cnt) e_idx = rec_cnt;
+        for (uint32_t ri = s_idx; ri < e_idx; ++ri) {
+            const uint8_t* r = buf.data() + rec_off + static_cast<size_t>(ri) * 16u;
+            uint16_t lid = 0, etype = 0;
+            float val = 0.0f;
+            std::memcpy(&lid, r + 0, 2);
+            std::memcpy(&etype, r + 2, 2);
+            std::memcpy(&val, r + 4, 4);
+            if (lid >= meshes_[mi].link_count) continue;
+            const uint32_t gl = meshes_[mi].global_link_base + lid;
+            if (etype == 1u && val >= 1.5f && val <= 6.5f) {
+                extra_height_limits_[gl] = val;
+            } else if (etype == 2u && val >= 1.0f && val <= 60.0f) {
+                extra_weight_limits_[gl] = val;
+            }
+        }
+    }
+}
+
+float RoadNetwork::linkHeightLimitMeters(uint32_t global_link_id) const noexcept {
+    if (auto it = extra_height_limits_.find(global_link_id); it != extra_height_limits_.end()) {
+        return it->second;
+    }
+    return 0.0f;
+}
+
+void RoadNetwork::loadIpcAndGroup(uint32_t total_links) {
+    ipc_bits_se_.clear();
+    ipc_bits_es_.clear();
+    link_groups_.clear();
+
+    const size_t bit_bytes = (static_cast<size_t>(total_links) + 7u) / 8u;
+    if (net_vfs_.hasSubfile("net.ipc")) {
+        const auto sf = net_vfs_.subfileInfo("net.ipc");
+        if (sf.size >= bit_bytes * 2u) {
+            ipc_bits_se_.resize(bit_bytes);
+            ipc_bits_es_.resize(bit_bytes);
+            net_vfs_.readBytes(sf.offset, ipc_bits_se_.data(), bit_bytes);
+            net_vfs_.readBytes(sf.offset + bit_bytes, ipc_bits_es_.data(), bit_bytes);
+        }
+    }
+    if (net_vfs_.hasSubfile("net.group")) {
+        const auto sf = net_vfs_.subfileInfo("net.group");
+        if (sf.size >= total_links) {
+            link_groups_.resize(total_links);
+            net_vfs_.readBytes(sf.offset, link_groups_.data(), total_links);
+        }
+    }
+}
+
+uint8_t RoadNetwork::linkGroupId(uint32_t global_link_id) const noexcept {
+    return (global_link_id < link_groups_.size()) ? link_groups_[global_link_id] : 0u;
+}
+
+bool RoadNetwork::hasIpcFlag(uint32_t global_link_id, bool forward_se) const noexcept {
+    const auto& bits = forward_se ? ipc_bits_se_ : ipc_bits_es_;
+    const size_t byte_i = global_link_id >> 3;
+    if (byte_i >= bits.size()) return false;
+    return (bits[byte_i] & static_cast<uint8_t>(1u << (global_link_id & 7u))) != 0;
 }
 
 } // namespace nkmap

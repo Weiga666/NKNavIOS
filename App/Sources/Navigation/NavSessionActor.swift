@@ -62,6 +62,16 @@ public final class NavSessionController {
     public private(set) var currentRouteNumber: String = ""
     public private(set) var currentRouteDirection: String = ""
     public private(set) var currentRouteMileageKm: Double? = nil
+    // v1.0.22 Integrated MAP datasets live telemetry
+    public private(set) var currentAdminDistrict: String = ""
+    public private(set) var currentHeightLimitMeters: Float = 0.0
+    public private(set) var openShoulderActive: Bool = false
+    public private(set) var openShoulderSpeedKmh: Int = 0
+    public private(set) var openShoulderHours: String = ""
+    public private(set) var roadkillHazardAhead: Bool = false
+    public private(set) var roadkillDistanceMeters: Double = 0.0
+    public private(set) var nextHighwayFacilityName: String = ""
+    public private(set) var nextHighwayFacilityDistMeters: Double = 0.0
     public private(set) var currentSpeedLimitKmh: Int = 50
     public private(set) var isOnElevatedRoad: Bool = false
     public private(set) var isInTunnel: Bool = false
@@ -933,6 +943,36 @@ public final class NavSessionController {
         if currentRouteNumber != snap.routeNumber { currentRouteNumber = snap.routeNumber }
         if currentRouteDirection != snap.routeDirection { currentRouteDirection = snap.routeDirection }
         if currentRouteMileageKm != snap.routeMileageKm { currentRouteMileageKm = snap.routeMileageKm }
+        // v1.0.22 Integrated MAP datasets (equality-guarded to avoid unnecessary SwiftUI invalidations)
+        if !snap.adminDistrict.isEmpty && currentAdminDistrict != snap.adminDistrict {
+            currentAdminDistrict = snap.adminDistrict
+        }
+        if currentHeightLimitMeters != snap.heightLimitMeters {
+            currentHeightLimitMeters = snap.heightLimitMeters
+        }
+        if openShoulderActive != snap.openShoulderActive {
+            openShoulderActive = snap.openShoulderActive
+        }
+        if openShoulderSpeedKmh != snap.openShoulderSpeedKmh {
+            openShoulderSpeedKmh = snap.openShoulderSpeedKmh
+        }
+        if openShoulderHours != snap.openShoulderHours {
+            openShoulderHours = snap.openShoulderHours
+        }
+        if roadkillHazardAhead != snap.roadkillHazardAhead {
+            roadkillHazardAhead = snap.roadkillHazardAhead
+        }
+        let roundedRk = (snap.roadkillDistanceMeters / 10.0).rounded() * 10.0
+        if roadkillDistanceMeters != roundedRk {
+            roadkillDistanceMeters = roundedRk
+        }
+        if nextHighwayFacilityName != snap.nextHighwayFacilityName {
+            nextHighwayFacilityName = snap.nextHighwayFacilityName
+        }
+        let roundedFac = (snap.nextHighwayFacilityDistMeters / 50.0).rounded() * 50.0
+        if nextHighwayFacilityDistMeters != roundedFac {
+            nextHighwayFacilityDistMeters = roundedFac
+        }
         // Req #15 Fix: Update nearby doorplate at most once every 1.0 second to avoid rapid churn
         if lastDoorplateUpdateTimestamp == 0 || (sampleTimestamp - lastDoorplateUpdateTimestamp) >= 1.0 {
             if currentNearbyDoorplate != snap.nearbyDoorplate {
@@ -1742,13 +1782,22 @@ public final class NavSessionController {
                 activeJunctionImage = nil
             }
         } else {
-            var candidateJunctionImg: String?
+            var candidateJunctionImg: (name: String, isRealImage: Bool)?
+            let prefersNightImg = themeManager.selectedPreset.prefersDarkMap || themeManager.isTunnelDarkActive
             let peekStart = max(0, currentStepIndex - 1)
             let peekEnd = min(route.steps.count - 1, currentStepIndex + 2)
             if peekStart <= peekEnd {
                 for sIdx in peekStart...peekEnd {
                     let s = route.steps[sIdx]
-                    guard let img = s.junctionImageName else { continue }
+                    let chosen: (name: String, isRealImage: Bool)?
+                    if let img = s.junctionImageName {
+                        chosen = (img, false)
+                    } else if let ri = prefersNightImg ? (s.realImageNight ?? s.realImageDay) : (s.realImageDay ?? s.realImageNight) {
+                        chosen = (ri, true)
+                    } else {
+                        chosen = nil
+                    }
+                    guard let picked = chosen else { continue }
                     let startVtx = min(s.polylineVertexIndex, max(0, cumulativeRemainingMeters.count - 1))
                     let endVtx = min(max(s.polylineVertexIndex, s.junctionEndVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
                     let distToFirstFork = (startVtx < cumulativeRemainingMeters.count)
@@ -1760,16 +1809,21 @@ public final class NavSessionController {
                     // Bug #49 Fix: Show junction real-view popup at 260m on highways/expressways or 160m on surface streets
                     let maxPopupDist: Double = (s.roadFRC <= 1) ? 260.0 : 160.0
                     if distToFirstFork <= maxPopupDist && distToFinalFork >= 12.0 {
-                        candidateJunctionImg = img
+                        candidateJunctionImg = picked
                         break
                     }
                 }
             }
-            if let imgName = candidateJunctionImg, imgName != dismissedJunctionImageName {
-                if loadedJunctionImageName != imgName {
-                    loadedJunctionImageName = imgName
-                    if let pngData = await routingClient.junctionImagePngData(named: imgName, underpass: false),
-                       let decoded = UIImage(data: pngData) {
+            if let picked = candidateJunctionImg, picked.name != dismissedJunctionImageName {
+                if loadedJunctionImageName != picked.name {
+                    loadedJunctionImageName = picked.name
+                    let pngData: Data?
+                    if picked.isRealImage {
+                        pngData = await routingClient.realImagePngData(named: picked.name)
+                    } else {
+                        pngData = await routingClient.junctionImagePngData(named: picked.name, underpass: false)
+                    }
+                    if let pngData, let decoded = UIImage(data: pngData) {
                         activeJunctionImage = decoded
                     } else {
                         activeJunctionImage = nil

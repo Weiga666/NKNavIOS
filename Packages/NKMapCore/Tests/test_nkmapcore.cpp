@@ -1155,6 +1155,123 @@ int main(int argc, char** argv) {
                   << ", Fast->Slow 500505=" << (saw_500505 ? "YES" : "NO") << "\n";
     }
 
+    // ------------------------------------------------------------------------
+    // 19. v1.0.22 9-Dataset Offline MAP Integration Suite
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[19] v1.0.22 9-Dataset Integration Suite:\n";
+        const auto& net = ctx.roadNetwork();
+        const auto& search = ctx.offlineSearch();
+
+        // 19.1 Verify all loaders mounted cleanly with expected Taiwan MAP counts
+        CHECK_MSG(net.rpcost().loaded_from_file, "NET/rpcost.ini failed to load!");
+        CHECK_MSG(net.rpcost().uturn_cost_sec >= 50.0f && net.rpcost().add_cost_freeway_exit_sec >= 100.0f,
+                  "NET/rpcost.ini parameters out of expected range!");
+        CHECK_MSG(net.signpostCount() >= 7000, "NET/SignpostInfo.dat loaded too few records!");
+        CHECK_MSG(net.laneTemplateCount() == 659, "NET/LaneT.dat expected 659 templates!");
+        CHECK_MSG(net.realImageCount() == 2488, "NET/RealImage.dat expected 2488 records!");
+        CHECK_MSG(net.roadkillCount() == 233, "NET/RoadkillInfo.dat expected 233 records!");
+        CHECK_MSG(net.hsrZoneCount() == 56, "NET/HSRInfo.dat expected 56 freeway open-shoulder zones!");
+        CHECK_MSG(net.highwayFacilityCount() == 787, "net.highway expected 787 facility records!");
+        CHECK_MSG(net.extraAttrCount() > 1000, "net.extra expected >1000 height/weight attributes!");
+        CHECK_MSG(net.routeNumberNameCount() > 2500, "net.rnoname expected >2500 route number names!");
+        CHECK_MSG(net.ipcBitsetBytes() > 300000, "net.ipc expected >300KB SE/ES bitsets!");
+        CHECK_MSG(net.linkGroupCount() == net.linkCount(), "net.group count must match linkCount!");
+        CHECK_MSG(search.adminCellCount() == 9432, "DB/pNavi.adm expected 9432 VTBL2.0 grid cells!");
+
+        // 19.2 Verify DB/pNavi.adm point-in-polygon admin districts across Taiwan
+        const auto snap_101 = ctx.snapLocation({121.5645, 25.0339}, VehicleType::Car, RoadLayerFilter::Auto, false, 0.0, false);
+        const auto snap_renai = ctx.snapLocation({121.5489, 25.0377}, VehicleType::Car, RoadLayerFilter::Auto, false, 0.0, false);
+        const auto snap_yh = ctx.snapLocation({121.5228, 25.0018}, VehicleType::Car, RoadLayerFilter::Auto, false, 0.0, false);
+        CHECK_MSG(snap_101.admin_district == "\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE4\xBF\xA1\xE7\xBE\xA9\xE5\x8D\x80",
+                  "Taipei 101 pNavi.adm must resolve to 台北市信義區!");
+        CHECK_MSG(snap_renai.admin_district == "\xE5\x8F\xB0\xE5\x8C\x97\xE5\xB8\x82\xE5\xA4\xA7\xE5\xAE\x89\xE5\x8D\x80",
+                  "Renai Circle pNavi.adm must resolve to 台北市大安區!");
+        CHECK_MSG(snap_yh.admin_district == "\xE6\x96\xB0\xE5\x8C\x97\xE5\xB8\x82\xE6\xB0\xB8\xE5\x92\x8C\xE5\x8D\x80",
+                  "YongyuanxDehe pNavi.adm must resolve to 新北市永和區!");
+
+        // 19.3 Verify NET/SignpostInfo.dat + LaneT.dat on Taipei -> Taoyuan freeway route
+        const auto r_fwy = ctx.calculateRoute({121.5305, 25.0754}, {121.3000, 24.9936}, {VehicleType::Car});
+        CHECK_MSG(r_fwy.success, "Taipei -> Taoyuan freeway route failed!");
+        size_t signpost_hits = 0;
+        size_t lane_arrow_hits = 0;
+        std::string sample_signpost;
+        for (const auto& st : r_fwy.steps) {
+            if (!st.signpost_text.empty() && st.signpost_board_style > 0) {
+                ++signpost_hits;
+                if (sample_signpost.empty()) sample_signpost = st.signpost_text;
+            }
+            if (st.lane_count >= 2 && st.lane_arrow_masks.size() == st.lane_count) {
+                ++lane_arrow_hits;
+            }
+        }
+        CHECK_MSG(signpost_hits > 0, "Taipei -> Taoyuan freeway route emitted 0 SignpostInfo.dat overhead boards!");
+        CHECK_MSG(lane_arrow_hits > 0, "Taipei -> Taoyuan route emitted 0 LaneT.dat per-lane arrow masks!");
+
+        // 19.4 Verify NET/HSRInfo.dat open-shoulder query at 08:00 on a weekday across loaded links
+        bool found_open_shoulder = false;
+        std::string sample_hsr_hours;
+        for (uint32_t gl = 0; gl < net.linkCount(); ++gl) {
+            if (const auto info = net.queryOpenShoulder(gl, true, 615, 800, 0x04u); info && info->is_open_now) {
+                found_open_shoulder = true;
+                sample_hsr_hours = info->hours_label;
+                CHECK_MSG(info->speed_limit_kmh == 60, "HSRInfo open-shoulder speed limit expected 60 km/h!");
+                break;
+            }
+            if (const auto info = net.queryOpenShoulder(gl, false, 615, 800, 0x04u); info && info->is_open_now) {
+                found_open_shoulder = true;
+                sample_hsr_hours = info->hours_label;
+                CHECK_MSG(info->speed_limit_kmh == 60, "HSRInfo open-shoulder speed limit expected 60 km/h!");
+                break;
+            }
+        }
+        CHECK_MSG(found_open_shoulder, "HSRInfo.dat query found 0 active open-shoulder links at 08:00!");
+
+        // 19.5 Verify net.highway facility ahead on National Hwy 1
+        bool found_hw_fac = false;
+        std::string sample_hw_fac;
+        for (uint32_t gl : r_fwy.link_ids) {
+            if (net.link(gl).frc == 0) {
+                if (const auto fac = net.findUpcomingHighwayFacility(gl, true, 0.0, 5000.0)) {
+                    found_hw_fac = true;
+                    sample_hw_fac = fac->name;
+                    break;
+                }
+                if (const auto fac = net.findUpcomingHighwayFacility(gl, false, 0.0, 5000.0)) {
+                    found_hw_fac = true;
+                    sample_hw_fac = fac->name;
+                    break;
+                }
+            }
+        }
+        CHECK_MSG(found_hw_fac, "net.highway failed to find upcoming interchange/service area along Hwy 1!");
+
+        // 19.6 Verify IMAGE/icont.uib TrueType header on disk
+        {
+            MappedFile font_mf;
+            const bool font_ok = font_mf.open(std::filesystem::path(map_dir) / "IMAGE" / "icont.uib");
+            CHECK_MSG(font_ok && font_mf.size() > 4000000 &&
+                      font_mf.data()[0] == 0x00 && font_mf.data()[1] == 0x01 &&
+                      font_mf.data()[2] == 0x00 && font_mf.data()[3] == 0x00,
+                      "IMAGE/icont.uib TrueType header verification failed!");
+        }
+
+        std::cout << "    - [Loaders] rpcost=OK signposts=" << net.signpostCount()
+                  << " laneT=" << net.laneTemplateCount()
+                  << " realImg=" << net.realImageCount()
+                  << " roadkill=" << net.roadkillCount()
+                  << " hsrZones=" << net.hsrZoneCount()
+                  << " highwayFac=" << net.highwayFacilityCount()
+                  << " extra=" << net.extraAttrCount()
+                  << " rnoNames=" << net.routeNumberNameCount()
+                  << " admCells=" << search.adminCellCount() << "\n"
+                  << "    - [Queries] 101='" << snap_101.admin_district
+                  << "' | Signposts=" << signpost_hits << " ('" << sample_signpost
+                  << "') | LaneArrows=" << lane_arrow_hits
+                  << " | HSR='" << sample_hsr_hours
+                  << "' | NextHwyFac='" << sample_hw_fac << "'\n";
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";

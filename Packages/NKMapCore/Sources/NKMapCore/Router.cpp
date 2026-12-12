@@ -420,13 +420,13 @@ inline float turnTransitionPenaltySec(const RoadNetwork& net,
     while (delta < -180.0) delta += 360.0;
     const double abs_d = std::abs(delta);
 
+    const auto& rc = net.rpcost();
     float real_turn = 0.0f;
     float routing_extra = 0.0f;
     if (abs_d >= 135.0) {
         real_turn = 14.0f;
-        // Bug #23 Fix: Strongly deter U-turns during off-route rerouting so the driver stays on the current corridor
-        // unless continuing forward would cost > ~2 minutes extra.
-        routing_extra = opts.is_reroute ? 120.0f : 25.0f;
+        // Bug #23 + v1.0.22 (NET/rpcost.ini): Use official reroute_uturn_cost_add & uturn_cost scaling!
+        routing_extra = opts.is_reroute ? rc.reroute_uturn_cost_add_sec : (rc.uturn_cost_sec * 0.45f);
     } else if (delta <= -55.0) {
         real_turn = 8.0f;  // Left turn across oncoming traffic
         routing_extra = (opts.vehicle == VehicleType::Scooter) ? 8.0f : 5.0f;
@@ -441,6 +441,10 @@ inline float turnTransitionPenaltySec(const RoadNetwork& net,
     // Deter dipping off a major arterial into narrow alleys just to shortcut one block
     if (in_cl.frc <= 4 && out_cl.frc >= 7) {
         routing_extra += 16.0f;
+    }
+    // v1.0.22 (NET/rpcost.ini): Prevent gratuitous freeway exit-and-reenter shortcuts through service areas/ramps
+    if (in_cl.frc == 0 && !in_cl.isRamp() && out_cl.isRamp()) {
+        routing_extra += std::min(25.0f, rc.add_cost_freeway_exit_sec * 0.15f);
     }
     // Slight continuity bonus when staying on the same road name
     if (in_cl.rname_idx != 0 && in_cl.rname_idx != out_cl.rname_idx && abs_d >= 20.0) {
@@ -637,11 +641,25 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             res.total_distance_m = static_cast<double>(s_link.length_m) * frac_span;
             res.total_duration_sec = realisticEdgeTravelSeconds(s_link, go_se, opts) * frac_span;
             const std::string rname = net_.roadName(s_link.rname_idx);
-            res.steps.push_back({ManeuverType::Depart, rname, {}, res.total_distance_m, res.total_duration_sec,
-                                 res.geometry.front(), 0u, 900003u, s_link.isElevated(), s_link.isTunnel()});
-            res.steps.push_back({ManeuverType::Arrive, rname, {}, 0.0, 0.0,
-                                 res.geometry.back(), static_cast<uint32_t>(res.geometry.size() - 1),
-                                 900016u, false, false});
+            RouteStep dep_st{};
+            dep_st.maneuver = ManeuverType::Depart;
+            dep_st.road_name = rname;
+            dep_st.distance_m = res.total_distance_m;
+            dep_st.duration_sec = res.total_duration_sec;
+            dep_st.location = res.geometry.front();
+            dep_st.polyline_vertex_index = 0u;
+            dep_st.voice_semantic_code = 900003u;
+            dep_st.is_elevated = s_link.isElevated();
+            dep_st.is_tunnel = s_link.isTunnel();
+            res.steps.push_back(std::move(dep_st));
+
+            RouteStep arr_st{};
+            arr_st.maneuver = ManeuverType::Arrive;
+            arr_st.road_name = rname;
+            arr_st.location = res.geometry.back();
+            arr_st.polyline_vertex_index = static_cast<uint32_t>(res.geometry.size() - 1);
+            arr_st.voice_semantic_code = 900016u;
+            res.steps.push_back(std::move(arr_st));
             res.success = true;
             const auto t1 = std::chrono::steady_clock::now();
             res.compute_time_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -1443,10 +1461,19 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
 
         if (i == 0) {
             cur_rname = rname;
-            res.steps.push_back({ManeuverType::Depart, rname, {}, seg_dist, seg_dur,
-                                 GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y),
-                                 step_vtx_idx, 900003u, cl.isElevated(), cl.isTunnel(),
-                                 step_vtx_idx, false, cl.frc, 0, 0, false, false, false, 0, false});
+            RouteStep dep_step{};
+            dep_step.maneuver = ManeuverType::Depart;
+            dep_step.road_name = rname;
+            dep_step.distance_m = seg_dist;
+            dep_step.duration_sec = seg_dur;
+            dep_step.location = GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y);
+            dep_step.polyline_vertex_index = step_vtx_idx;
+            dep_step.voice_semantic_code = 900003u;
+            dep_step.is_elevated = cl.isElevated();
+            dep_step.is_tunnel = cl.isTunnel();
+            dep_step.junction_end_vertex_index = step_vtx_idx;
+            dep_step.road_frc = cl.frc;
+            res.steps.push_back(std::move(dep_step));
             advanceSignalTracking();
         } else if (!inside_roundabout &&
                    (significant_turn || is_hook || entered_tunnel || entered_ramp ||
@@ -1778,12 +1805,28 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             if (!display_rname.empty()) cur_rname = display_rname;
             const auto [step_lanes, step_lane_mask] = computeStepLaneGuidance(
                 net_, state_seq, i, mtype, is_hook, has_fork, !junc_img.empty(), vcode, opts.vehicle);
+            // v1.0.22: Attach NET/SignpostInfo.dat overhead direction signpost, NET/RealImage.dat Day/Night photo,
+            // and NET/LaneT.dat per-lane directional arrow bitmasks to every route step!
+            std::string sp_text;
+            uint8_t sp_style = 0;
+            if (const auto sp = net_.findSignpostForRouteStep(state_seq, i)) {
+                sp_text = sp->combined_text;
+                sp_style = sp->board_style;
+            }
+            std::string ri_day, ri_night;
+            if (const auto ri = net_.findRealImage(prev_gl, gl_id)) {
+                ri_day = ri->day_png;
+                ri_night = ri->night_png;
+            }
+            auto lane_arrows = net_.resolveLaneArrowMasks(step_lanes, step_lane_mask, static_cast<uint8_t>(mtype));
             res.steps.push_back({mtype, display_rname.empty() ? cur_rname : display_rname, junc_img, seg_dist, seg_dur,
                                  GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y),
                                  step_vtx_idx, vcode, cl.isElevated(), cl.isTunnel(),
                                  junc_end_vtx, approach_has_tl, display_frc,
                                  step_lanes, step_lane_mask, enters_fast, enters_slow,
-                                 step_is_first_after_signal, rb_exit_num, is_rb_exit});
+                                 step_is_first_after_signal, rb_exit_num, is_rb_exit,
+                                 std::move(sp_text), sp_style, std::move(ri_day), std::move(ri_night),
+                                 std::move(lane_arrows)});
             advanceSignalTracking();
         } else {
             if (!rname.empty()) cur_rname = rname;
@@ -1795,8 +1838,14 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
 
     if (!res.geometry.empty()) {
         const uint32_t last_vtx = static_cast<uint32_t>(res.geometry.size() - 1);
-        res.steps.push_back({ManeuverType::Arrive, cur_rname, {}, 0.0, 0.0, res.geometry.back(),
-                             last_vtx, 900016u, false, false, last_vtx, false, 5, 0, 0, false, false, false, 0, false});
+        RouteStep arr_step{};
+        arr_step.maneuver = ManeuverType::Arrive;
+        arr_step.road_name = cur_rname;
+        arr_step.location = res.geometry.back();
+        arr_step.polyline_vertex_index = last_vtx;
+        arr_step.voice_semantic_code = 900016u;
+        arr_step.junction_end_vertex_index = last_vtx;
+        res.steps.push_back(std::move(arr_step));
     }
 
     res.success = true;

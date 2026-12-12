@@ -193,6 +193,12 @@ public struct NKRouteStep: Identifiable, Sendable {
     public let isFirstIntersectionAfterSignal: Bool
     public let roundaboutExitNumber: UInt8
     public let isRoundaboutExit: Bool
+    // v1.0.22 Integrated MAP datasets:
+    public let signpostText: String?
+    public let signpostBoardStyle: UInt8
+    public let realImageDay: String?
+    public let realImageNight: String?
+    public let laneArrowMasks: [UInt16]
 
     public init(
         maneuver: NKManeuverKind,
@@ -214,7 +220,12 @@ public struct NKRouteStep: Identifiable, Sendable {
         entersSlowLane: Bool = false,
         isFirstIntersectionAfterSignal: Bool = false,
         roundaboutExitNumber: UInt8 = 0,
-        isRoundaboutExit: Bool = false
+        isRoundaboutExit: Bool = false,
+        signpostText: String? = nil,
+        signpostBoardStyle: UInt8 = 0,
+        realImageDay: String? = nil,
+        realImageNight: String? = nil,
+        laneArrowMasks: [UInt16] = []
     ) {
         self.maneuver = maneuver
         self.roadName = roadName
@@ -236,6 +247,11 @@ public struct NKRouteStep: Identifiable, Sendable {
         self.isFirstIntersectionAfterSignal = isFirstIntersectionAfterSignal
         self.roundaboutExitNumber = roundaboutExitNumber
         self.isRoundaboutExit = isRoundaboutExit
+        self.signpostText = signpostText
+        self.signpostBoardStyle = signpostBoardStyle
+        self.realImageDay = realImageDay
+        self.realImageNight = realImageNight
+        self.laneArrowMasks = laneArrowMasks
     }
 }
 
@@ -299,6 +315,16 @@ public struct NKRoadSnapInfo: Sendable {
     public let routeNumber: String
     public let routeDirection: String
     public let routeMileageKm: Double?
+    // v1.0.22 Integrated MAP datasets:
+    public let adminDistrict: String
+    public let heightLimitMeters: Float
+    public let openShoulderActive: Bool
+    public let openShoulderSpeedKmh: Int
+    public let openShoulderHours: String
+    public let roadkillHazardAhead: Bool
+    public let roadkillDistanceMeters: Double
+    public let nextHighwayFacilityName: String
+    public let nextHighwayFacilityDistMeters: Double
 
     public init(
         globalLinkID: UInt32,
@@ -318,7 +344,16 @@ public struct NKRoadSnapInfo: Sendable {
         isWrongWay: Bool = false,
         routeNumber: String = "",
         routeDirection: String = "",
-        routeMileageKm: Double? = nil
+        routeMileageKm: Double? = nil,
+        adminDistrict: String = "",
+        heightLimitMeters: Float = 0.0,
+        openShoulderActive: Bool = false,
+        openShoulderSpeedKmh: Int = 0,
+        openShoulderHours: String = "",
+        roadkillHazardAhead: Bool = false,
+        roadkillDistanceMeters: Double = 0.0,
+        nextHighwayFacilityName: String = "",
+        nextHighwayFacilityDistMeters: Double = 0.0
     ) {
         self.globalLinkID = globalLinkID
         self.snappedCoordinate = snappedCoordinate
@@ -338,6 +373,15 @@ public struct NKRoadSnapInfo: Sendable {
         self.routeNumber = routeNumber
         self.routeDirection = routeDirection
         self.routeMileageKm = routeMileageKm
+        self.adminDistrict = adminDistrict
+        self.heightLimitMeters = heightLimitMeters
+        self.openShoulderActive = openShoulderActive
+        self.openShoulderSpeedKmh = openShoulderSpeedKmh
+        self.openShoulderHours = openShoulderHours
+        self.roadkillHazardAhead = roadkillHazardAhead
+        self.roadkillDistanceMeters = roadkillDistanceMeters
+        self.nextHighwayFacilityName = nextHighwayFacilityName
+        self.nextHighwayFacilityDistMeters = nextHighwayFacilityDistMeters
     }
 }
 
@@ -763,10 +807,15 @@ public protocol NKMapRoutingClient: Sendable {
 
     func junctionImagePngData(named name: String, underpass: Bool) async -> Data?
 
+    func realImagePngData(named name: String) async -> Data?
+
     func cameraDetails(id: Int32) async -> NKEnforcementDetailItem?
 }
 
 public extension NKMapRoutingClient {
+    func realImagePngData(named name: String) async -> Data? {
+        nil
+    }
     func calculateRoute(
         from origin: CLLocationCoordinate2D,
         to destination: CLLocationCoordinate2D,
@@ -1197,6 +1246,14 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         for i in 0..<res.steps.size() {
             let st = res.steps[i]
             let junc = String(st.junction_image_name)
+            let spText = String(st.signpost_text)
+            let riDay = String(st.real_image_day)
+            let riNight = String(st.real_image_night)
+            var arrowMasks: [UInt16] = []
+            arrowMasks.reserveCapacity(st.lane_arrow_masks.size())
+            for k in 0..<st.lane_arrow_masks.size() {
+                arrowMasks.append(st.lane_arrow_masks[k])
+            }
             steps.append(NKRouteStep(
                 maneuver: NKManeuverKind(rawValue: st.maneuver.rawValue) ?? .straight,
                 roadName: String(st.road_name),
@@ -1217,7 +1274,12 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                 entersSlowLane: st.enters_slow_lane,
                 isFirstIntersectionAfterSignal: st.is_first_intersection_after_signal,
                 roundaboutExitNumber: st.roundabout_exit_number,
-                isRoundaboutExit: st.is_roundabout_exit
+                isRoundaboutExit: st.is_roundabout_exit,
+                signpostText: spText.isEmpty ? nil : spText,
+                signpostBoardStyle: st.signpost_board_style,
+                realImageDay: riDay.isEmpty ? nil : riDay,
+                realImageNight: riNight.isEmpty ? nil : riNight,
+                laneArrowMasks: arrowMasks
             ))
         }
 
@@ -1374,7 +1436,16 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                 isWrongWay: snap.is_wrong_way,
                 routeNumber: String(snap.route_number),
                 routeDirection: String(snap.route_direction),
-                routeMileageKm: snap.route_mileage_km >= 0.0 ? snap.route_mileage_km : nil
+                routeMileageKm: snap.route_mileage_km >= 0.0 ? snap.route_mileage_km : nil,
+                adminDistrict: String(snap.admin_district),
+                heightLimitMeters: snap.height_limit_m,
+                openShoulderActive: snap.open_shoulder_active,
+                openShoulderSpeedKmh: Int(snap.open_shoulder_speed_kmh),
+                openShoulderHours: String(snap.open_shoulder_hours),
+                roadkillHazardAhead: snap.roadkill_hazard_ahead,
+                roadkillDistanceMeters: snap.roadkill_distance_m,
+                nextHighwayFacilityName: String(snap.next_highway_facility_name),
+                nextHighwayFacilityDistMeters: snap.next_highway_facility_dist_m
             )
         }
     }
@@ -1651,6 +1722,28 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         await runConcurrentRead { [self] () -> Data? in
             guard ctx.isOpen() else { return nil }
             let vec = ctx.copyJunctionPng(std.string(name), underpass)
+            return Self.copyByteVector(vec)
+        }
+    }
+
+    /// v1.0.22: Loads a NET/RealImage.dat Day/Night complex junction image from `MAP/IMAGE/RealImage/`
+    /// when present on disk, with automatic fallback to `EntryImg800_480.uib`.
+    public func realImagePngData(named name: String) async -> Data? {
+        await runConcurrentRead { [self] () -> Data? in
+            guard ctx.isOpen(), !name.isEmpty else { return nil }
+            if let root = storedMapRootURL {
+                let realDir = root.appendingPathComponent("IMAGE/RealImage", isDirectory: true)
+                let candidates = name.lowercased().hasSuffix(".png")
+                    ? [name]
+                    : [name, "\(name).png", "\(name).PNG"]
+                for file in candidates {
+                    let url = realDir.appendingPathComponent(file)
+                    if let data = try? Data(contentsOf: url), !data.isEmpty {
+                        return data
+                    }
+                }
+            }
+            let vec = ctx.copyJunctionPng(std.string(name), false)
             return Self.copyByteVector(vec)
         }
     }

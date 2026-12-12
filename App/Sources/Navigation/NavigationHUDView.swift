@@ -94,6 +94,7 @@ public struct NavigationHUDView: View {
                             onOpenDebugSheet: onOpenDeveloperDebug
                         )
                     }
+                    LiveRoadContextPillsView(nav: nav, theme: theme)
                     if nav.activeJunctionImage != nil {
                         JunctionRealViewCard(nav: nav, theme: theme, isLandscape: false)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -162,6 +163,7 @@ public struct NavigationHUDView: View {
                             onOpenDebugSheet: onOpenDeveloperDebug
                         )
                     }
+                    LiveRoadContextPillsView(nav: nav, theme: theme)
                     if nav.activeJunctionImage != nil {
                         JunctionRealViewCard(nav: nav, theme: theme, isLandscape: true)
                             .frame(maxWidth: 320)
@@ -254,6 +256,104 @@ private struct DeveloperDebugStatusPillView: View {
                 .strokeBorder(Color.orange.opacity(0.75), lineWidth: 1.5)
         )
         .nkLiquidGlass(theme, cornerRadius: 18, prominent: true)
+    }
+}
+
+/// v1.0.22: Live offline road-context pills backed by `HSRInfo.dat` (Open Shoulder),
+/// `RoadkillInfo.dat` (Wildlife Hazard), `net.extra` (Overhead Height Limit), and `net.highway` (Next Exit/Service Area).
+/// Renders zero views when none are active so the map viewport stays completely uncluttered.
+private struct LiveRoadContextPillsView: View {
+    let nav: NavSessionController
+    let theme: ThemeManager
+
+    var body: some View {
+        let hasShoulder = nav.openShoulderActive
+        let hasRoadkill = nav.roadkillHazardAhead && nav.roadkillDistanceMeters > 0
+        let hasHeight = nav.currentHeightLimitMeters > 0
+        let hasFacility = !nav.nextHighwayFacilityName.isEmpty && nav.nextHighwayFacilityDistMeters > 0
+
+        if hasShoulder || hasRoadkill || hasHeight || hasFacility {
+            VStack(alignment: .leading, spacing: 6) {
+                if hasShoulder {
+                    HStack(spacing: 6) {
+                        Image(systemName: "road.lanes.curved.right")
+                            .font(.caption.bold())
+                            .foregroundStyle(.green)
+                        Text("開放路肩 限速 \(nav.openShoulderSpeedKmh > 0 ? nav.openShoulderSpeedKmh : 60)")
+                            .font(.caption.bold())
+                            .foregroundStyle(.white)
+                        if !nav.openShoulderHours.isEmpty {
+                            Text(nav.openShoulderHours)
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.green)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.green.opacity(0.75), lineWidth: 1.2)
+                    )
+                    .nkLiquidGlass(theme, cornerRadius: 14, prominent: true)
+                }
+
+                if hasRoadkill {
+                    HStack(spacing: 6) {
+                        Image(systemName: "pawprint.fill")
+                            .font(.caption.bold())
+                            .foregroundStyle(.yellow)
+                        Text("注意動物出沒 • \(NavigationHUDView.formatDistance(nav.roadkillDistanceMeters))")
+                            .font(.caption.bold().monospacedDigit())
+                            .foregroundStyle(.yellow)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.yellow.opacity(0.75), lineWidth: 1.2)
+                    )
+                    .nkLiquidGlass(theme, cornerRadius: 14, prominent: true)
+                }
+
+                if hasHeight {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.up.and.down.square.fill")
+                            .font(.caption.bold())
+                            .foregroundStyle(.orange)
+                        Text(String(format: "限高 %.1f m", nav.currentHeightLimitMeters))
+                            .font(.caption.bold().monospacedDigit())
+                            .foregroundStyle(.orange)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.orange.opacity(0.75), lineWidth: 1.2)
+                    )
+                    .nkLiquidGlass(theme, cornerRadius: 14, prominent: true)
+                }
+
+                if hasFacility {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up.right.square.fill")
+                            .font(.caption.bold())
+                            .foregroundStyle(Color(red: 0.25, green: 0.85, blue: 0.55))
+                        Text(nav.nextHighwayFacilityName)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Text(NavigationHUDView.formatDistance(nav.nextHighwayFacilityDistMeters))
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .foregroundStyle(theme.routeGlowColor)
+                            .fixedSize()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .nkLiquidGlass(theme, cornerRadius: 14, prominent: false)
+                }
+            }
+        }
     }
 }
 
@@ -384,20 +484,35 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
                                     .minimumScaleFactor(0.78)
                                     .allowsTightening(true)
 
+                                // v1.0.22: Official Overhead Highway Signpost Pill (NET/SignpostInfo.dat + IMAGE/icont.uib font)
+                                if let spText = step.signpostText, !spText.isEmpty {
+                                    overheadSignpostPill(text: spText, style: step.signpostBoardStyle)
+                                }
+
                                 let maxLaneDisplayMeters: Double = (step.roadFRC <= 1) ? 800.0 : 400.0
                                 if step.maneuver != .depart && step.maneuver != .arrive,
-                                   nav.distanceToNextManeuverMeters <= maxLaneDisplayMeters,
-                                   let laneHint = NavSessionController.laneGuidanceText(
-                                       laneCount: step.laneCount,
-                                       mask: step.recommendedLaneMask
-                                   ) {
-                                    Label(laneHint, systemImage: "road.lanes")
-                                        .font(.caption2.weight(.bold))
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(theme.routeGlowColor.opacity(0.24), in: Capsule())
-                                        .foregroundStyle(theme.routeGlowColor)
-                                        .lineLimit(1)
+                                   nav.distanceToNextManeuverMeters <= maxLaneDisplayMeters {
+                                    if !step.laneArrowMasks.isEmpty {
+                                        laneArrowGuidanceBar(
+                                            masks: step.laneArrowMasks,
+                                            recommendedMask: step.recommendedLaneMask,
+                                            hint: NavSessionController.laneGuidanceText(
+                                                laneCount: step.laneCount,
+                                                mask: step.recommendedLaneMask
+                                            )
+                                        )
+                                    } else if let laneHint = NavSessionController.laneGuidanceText(
+                                        laneCount: step.laneCount,
+                                        mask: step.recommendedLaneMask
+                                    ) {
+                                        Label(laneHint, systemImage: "road.lanes")
+                                            .font(.caption2.weight(.bold))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(theme.routeGlowColor.opacity(0.24), in: Capsule())
+                                            .foregroundStyle(theme.routeGlowColor)
+                                            .lineLimit(1)
+                                    }
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -546,6 +661,86 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
 
     private func camOrSectionLeftVisible(activeCam: NKSpeedCameraAlert?, sectionZone: NKSectionSpeedZoneState?) -> Bool {
         activeCam != nil || sectionZone != nil
+    }
+
+    /// v1.0.22: Authentic Taiwan Overhead Highway Signpost Pill (`NET/SignpostInfo.dat`) styled with
+    /// the dynamically registered `MAP/IMAGE/icont.uib` (`DFPLiHei-Md`) TrueType font when available.
+    @ViewBuilder
+    private func overheadSignpostPill(text: String, style: UInt8) -> some View {
+        let boardColor: Color = (style == 1)
+            ? Color(red: 0.055, green: 0.353, blue: 0.212)   // Taiwan Freeway Green (#0E5A36)
+            : Color(red: 0.086, green: 0.306, blue: 0.608)   // Expressway / Arterial Blue (#164E9B)
+        let fontSize: CGFloat = compact ? 11.5 : 12.5
+        let customFont: Font = {
+            if let psName = MapDataManager.naviKingFontPostScriptName {
+                return .custom(psName, size: fontSize)
+            }
+            return .system(size: fontSize, weight: .bold)
+        }()
+
+        HStack(spacing: 4) {
+            Image(systemName: "signpost.right.fill")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.white.opacity(0.92))
+            Text(text)
+                .font(customFont)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(boardColor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.0)
+        )
+    }
+
+    /// v1.0.22: Per-Lane Directional Arrow Strip (`NET/LaneT.dat` + `LaneCon.dbz`).
+    @ViewBuilder
+    private func laneArrowGuidanceBar(masks: [UInt16], recommendedMask: UInt8, hint: String?) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 3) {
+                ForEach(Array(masks.enumerated()), id: \.offset) { idx, mask in
+                    let isRec = (recommendedMask & UInt8(1 << min(idx, 7))) != 0
+                    Text(Self.laneArrowGlyph(for: mask))
+                        .font(.system(size: 11, weight: .black))
+                        .foregroundStyle(isRec ? theme.routeGlowColor : Color.white.opacity(0.36))
+                        .frame(minWidth: 16, minHeight: 18)
+                        .padding(.horizontal, 2)
+                        .background(
+                            isRec ? theme.routeGlowColor.opacity(0.22) : Color.white.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(isRec ? theme.routeGlowColor.opacity(0.75) : Color.clear, lineWidth: 0.8)
+                        )
+                }
+            }
+            if let hint {
+                Text(hint)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(theme.routeGlowColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+            }
+        }
+    }
+
+    private static func laneArrowGlyph(for mask: UInt16) -> String {
+        let hasStraight = (mask & 0x02) != 0 || (mask & 0x40) != 0
+        let hasRight = (mask & 0x08) != 0
+        let hasLeft = (mask & 0x20) != 0
+        let hasUTurn = (mask & 0x80) != 0
+        if hasUTurn { return "↶" }
+        if hasLeft && hasStraight { return "↰↑" }
+        if hasStraight && hasRight { return "↑↱" }
+        if hasLeft && hasRight { return "↰↱" }
+        if hasLeft { return "↰" }
+        if hasRight { return "↱" }
+        return "↑"
     }
 
     /// Req 21m1: Left side below turn info — Timer icon (`timer`) + elapsed time + remaining distance to End Gate.
@@ -1132,6 +1327,12 @@ private struct CurrentRoadFooterStripView: View {
                         Image(systemName: "road.lanes")
                             .font(.caption.bold())
                             .foregroundStyle(theme.routeGlowColor)
+                        if !nav.currentAdminDistrict.isEmpty {
+                            Text(nav.currentAdminDistrict)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                        }
                     }
 
                     Text(nav.currentRoadName.isEmpty ? "定位道路中..." : nav.currentRoadName)
