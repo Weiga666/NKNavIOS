@@ -105,8 +105,8 @@ public enum NKVoiceSlotCatalog {
         .init(id: 700006, slotNumber: 61, category: .speedAndCamera, title: "請放慢速度",           teleprompterLine: "請放慢速度", fallbackVawFile: "speedOver.vaw"),
         .init(id: 800401, slotNumber: 62, category: .speedAndCamera, title: "進入區間測速",         teleprompterLine: "進入區間測速", fallbackVawFile: nil),
         .init(id: 800402, slotNumber: 63, category: .speedAndCamera, title: "即將通過區間終點",     teleprompterLine: "前方即將通過區間測速終點", fallbackVawFile: nil),
-        .init(id: 800403, slotNumber: 64, category: .speedAndCamera, title: "已通過區間測速終點",   teleprompterLine: "已通過區間測速終點", fallbackVawFile: nil),
-        .init(id: 800404, slotNumber: 65, category: .speedAndCamera, title: "區間超速降速提醒前綴", teleprompterLine: "區間均速超速，接下來請降速至", fallbackVawFile: nil),
+        .init(id: 800403, slotNumber: 64, category: .speedAndCamera, title: "區間測速結束",         teleprompterLine: "區間測速結束", fallbackVawFile: nil),
+        .init(id: 800404, slotNumber: 65, category: .speedAndCamera, title: "區間超速降速提醒前綴", teleprompterLine: "超速中，建議降速至", fallbackVawFile: nil),
 
         // 4. 路線狀態與行程事件 (10 句)
         .init(id: 700007, slotNumber: 66, category: .sessionStatus, title: "請小心駕駛",            teleprompterLine: "請小心駕駛", fallbackVawFile: nil),

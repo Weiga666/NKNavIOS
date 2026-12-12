@@ -1315,13 +1315,16 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             }
         }
 
-        // Item #6 (v1.0.20) Fix: Detect single-link OR multi-link parallel fast<->slow lane shifts (e.g. 敦化南路/仁愛路
-        // median cutouts) where turning left/right onto a cutout and immediately counter-turning back onto the SAME base
-        // road name continues in the same direction (|net_delta| <= 40 deg). Emit ONE clean "靠左進入快車道 / 靠右進入慢車道"!
+        // Item #6 (v1.0.20) + Bug #90 (v1.0.26) Fix: Detect single-link OR multi-link parallel fast<->slow lane shifts
+        // ONLY once `cl` actually departs `prev_cl`'s lane class (`!cl.isFastLane()` when leaving fast lane,
+        // `!cl.isSlowLane()` when leaving slow lane) — never trigger 1 link early while still on the same fast/slow lane!
         int parallel_lane_switch_dir = 0; // -1 = Slow->Fast (靠左進入快車道), +1 = Fast->Slow (靠右進入慢車道)
         size_t lane_switch_end_idx = i;
+        const bool departed_fast_or_slow_lane =
+            (prev_cl.isSlowLane() && !cl.isSlowLane()) ||
+            (prev_cl.isFastLane() && !cl.isFastLane());
         if (prev_exists && !skip_dup_turn && prev_bearing >= 0.0 && !cl.isRamp() && !cl.isRoundabout() &&
-            !is_divided_uturn && (prev_cl.isSlowLane() || prev_cl.isFastLane())) {
+            !is_divided_uturn && departed_fast_or_slow_lane) {
             const bool want_fast = prev_cl.isSlowLane();
             const std::string prev_base_nm = normalizeRoadBaseName(cur_rname);
             double cutout_acc = 0.0;
@@ -1360,9 +1363,10 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         const bool exited_freeway = (prev_cl.frc == 0 && (cl.frc != 0 || (cl.isRamp() && !prev_cl.isRamp())));
         const bool entered_expressway = (cl.frc == 1 && prev_cl.frc > 1);
         const bool exited_expressway = (prev_cl.frc == 1 && (cl.frc > 1 || (cl.isRamp() && !prev_cl.isRamp())));
-        const bool switched_fast_slow = (parallel_lane_switch_dir != 0) ||
-                                        (cl.isFastLane() && prev_cl.isSlowLane()) ||
-                                        (cl.isSlowLane() && prev_cl.isFastLane());
+        const bool switched_fast_slow = !skip_dup_turn &&
+                                        ((parallel_lane_switch_dir != 0) ||
+                                         (cl.isFastLane() && prev_cl.isSlowLane()) ||
+                                         (cl.isSlowLane() && prev_cl.isFastLane()));
         const bool name_changed = !skip_dup_turn && base_name_changed &&
                                   (std::abs(delta) > 30.0 ||
                                    (cl.frc != prev_cl.frc && (cl.frc <= 1 || prev_cl.frc <= 1)));
@@ -1819,22 +1823,24 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             if (!display_rname.empty()) cur_rname = display_rname;
             const auto [step_lanes, step_lane_mask] = computeStepLaneGuidance(
                 net_, state_seq, i, mtype, is_hook, has_fork, !junc_img.empty(), vcode, opts.vehicle);
-            // Bug #88 (v1.0.24) Fix: On major shallow elevated/highway Y-forks (e.g. 基隆路高架往南 -> 靠左往水源快速道路 /
-            // 靠右往福和橋, where the two decks diverge by only ~1.7 deg at the gore), Entryinfo.dat (`!junc_img.empty()`)
-            // + LaneCon.dbz one-sided lane restriction (`lc=2, lm=2` right-only or `lm=1` left-only) unambiguously identifies
-            // a Keep Left (400201) / Keep Right (400101) fork even when the mainline keeps the same road name!
-            if (vcode == 900003u && !junc_img.empty() &&
-                (cl.frc <= 1 || prev_cl.frc <= 1 || cl.isElevated() || prev_cl.isElevated()) &&
-                step_lanes >= 2u && step_lane_mask != 0u) {
+            // Bug #88 (v1.0.24) + Bug #90 (v1.0.26) Fix: Promote silent `Continue (900003)` at official Entryinfo.dat
+            // junction splits (`!junc_img.empty()`) with one-sided LaneCon.dbz lane restriction (`left_only` / `right_only`)
+            // to Keep Left (400201) / Keep Right (400101) when:
+            //   (a) on elevated/expressway/freeway decks (e.g. 基隆路高架往南 -> 水源快 / 福和橋, ~1.7 deg gore), OR
+            //   (b) on surface arterial splits that genuinely bend or fork in the recommended direction (|delta| >= 12 deg
+            //       or has_fork, e.g. 中正路 under 中和交流道 -> left 2 lanes -28 deg toward 秀朗橋 雙和醫院)!
+            // Flat straight underpass portals (|delta| < 12 deg, !has_fork, surface) stay silent (0 bogus turns on Zhongxiao E Rd).
+            if (vcode == 900003u && !junc_img.empty() && step_lanes >= 2u && step_lane_mask != 0u) {
+                const bool is_elevated_or_hwy = (cl.frc <= 1 || prev_cl.frc <= 1 || cl.isElevated() || prev_cl.isElevated());
                 const uint8_t left_bit = 0x01u;
                 const uint8_t right_bit = static_cast<uint8_t>(1u << (step_lanes - 1u));
                 const bool left_only = (step_lane_mask & left_bit) != 0u && (step_lane_mask & right_bit) == 0u;
                 const bool right_only = (step_lane_mask & right_bit) != 0u && (step_lane_mask & left_bit) == 0u;
-                if (left_only) {
+                if (left_only && (is_elevated_or_hwy || delta <= -15.0)) {
                     mtype = ManeuverType::SlightLeft;
                     vcode = 400201u; // 靠左行駛
                     last_turn_vtx_idx = step_vtx_idx;
-                } else if (right_only) {
+                } else if (right_only && (is_elevated_or_hwy || delta >= 15.0)) {
                     mtype = ManeuverType::SlightRight;
                     vcode = 400101u; // 靠右行駛
                     last_turn_vtx_idx = step_vtx_idx;

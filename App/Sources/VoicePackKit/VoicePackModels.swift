@@ -126,6 +126,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var currentItemEstimatedDuration: TimeInterval = 0
     @ObservationIgnored private var playbackEpoch: UInt64 = 0
     @ObservationIgnored private var activeUtteranceID: ObjectIdentifier?
+    @ObservationIgnored private var activeUtteranceDidStart: Bool = false
     @ObservationIgnored private var lastAppliedMixMode: NKNavigationMusicMixMode?
     @ObservationIgnored private var activePlayer: AVAudioPlayer?
     @ObservationIgnored private var leadInPlayer: AVAudioPlayer?
@@ -444,6 +445,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         activeIsSafetyAlert = false
         activeIsProtected = false
         promptQueue = items
+        playbackEpoch &+= 1
         let epoch = playbackEpoch
         queueRunnerTask?.cancel()
         queueRunnerTask = Task { @MainActor [weak self] in
@@ -453,10 +455,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
     /// Safety alerts (speed cameras, overspeed, section speed start/end & recovery speed):
     /// - Uses dedicated `pendingSafetyFollowUp` so safety alerts and navigation turns never overwrite each other!
+    /// - `deferBehindActiveNavigation`: When true (e.g. Section Speed entry), politely queues behind any currently
+    ///   speaking road navigation prompt instead of cutting it off mid-sentence!
     public func enqueueSafetyTokens(
         _ tokens: [NKVoiceToken],
         priority: NKVoicePriority = .p3Preview,
-        protected: Bool = false
+        protected: Bool = false,
+        deferBehindActiveNavigation: Bool = false
     ) {
         guard !isMuted else { return }
         let items = resolveTokensToItems(tokens)
@@ -466,6 +471,14 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         if currentlyBusy, let currentP = activePriority {
             let remainingEstSec = max(0.0, (currentItemStartedAt + currentItemEstimatedDuration) - Date().timeIntervalSince1970)
             let nearlyDone = promptQueue.isEmpty && remainingEstSec <= 1.35
+
+            if deferBehindActiveNavigation && !activeIsSafetyAlert {
+                if let existing = pendingSafetyFollowUp, existing.isProtected && !protected {
+                    return
+                }
+                pendingSafetyFollowUp = NKPendingUtterance(items: items, priority: priority, isSafety: true, isProtected: protected)
+                return
+            }
 
             if protected && !activeIsProtected && currentP > .p1Arrival && !nearlyDone {
                 interruptCurrentPlaybackOnly()
@@ -486,6 +499,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         activeIsSafetyAlert = true
         activeIsProtected = protected
         promptQueue = items
+        playbackEpoch &+= 1
         let epoch = playbackEpoch
         queueRunnerTask?.cancel()
         queueRunnerTask = Task { @MainActor [weak self] in
@@ -582,22 +596,32 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
     /// Bug #86 Defense-in-Depth: Immediately cancels a stale non-arrival, non-safety navigation prompt
     /// if the vehicle has already completed that maneuver step and advanced to a new turn!
+    /// Also drains any deferred safety/nav follow-up so deferred Section Speed announcements are never stranded.
     public func cancelStaleNavigationPrompt() {
         guard !activeIsSafetyAlert && !activeIsProtected,
               let curP = activePriority, curP != .p1Arrival else { return }
         if isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil || !promptQueue.isEmpty {
             interruptCurrentPlaybackOnly()
-            scheduleDeactivateAudioSessionIfIdle()
+            if pendingSafetyFollowUp != nil || pendingNavFollowUp != nil {
+                let epoch = playbackEpoch
+                queueRunnerTask = Task { @MainActor [weak self] in
+                    await self?.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: epoch)
+                }
+            } else {
+                scheduleDeactivateAudioSessionIfIdle()
+            }
         }
     }
 
     private func interruptCurrentPlaybackOnly() {
+        let hadActiveSpeech = speechSynthesizer.isSpeaking || activeUtteranceID != nil
         playbackEpoch &+= 1
         queueRunnerTask?.cancel()
         queueRunnerTask = nil
         utteranceWatchdogTask?.cancel()
         utteranceWatchdogTask = nil
         activeUtteranceID = nil
+        activeUtteranceDidStart = false
         promptQueue.removeAll()
         isPlayingQueue = false
         activePriority = nil
@@ -608,8 +632,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         activePlayer?.delegate = nil
         activePlayer?.stop()
         activePlayer = nil
-        if speechSynthesizer.isSpeaking {
-            speechSynthesizer.stopSpeaking(at: .immediate)
+        if hadActiveSpeech {
+            // Bug #91 (v1.0.26): iOS AVSpeechSynthesizer frequently wedges if `speak()` is called on the
+            // same synthesizer instance immediately after `stopSpeaking(at: .immediate)`. Always replace with a fresh instance!
+            recreateSpeechSynthesizer()
         }
     }
 
@@ -699,9 +725,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             leadInPlayer = try? AVAudioPlayer(data: silenceData)
             leadInPlayer?.play()
             try? await Task.sleep(nanoseconds: UInt64(bluetoothLeadInSilenceMs) * 1_000_000)
-            // v1.0.21 Critical Fix: If a newer epoch preempted us during lead-in sleep, EXIT IMMEDIATELY
-            // without touching isPlayingQueue / activePriority / AVAudioSession (which now belong to the new epoch)!
-            guard expectedEpoch == playbackEpoch else { return }
+            // v1.0.21 & Bug #91 Fix: Check BOTH Task.isCancelled AND playbackEpoch so a cancelled task NEVER double-speaks!
+            guard !Task.isCancelled, expectedEpoch == playbackEpoch else { return }
             guard !isMuted else {
                 isPlayingQueue = false
                 activePriority = nil
@@ -717,29 +742,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let targetVol = Float(voiceLoudnessBoost ? max(clampedVol, pow(clampedVol, 0.55)) : clampedVol)
         switch nextItem {
         case .speech(let phrase, let pauseAfterSec):
-            let utterance = AVSpeechUtterance(string: phrase)
-            utterance.voice = AVSpeechSynthesisVoice(language: "zh-TW")
-            utterance.rate = voiceLoudnessBoost ? 0.50 : 0.52
-            utterance.pitchMultiplier = 1.0
-            utterance.volume = targetVol
-            utterance.postUtteranceDelay = pauseAfterSec
-            currentItemStartedAt = Date().timeIntervalSince1970
-            currentItemEstimatedDuration = max(0.7, Double(phrase.count) * 0.21 + pauseAfterSec)
-            let uid = ObjectIdentifier(utterance)
-            activeUtteranceID = uid
-            // v1.0.21 Stuck-Synthesizer Watchdog: Recover automatically if iOS AVSpeechSynthesizer ever drops didFinish/didCancel!
-            utteranceWatchdogTask?.cancel()
-            let maxWaitSec = max(5.0, Double(phrase.count) * 0.45 + pauseAfterSec + 3.5)
-            utteranceWatchdogTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(maxWaitSec * 1_000_000_000))
-                guard let self, !Task.isCancelled,
-                      self.playbackEpoch == expectedEpoch,
-                      self.activeUtteranceID == uid else { return }
-                self.activeUtteranceID = nil
-                self.recreateSpeechSynthesizer()
-                await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
-            }
-            speechSynthesizer.speak(utterance)
+            speakPhraseWithRecovery(
+                phrase: phrase,
+                pauseAfterSec: pauseAfterSec,
+                targetVol: targetVol,
+                expectedEpoch: expectedEpoch,
+                allowRetry: true
+            )
             return
 
         case .customFile(let customURL):
@@ -776,6 +785,75 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: self.playbackEpoch)
             } else {
                 self.scheduleDeactivateAudioSessionIfIdle()
+            }
+        }
+    }
+
+    /// Bug #91 (v1.0.26): Two-stage TTS watchdog — if iOS fails to fire `didStart` within 2.0s, immediately
+    /// recreates `AVSpeechSynthesizer` and RETRIES the exact same phrase once (so alerts like "進入區間測速" are never lost!).
+    private func speakPhraseWithRecovery(
+        phrase: String,
+        pauseAfterSec: Double,
+        targetVol: Float,
+        expectedEpoch: UInt64,
+        allowRetry: Bool
+    ) {
+        guard expectedEpoch == playbackEpoch else { return }
+        let utterance = AVSpeechUtterance(string: phrase)
+        utterance.voice = AVSpeechSynthesisVoice(language: "zh-TW")
+        utterance.rate = voiceLoudnessBoost ? 0.50 : 0.52
+        utterance.pitchMultiplier = 1.0
+        utterance.volume = targetVol
+        utterance.postUtteranceDelay = pauseAfterSec
+        currentItemStartedAt = Date().timeIntervalSince1970
+        currentItemEstimatedDuration = max(0.7, Double(phrase.count) * 0.21 + pauseAfterSec)
+        let uid = ObjectIdentifier(utterance)
+        activeUtteranceID = uid
+        activeUtteranceDidStart = false
+
+        utteranceWatchdogTask?.cancel()
+        let maxWaitSec = max(4.5, Double(phrase.count) * 0.42 + pauseAfterSec + 3.0)
+        utteranceWatchdogTask = Task { @MainActor [weak self] in
+            // Stage 1: Fast start-stall check (2.0s)
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let self, !Task.isCancelled,
+                  self.playbackEpoch == expectedEpoch,
+                  self.activeUtteranceID == uid else { return }
+            if !self.activeUtteranceDidStart {
+                self.activeUtteranceID = nil
+                self.recreateSpeechSynthesizer()
+                if allowRetry {
+                    self.speakPhraseWithRecovery(
+                        phrase: phrase,
+                        pauseAfterSec: pauseAfterSec,
+                        targetVol: targetVol,
+                        expectedEpoch: expectedEpoch,
+                        allowRetry: false
+                    )
+                } else {
+                    await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
+                }
+                return
+            }
+            // Stage 2: Full completion watchdog if didFinish never arrives
+            let remainingSec = max(2.5, maxWaitSec - 2.0)
+            try? await Task.sleep(nanoseconds: UInt64(remainingSec * 1_000_000_000))
+            guard !Task.isCancelled,
+                  self.playbackEpoch == expectedEpoch,
+                  self.activeUtteranceID == uid else { return }
+            self.activeUtteranceID = nil
+            self.activeUtteranceDidStart = false
+            self.recreateSpeechSynthesizer()
+            await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
+        }
+        speechSynthesizer.speak(utterance)
+    }
+
+    nonisolated public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        let startedID = ObjectIdentifier(utterance)
+        Task { @MainActor in
+            if self.activeUtteranceID == startedID {
+                self.activeUtteranceDidStart = true
             }
         }
     }

@@ -125,7 +125,12 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
         .padding(.vertical, compact ? 8 : 11)
         .frame(maxWidth: hasActiveTurnGuidance ? .infinity : nil, alignment: .trailing)
         .background {
-            TopBannerOverspeedTintBackground(nav: nav, theme: theme, activeCam: activeCam)
+            TopBannerOverspeedTintBackground(
+                nav: nav,
+                theme: theme,
+                activeCam: activeCam,
+                activeSectionZone: activeSectionZone
+            )
         }
         .nkLiquidGlass(theme, cornerRadius: 24, prominent: hasActiveTurnGuidance || activeCam != nil || activeSectionZone != nil)
         .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activeCam?.id)
@@ -134,18 +139,39 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
     }
 }
 
-/// Audit #2 (v1.0.25): Tiny background-only observer that reads `nav.currentSpeedKmh` ONLY when an enforcement
-/// camera is actively ahead, rendering the red overspeed card backdrop without invalidating the turn guidance view.
+/// Audit #2 (v1.0.25) & Req #56 (v1.0.26): Tiny background-only observer that turns the banner red ONLY when:
+/// 1. Approaching an ordinary speed-enforced camera (`camType != 4`) above `limit + tolerance`, OR
+/// 2. Approaching the END gate of an active Section Speed zone (`remainingMeters <= max(350m, v * 12s)`) while
+///    average speed still exceeds `limit + tolerance`.
+/// Approaching or entering a Section Speed Start Gate (`camType == 4`) NEVER turns the banner red!
 private struct TopBannerOverspeedTintBackground: View {
     let nav: NavSessionController
     let theme: ThemeManager
     let activeCam: NKSpeedCameraAlert?
+    let activeSectionZone: NKSectionSpeedZoneState?
 
     var body: some View {
-        if let cam = activeCam,
-           theme.enableOverspeedWarning,
-           cam.speedLimitKmh > 0,
-           Int(nav.currentSpeedKmh.rounded()) > (cam.speedLimitKmh + theme.overspeedToleranceKmh) {
+        let tol = theme.overspeedToleranceKmh
+        let roundedSpeed = Int(nav.currentSpeedKmh.rounded())
+        let ordinaryCamOverspeed: Bool = {
+            guard theme.enableOverspeedWarning,
+                  let cam = activeCam,
+                  cam.camType != 4,
+                  cam.speedLimitKmh > 0 else { return false }
+            return roundedSpeed > (cam.speedLimitKmh + tol)
+        }()
+        let sectionExitOverspeed: Bool = {
+            guard theme.enableOverspeedWarning,
+                  let zone = activeSectionZone,
+                  zone.speedLimitKmh > 0,
+                  zone.traveledMeters >= 120.0,
+                  zone.averageSpeedKmh > Double(zone.speedLimitKmh + tol) else { return false }
+            let speedMps = max(0.0, nav.currentSpeedKmh / 3.6)
+            let endWarnDist = max(350.0, speedMps * 12.0)
+            return zone.remainingMeters <= endWarnDist
+        }()
+
+        if ordinaryCamOverspeed || sectionExitOverspeed {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .fill(Color.red.opacity(0.84))
         }
@@ -476,6 +502,7 @@ private struct TopCameraAlertRowView: View {
     var body: some View {
         let roundedSpeed = Int(nav.currentSpeedKmh.rounded())
         let isCamOverspeed = theme.enableOverspeedWarning &&
+            cam.camType != 4 &&
             cam.speedLimitKmh > 0 &&
             roundedSpeed > (cam.speedLimitKmh + theme.overspeedToleranceKmh)
 

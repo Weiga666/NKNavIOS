@@ -714,11 +714,12 @@ int main(int argc, char** argv) {
         CHECK_MSG(r_straight.success, "Zhongxiao E Rd straight corridor route failed");
         size_t bogus_slight_turns = 0;
         for (const auto& st : r_straight.steps) {
-            // Bug #72 elevated/ramp Y-forks intentionally emit 400101/400201 ("岔路靠左/右行駛");
+            // Bug #72/#88/#90 elevated or official Entryinfo.dat Y-forks intentionally emit 400101/400201 ("岔路靠左/右行駛");
             // Bug #20 ensures zero bogus surface SlightLeft/SlightRight or 900004/900007 on straight corridors!
-            const bool is_elevated_y_fork =
-                (st.voice_semantic_code == 400101u || st.voice_semantic_code == 400201u) && st.is_elevated;
-            if ((st.maneuver == ManeuverType::SlightLeft || st.maneuver == ManeuverType::SlightRight) && !is_elevated_y_fork) {
+            const bool is_official_y_fork =
+                (st.voice_semantic_code == 400101u || st.voice_semantic_code == 400201u) &&
+                (st.is_elevated || !st.junction_image_name.empty());
+            if ((st.maneuver == ManeuverType::SlightLeft || st.maneuver == ManeuverType::SlightRight) && !is_official_y_fork) {
                 ++bogus_slight_turns;
             }
         }
@@ -1401,6 +1402,40 @@ int main(int argc, char** argv) {
         std::cout << "    - [Audit #3] Lazy POI warm-up 7-ELEVEN hits=" << poi_711.size()
                   << " | Compact extra attrs=" << ctx.roadNetwork().extraAttrCount()
                   << " | sample height hits=" << height_hits << "\n";
+    }
+
+    // ------------------------------------------------------------------------
+    // 23. v1.0.26 Regression Suite (Bug #90 Zhongzheng Rd Left Fork + No Duplicate/Early 500505)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[23] v1.0.26 Regression Suite:\n";
+        const auto orig_addr = ctx.searchAddress("\xE6\x96\xB0\xE5\x8C\x97\xE5\xB8\x82\xE4\xB8\xAD\xE5\x92\x8C\xE5\x8D\x80\xE4\xB8\xAD\xE6\xAD\xA3\xE8\xB7\xAF" "675\xE8\x99\x9F", 1);
+        CHECK_MSG(!orig_addr.empty(), "Failed to find Zhonghe Zhongzheng Rd #675!");
+        if (!orig_addr.empty()) {
+            RouteOptions zz_opts{};
+            zz_opts.vehicle = VehicleType::BigBike;
+            zz_opts.start_layer = RoadLayerFilter::SurfaceOnly;
+            zz_opts.has_origin_heading = true;
+            zz_opts.origin_heading_deg = 165.0;
+            const auto r_zz = ctx.calculateRoute(orig_addr[0].wgs84, {121.5413, 24.9829}, zz_opts);
+            CHECK_MSG(r_zz.success, "Zhongzheng Rd -> Dapinglin route failed!");
+            bool saw_left_at_1188501 = false;
+            int count_500505 = 0;
+            for (const auto& st : r_zz.steps) {
+                if (st.junction_image_name == "1188501" &&
+                    st.maneuver == ManeuverType::SlightLeft &&
+                    st.voice_semantic_code == 400201u) {
+                    saw_left_at_1188501 = true;
+                }
+                if (st.voice_semantic_code == 500505u) {
+                    ++count_500505;
+                }
+            }
+            CHECK_MSG(saw_left_at_1188501, "Zhongzheng Rd junction 1188501 must emit SlightLeft (400201) matching left 2 lanes!");
+            CHECK_MSG(count_500505 <= 1, "Zhongzheng Rd must NOT emit duplicate 500505 (靠右進入慢車道)!");
+            std::cout << "    - [Bug #90] Zhongzheng 1188501 SlightLeft(400201)=" << (saw_left_at_1188501 ? "YES" : "NO")
+                      << " | 500505_count=" << count_500505 << "\n";
+        }
     }
 
     std::cout << "\n================================================================\n";

@@ -34,16 +34,7 @@ extension NavSessionController {
             if endCam != nil {
                 sawSectionEndGateAhead = true
             }
-            if let endC = endCam,
-               endC.distanceMeters <= 250.0,
-               !announcedSectionEndApproaching,
-               themeManager.enableVoiceGuidance {
-                announcedSectionEndApproaching = true
-                audioManager.enqueueSafetyTokens(
-                    [NKVoiceToken(slotID: 800402, text: NKVoiceSlotCatalog.defaultText(for: 800402), pauseAfter: false)],
-                    priority: .p3Preview
-                )
-            }
+            // User Request #7 (v1.0.26): Do NOT announce "前方即將通過區間測速終點" before the end gate.
 
             let crossedEndGate = zone.endCameraID > 0 && gateEvents.contains(where: { $0.cameraID == zone.endCameraID })
             let nearEndGateCam = (endCam?.distanceMeters ?? 9999.0) <= 15.0
@@ -132,7 +123,7 @@ extension NavSessionController {
                     lastSectionTargetSpeedKmh = targetKmh
                     let tokens: [NKVoiceToken] = [
                         NKVoiceToken(slotID: 800404, text: NKVoiceSlotCatalog.defaultText(for: 800404), pauseAfter: false),
-                        NKVoiceToken(slotID: nil, text: " \(targetKmh) 公里以下", pauseAfter: false)
+                        NKVoiceToken(slotID: nil, text: " \(targetKmh) 公里", pauseAfter: false)
                     ]
                     audioManager.enqueueSafetyTokens(
                         tokens,
@@ -232,7 +223,12 @@ extension NavSessionController {
                 let limitSlot = Self.speedLimitVoiceSlot(forKmh: speedLimitKmh)
                 tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(speedLimitKmh) 公里", pauseAfter: false))
             }
-            audioManager.enqueueSafetyTokens(tokens, priority: .p2PreManeuver, protected: true)
+            audioManager.enqueueSafetyTokens(
+                tokens,
+                priority: .p2PreManeuver,
+                protected: true,
+                deferBehindActiveNavigation: true
+            )
         }
         // Clear pending Start Gate lock so downstream cameras inside the corridor don't stay blocked
         if activeAnnouncedCamera?.id == startCameraID {

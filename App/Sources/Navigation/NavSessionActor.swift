@@ -1146,7 +1146,12 @@ public final class NavSessionController {
                             let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh)
                             tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(nearestCam.speedLimitKmh) 公里", pauseAfter: false))
                         }
-                        audioManager.enqueueSafetyTokens(tokens, priority: .p2PreManeuver, protected: true)
+                        audioManager.enqueueSafetyTokens(
+                            tokens,
+                            priority: .p2PreManeuver,
+                            protected: true,
+                            deferBehindActiveNavigation: true
+                        )
                     } else if nearestCam.category == 6 || nearestCam.camType == 6 {
                         // Bug #61 Fix: Speak exact official AI tech-enforcement violation item decoded from net.camera!
                         var tokens: [NKVoiceToken] = []
