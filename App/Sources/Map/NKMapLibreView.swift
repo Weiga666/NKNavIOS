@@ -347,6 +347,13 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         private var lastAppliedPreviewFocusLat: Double?
         private var lastAppliedPreviewFocusLon: Double?
         private var lastRippleFrameTime: CFTimeInterval = 0
+        private var lastRenderedPuckCoord = kCLLocationCoordinate2DInvalid
+        private var lastRenderedPuckHeading: Double = .nan
+        private var lastAppliedCamCoord = kCLLocationCoordinate2DInvalid
+        private var lastAppliedCamHeading: Double = .nan
+        private var lastAppliedCamAcross: CLLocationDistance = .nan
+        private var lastAppliedCamPitch: CGFloat = .nan
+        private var lastAppliedCamNorthUp: Bool?
         private var recenterTask: Task<Void, Never>?
         private var observers: [NSObjectProtocol] = []
 
@@ -378,6 +385,10 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             renderedCameraIDs = []
             renderedAltRouteSignature = -1
             renderedWasPreviewMode = false
+            lastRenderedPuckCoord = kCLLocationCoordinate2DInvalid
+            lastRenderedPuckHeading = .nan
+            lastAppliedCamCoord = kCLLocationCoordinate2DInvalid
+            lastAppliedCamHeading = .nan
         }
 
         // Mod 7m1 Fix: Shifts camera look-at target forward along travel heading so the user's puck
@@ -587,6 +598,22 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             isNorthUp: Bool,
             duration: TimeInterval
         ) {
+            // v1.0.21 Thermal Fix: Skip no-op Metal camera submissions when nothing actually moved!
+            if duration <= 0.01 &&
+               CLLocationCoordinate2DIsValid(lastAppliedCamCoord) &&
+               lastAppliedCamNorthUp == isNorthUp &&
+               Self.planarDistanceMeters(lastAppliedCamCoord, coordinate) < 0.08 &&
+               Swift.abs(Self.shortestAngleDelta(from: lastAppliedCamHeading, to: heading)) < 0.12 &&
+               Swift.abs(lastAppliedCamAcross - acrossDistance) < 0.5 &&
+               Swift.abs(lastAppliedCamPitch - pitch) < 0.08 {
+                return
+            }
+            lastAppliedCamCoord = coordinate
+            lastAppliedCamHeading = heading
+            lastAppliedCamAcross = acrossDistance
+            lastAppliedCamPitch = pitch
+            lastAppliedCamNorthUp = isNorthUp
+
             let effectiveHeading = isNorthUp ? 0.0 : heading
             let effectivePitch: CGFloat = isNorthUp ? 0.0 : pitch
             let camCenter = isNorthUp
@@ -632,8 +659,17 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             let dHdg = Self.shortestAngleDelta(from: startHeading, to: targetHeading)
             displayedHeading = fmod(startHeading + dHdg * t + 360.0, 360.0)
 
-            updatePuckOverlay(on: mapView, coordinate: displayedCoordinate, heading: displayedHeading)
-            updateRouteOverlay(on: mapView, puckCoordinate: displayedCoordinate, force: false)
+            // v1.0.21 Thermal Fix: Only mutate puck GeoJSON when position/heading actually changed!
+            let puckMoved = !CLLocationCoordinate2DIsValid(lastRenderedPuckCoord) ||
+                Self.planarDistanceMeters(lastRenderedPuckCoord, displayedCoordinate) >= 0.06 ||
+                lastRenderedPuckHeading.isNaN ||
+                Swift.abs(Self.shortestAngleDelta(from: lastRenderedPuckHeading, to: displayedHeading)) >= 0.15
+            if puckMoved {
+                lastRenderedPuckCoord = displayedCoordinate
+                lastRenderedPuckHeading = displayedHeading
+                updatePuckOverlay(on: mapView, coordinate: displayedCoordinate, heading: displayedHeading)
+                updateRouteOverlay(on: mapView, puckCoordinate: displayedCoordinate, force: false)
+            }
 
             // Bug #26 Fix: Slew-rate & hysteresis-damped camera height so city driving never jumps zoom abruptly
             let desiredCam = NKMapLibreView.adaptiveCamera(
@@ -666,15 +702,39 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 )
             }
 
-            // Item #1 (v1.0.19): Animate concentric water-ripple rings around approaching speed cameras / tech enforcement!
-            let hasActiveRipples = !parent.approachingCameras.isEmpty
-            if hasActiveRipples && (now - lastRippleFrameTime) >= 0.032 {
+            // v1.0.21 Thermal Fix: Run concentric water ripples at calm 20 Hz (0.050s) ONLY while moving under nominal/fair thermals;
+            // when parked/stopped at a light or under .serious/.critical thermal load, draw one crisp static ring and pause CADisplayLink!
+            let thermal = ProcessInfo.processInfo.thermalState
+            let shouldAnimateRipples = !parent.approachingCameras.isEmpty &&
+                (parent.speedKmh >= 1.5 || t < 1.0) &&
+                thermal != .serious && thermal != .critical
+            if shouldAnimateRipples {
+                if (now - lastRippleFrameTime) >= 0.050 {
+                    lastRippleFrameTime = now
+                    updateCameraRippleAnimation(on: mapView, now: now)
+                }
+            } else if !parent.approachingCameras.isEmpty && (now - lastRippleFrameTime) >= 0.5 {
                 lastRippleFrameTime = now
-                updateCameraRippleAnimation(on: mapView, now: now)
+                applyStaticCameraRippleRing(on: mapView)
             }
 
-            if t >= 1.0 && !isZoomSettling && !hasActiveRipples {
+            if t >= 1.0 && !isZoomSettling && !shouldAnimateRipples {
                 displayLink?.isPaused = true
+            }
+        }
+
+        private func applyStaticCameraRippleRing(on mapView: MLNMapView) {
+            guard let style = mapView.style else { return }
+            let specs: [(String, Double, Double, Double)] = [
+                ("nk-cam-ripple-0", 21.0, 2.0, 0.55),
+                ("nk-cam-ripple-1", 30.0, 1.3, 0.25),
+                ("nk-cam-ripple-2", 14.0, 1.0, 0.0)
+            ]
+            for (id, r, w, op) in specs {
+                guard let layer = style.layer(withIdentifier: id) as? MLNCircleStyleLayer else { continue }
+                layer.circleRadius = NSExpression(forConstantValue: r)
+                layer.circleStrokeWidth = NSExpression(forConstantValue: w)
+                layer.circleStrokeOpacity = NSExpression(forConstantValue: op)
             }
         }
 
@@ -832,6 +892,14 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             }
             let thermal = ProcessInfo.processInfo.thermalState
             let isStationary = parent.speedKmh < 1.5
+            // v1.0.21 Thermal Optimization: Automatically shed 3D building extrusion GPU fill-rate in Power Saver or high heat!
+            if let bldLayer = mapView.style?.layer(withIdentifier: "buildings-3d") {
+                let show3DBuildings = (parent.performanceMode != .powerSaver) &&
+                    (thermal != .serious && thermal != .critical)
+                if bldLayer.isVisible != show3DBuildings {
+                    bldLayer.isVisible = show3DBuildings
+                }
+            }
             switch parent.performanceMode {
             case .powerSaver:
                 mapView.preferredFramesPerSecond = .lowPower // 30 FPS 省電模式
@@ -876,6 +944,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                     registerBuiltinMapIcons(on: loadedStyle)
                 }
                 invalidateOverlayCache()
+                applyThermalAwareFrameRate(to: mapView)
                 syncOverlaysIfNeeded(on: mapView, force: true)
                 if parent.isFollowingUser && !isPausedForBackground &&
                    CLLocationCoordinate2DIsValid(parent.userCoordinate) &&
@@ -1244,7 +1313,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             }
 
             // Route sits ABOVE roads/3D buildings, BELOW direct section speed road-color & road labels
-            let sectionOrLabelAnchor: String? = ["section-zones-road-color", "road-labels", "traffic-lights-symbol"]
+            let sectionOrLabelAnchor: String? = ["section-zones-road-casing", "section-zones-road-color", "road-labels", "traffic-lights-symbol"]
                 .first(where: { style.layer(withIdentifier: $0) != nil })
             if let anchor = sectionOrLabelAnchor {
                 moveLayer("nk-alt-routes-casing", below: anchor)

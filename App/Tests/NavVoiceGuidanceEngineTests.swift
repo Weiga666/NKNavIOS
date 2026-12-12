@@ -97,7 +97,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let s5 = makeStep(
             routeIdx: 1, distFromPrev: 700, atSignal: true,
             actionSlot: 900002, actionText: "左轉",
-            laneSlot: 800202, laneText: "請靠左側兩線道"
+            laneSlot: 800202, laneText: "請行駛左側兩車道"
         )
         let e5Prev = NKVoiceGuidanceEmission(
             priority: .p3Preview,
@@ -109,8 +109,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             priority: .p2PreManeuver,
             tokens: NavVoiceGuidanceEngine.buildPreAnnouncement(step: s5, nextStep: nil, dCloseMeters: 70)
         )
-        XCTAssertEqual(e5Prev.renderedDefaultText, "前方 500 公尺，請靠左側兩線道，在紅綠燈左轉")
-        XCTAssertEqual(e5Pre.renderedDefaultText, "請靠左側兩線道，在紅綠燈左轉")
+        XCTAssertEqual(e5Prev.renderedDefaultText, "前方 500 公尺，請行駛左側兩車道，在紅綠燈左轉")
+        XCTAssertEqual(e5Pre.renderedDefaultText, "請行駛左側兩車道，在紅綠燈左轉")
     }
 
     /// S9: Triple close turns (A signal left -> 60m B unsignalized right -> 50m C signal left) enforcing depth <= 1
@@ -176,7 +176,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             trafficLightsAheadCount: { _ in 1 }
         )
         XCTAssertEqual(tick1?.priority, .p4PostManeuver)
-        XCTAssertEqual(tick1?.renderedDefaultText, "直行 400 公尺後，左轉")
+        XCTAssertEqual(tick1?.renderedDefaultText, "繼續行駛 400 公尺後，左轉")
         XCTAssertEqual(engine.state, .preview)
 
         // Accelerate to 90 km/h (D_pre = 175m) and arrive at 170m -> P3 must be skipped, P2 fires directly!
@@ -200,13 +200,13 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             routeIdx: 1, distFromPrev: 1200,
             category: .rampOrHighway, atSignal: false, roadFRC: 1,
             actionSlot: 500502, actionText: "靠右出匝道",
-            laneSlot: 400100, laneText: "請靠右側車道"
+            laneSlot: 400100, laneText: "請行駛右側車道"
         )
         let s14Pre = NKVoiceGuidanceEmission(
             priority: .p2PreManeuver,
             tokens: NavVoiceGuidanceEngine.buildPreAnnouncement(step: rampStep, nextStep: nil, dCloseMeters: 140)
         )
-        XCTAssertEqual(s14Pre.renderedDefaultText, "請靠右側車道，前方靠右出匝道")
+        XCTAssertEqual(s14Pre.renderedDefaultText, "請行駛右側車道，前方靠右出匝道")
         XCTAssertFalse(s14Pre.renderedDefaultText.contains("路口"))
 
         // S15: Enter expressway / tunnel
@@ -225,7 +225,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         )
         XCTAssertEqual(s15Pre.renderedDefaultText, "前方進入隧道")
         XCTAssertFalse(s15Pre.renderedDefaultText.contains("路口"))
-        XCTAssertEqual(s15Post.renderedDefaultText, "直行 2 公里後，進入隧道")
+        XCTAssertEqual(s15Post.renderedDefaultText, "繼續行駛 2 公里後，進入隧道")
 
         // S16: Signalized right turn -> 70m -> enter expressway
         let turnRight = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: true, actionSlot: 900001, actionText: "右轉")

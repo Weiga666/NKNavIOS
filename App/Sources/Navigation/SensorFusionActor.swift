@@ -1,5 +1,6 @@
 import Foundation
 import CoreLocation
+import Synchronization
 #if canImport(CoreMotion)
 import CoreMotion
 #endif
@@ -102,16 +103,27 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
     private let motionManager = CMMotionManager()
     #endif
 
-    // Sliding 8-second barometer altitude ring buffer: (timestamp, relAltitudeMeters)
-    private var altitudeWindow: [(TimeInterval, Double)] = []
-    private var latestRelAltitude: Double = 0.0
+    // v1.0.21 Thermal Fix: Lock-free off-main IMU/Barometer state updated directly on `motionQueue`
+    // (eliminates 5-10Hz `@MainActor Task` allocations!) and read once per GPS/EKF tick.
+    private struct MotionSnapshot: Sendable {
+        var altitudeWindow: [(TimeInterval, Double)] = []
+        var latestRelAltitude: Double = 0.0
+        var baselineMountPitchDeg: Double?
+        var latestDeltaPitchDeg: Double = 0.0
+        var latestWorldYawRateDegPerSec: Double = 0.0
+        var latestHorizontalAccelMps2: Double = 0.0
 
-    // Mount-calibrated relative pitch & orientation-invariant world yaw rate (DEF-07)
-    private var baselineMountPitchDeg: Double?
-    private var latestDeltaPitchDeg: Double = 0.0
-    private var latestWorldYawRateDegPerSec: Double = 0.0
-    private var latestHorizontalAccelMps2: Double = 0.0
+        var climbDelta8s: Double {
+            guard let oldest = altitudeWindow.first else { return 0.0 }
+            return latestRelAltitude - oldest.1
+        }
+    }
+    private final class LockedMotionState: Sendable {
+        let mutex = Mutex(MotionSnapshot())
+    }
+    private let motionState = LockedMotionState()
     private var latestCompassHeadingDeg: Double?
+    private var isCompassActive: Bool = false
 
     // HMM vertical layer state + auto-releasing manual override
     public var manualLayerOverride: NKRoadLayerLock = .automatic
@@ -151,13 +163,25 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.distanceFilter = kCLDistanceFilterNone
+        locationManager.headingFilter = 5.0
         locationManager.activityType = .automotiveNavigation
         if locationManager.authorizationStatus == .notDetermined {
             locationManager.requestWhenInUseAuthorization()
         }
         locationManager.startUpdatingLocation()
-        locationManager.startUpdatingHeading()
+        setCompassRunning(true)
         ensureWatchdogLoopRunning()
+    }
+
+    private func setCompassRunning(_ shouldRun: Bool) {
+        guard shouldRun != isCompassActive else { return }
+        isCompassActive = shouldRun
+        if shouldRun {
+            locationManager.headingFilter = 5.0
+            locationManager.startUpdatingHeading()
+        } else {
+            locationManager.stopUpdatingHeading()
+        }
     }
 
     private func configureLocationManagerIfNeeded() {
@@ -166,6 +190,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
             locationManager.delegate = self
             locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
             locationManager.distanceFilter = kCLDistanceFilterNone
+            locationManager.headingFilter = 5.0
             locationManager.activityType = .automotiveNavigation
             locationManager.pausesLocationUpdatesAutomatically = false
         }
@@ -181,7 +206,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
 
     public func start() {
         configureLocationManagerIfNeeded()
-        baselineMountPitchDeg = nil
+        motionState.mutex.withLock { $0.baselineMountPitchDeg = nil }
         locationManager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         locationManager.distanceFilter = kCLDistanceFilterNone
 
@@ -195,7 +220,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
             break
         }
         locationManager.startUpdatingLocation()
-        locationManager.startUpdatingHeading()
+        setCompassRunning(ekfSpeedMps < 2.0)
 
         #if canImport(CoreMotion)
         startCoreMotionSensorsSafely()
@@ -205,8 +230,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
     }
 
     #if canImport(CoreMotion)
-    /// Bug #14 Fix: Bridges CoreMotion callbacks off-main on a dedicated OperationQueue via `nonisolated` closures
-    /// so Swift 6 NEVER hits an implicit `@MainActor` executor assertion when CoreMotion delivers or cancels callbacks!
+    /// Bug #14 + v1.0.21 Thermal Fix: Process barometer & IMU completely off-main inside `motionQueue` via `Mutex`
+    /// so Swift 6 NEVER hops to `@MainActor` 5–10 times per second!
     private func startCoreMotionSensorsSafely() {
         altimeter.stopRelativeAltitudeUpdates()
         motionManager.stopDeviceMotionUpdates()
@@ -214,23 +239,36 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         let altAuth = CMAltimeter.authorizationStatus()
         if CMAltimeter.isRelativeAltitudeAvailable() && altAuth != .denied && altAuth != .restricted {
             let queue = motionQueue
-            Self.attachAltimeter(altimeter, queue: queue) { [weak self] rel, ts in
-                Task { @MainActor [weak self] in
-                    self?.handleAltitudeSample(rel, timestamp: ts)
+            let stateBox = motionState
+            Self.attachAltimeter(altimeter, queue: queue) { rel, ts in
+                stateBox.mutex.withLock { st in
+                    st.latestRelAltitude = rel
+                    st.altitudeWindow.append((ts, rel))
+                    st.altitudeWindow.removeAll { ts - $0.0 > 8.0 }
                 }
             }
         }
 
         if motionManager.isDeviceMotionAvailable {
-            motionManager.deviceMotionUpdateInterval = imuUpdateIntervalSeconds
+            let thermal = ProcessInfo.processInfo.thermalState
+            let effectiveInterval = (thermal == .serious || thermal == .critical)
+                ? max(0.5, imuUpdateIntervalSeconds)
+                : imuUpdateIntervalSeconds
+            motionManager.deviceMotionUpdateInterval = effectiveInterval
             let queue = motionQueue
-            Self.attachDeviceMotion(motionManager, queue: queue) { [weak self] rawPitch, yawRate, signedAccel in
-                Task { @MainActor [weak self] in
-                    self?.handleMotionSample(
-                        rawPitch: rawPitch,
-                        yawRateDegPerSec: yawRate,
-                        signedHorizAccel: signedAccel
-                    )
+            let stateBox = motionState
+            Self.attachDeviceMotion(motionManager, queue: queue) { rawPitch, yawRate, signedAccel in
+                stateBox.mutex.withLock { st in
+                    if let base = st.baselineMountPitchDeg {
+                        if Swift.abs(st.climbDelta8s) < 1.2 {
+                            st.baselineMountPitchDeg = base * 0.995 + rawPitch * 0.005
+                        }
+                    } else {
+                        st.baselineMountPitchDeg = rawPitch
+                    }
+                    st.latestDeltaPitchDeg = rawPitch - (st.baselineMountPitchDeg ?? rawPitch)
+                    st.latestWorldYawRateDegPerSec = yawRate
+                    st.latestHorizontalAccelMps2 = signedAccel
                 }
             }
         }
@@ -270,25 +308,6 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
             handler(rawPitch, yawRateDegPerSec, signedHorizAccel)
         }
     }
-
-    private func handleAltitudeSample(_ rel: Double, timestamp now: TimeInterval) {
-        latestRelAltitude = rel
-        altitudeWindow.append((now, rel))
-        altitudeWindow.removeAll { now - $0.0 > 8.0 }
-    }
-
-    private func handleMotionSample(rawPitch: Double, yawRateDegPerSec: Double, signedHorizAccel: Double) {
-        if let base = baselineMountPitchDeg {
-            if Swift.abs(climbDelta8s) < 1.2 {
-                baselineMountPitchDeg = base * 0.995 + rawPitch * 0.005
-            }
-        } else {
-            baselineMountPitchDeg = rawPitch
-        }
-        latestDeltaPitchDeg = rawPitch - (baselineMountPitchDeg ?? rawPitch)
-        latestWorldYawRateDegPerSec = yawRateDegPerSec
-        latestHorizontalAccelMps2 = signedHorizAccel
-    }
     #endif
 
     private func ensureWatchdogLoopRunning() {
@@ -304,7 +323,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
 
     public func stop() {
         locationManager.stopUpdatingLocation()
-        locationManager.stopUpdatingHeading()
+        setCompassRunning(false)
         #if canImport(CoreMotion)
         altimeter.stopRelativeAltitudeUpdates()
         motionManager.stopDeviceMotionUpdates()
@@ -354,19 +373,19 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         manualLayerOverride = .automatic
     }
 
-    private var climbDelta8s: Double {
-        guard let oldest = altitudeWindow.first else { return 0.0 }
-        return latestRelAltitude - oldest.1
+    private func currentMotionMetrics() -> (climbDelta8s: Double, deltaPitch: Double, yawRate: Double, horizAccel: Double) {
+        motionState.mutex.withLock { st in
+            (st.climbDelta8s, st.latestDeltaPitchDeg, st.latestWorldYawRateDegPerSec, st.latestHorizontalAccelMps2)
+        }
     }
 
-    private func inferEffectiveLayerLock() -> NKRoadLayerLock {
+    private func inferEffectiveLayerLock(climbDelta8s dh: Double, deltaPitch: Double) -> NKRoadLayerLock {
         if manualLayerOverride != .automatic {
             return manualLayerOverride
         }
-        let dh = climbDelta8s
-        if dh >= 4.2 && latestDeltaPitchDeg >= 1.8 {
+        if dh >= 4.2 && deltaPitch >= 1.8 {
             hmmLockedOnElevated = true
-        } else if dh <= -4.2 && latestDeltaPitchDeg <= -1.8 {
+        } else if dh <= -4.2 && deltaPitch <= -1.8 {
             hmmLockedOnElevated = false
         }
         return hmmLockedOnElevated ? .elevatedOnly : .automatic
@@ -496,6 +515,14 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         ekfLat = coordinate.latitude
         ekfLon = coordinate.longitude
 
+        // v1.0.21 Thermal Fix: Dynamically power down magnetometer while moving >= 2.0 m/s (7.2 km/h)
+        // since GPS Doppler course is authoritative; re-enable only when slowing below 1.2 m/s!
+        if ekfSpeedMps >= 2.0 {
+            setCompassRunning(false)
+        } else if ekfSpeedMps <= 1.2 {
+            setCompassRunning(true)
+        }
+
         // DEF-05 Fix: Reject noisy GPS Doppler course below 1.5 m/s (5.4 km/h) so 3D camera never spins at red lights!
         let reliableCourse = (ekfSpeedMps >= 1.5) && (course >= 0) && (courseAccuracy < 0 || courseAccuracy <= 35.0)
         if reliableCourse {
@@ -507,17 +534,18 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
             }
         }
 
+        let metrics = currentMotionMetrics()
         let sample = NKFusedTelemetrySample(
             timestamp: timestamp,
             coordinate: coordinate,
             altitudeMeters: altitude,
-            relativeClimb8sMeters: climbDelta8s,
-            deltaPitchDegrees: latestDeltaPitchDeg,
+            relativeClimb8sMeters: metrics.climbDelta8s,
+            deltaPitchDegrees: metrics.deltaPitch,
             speedKmh: ekfSpeedMps * 3.6,
             headingDegrees: ekfHeadingDeg,
             hasReliableMovementHeading: reliableCourse,
             isDeadReckoningInTunnel: false,
-            inferredLayerLock: inferEffectiveLayerLock()
+            inferredLayerLock: inferEffectiveLayerLock(climbDelta8s: metrics.climbDelta8s, deltaPitch: metrics.deltaPitch)
         )
         onTelemetryUpdate?(sample)
     }
@@ -535,17 +563,18 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
             if silenceSec >= 1.8 && ekfSpeedMps > 0.0 {
                 ekfSpeedMps = silenceSec >= 3.0 ? 0.0 : (ekfSpeedMps * 0.4)
                 if ekfSpeedMps < 0.7 { ekfSpeedMps = 0.0 }
+                let metrics = currentMotionMetrics()
                 let sample = NKFusedTelemetrySample(
                     timestamp: now,
                     coordinate: CLLocationCoordinate2D(latitude: ekfLat, longitude: ekfLon),
                     altitudeMeters: lastValidAltitudeMeters,
-                    relativeClimb8sMeters: climbDelta8s,
-                    deltaPitchDegrees: latestDeltaPitchDeg,
+                    relativeClimb8sMeters: metrics.climbDelta8s,
+                    deltaPitchDegrees: metrics.deltaPitch,
                     speedKmh: ekfSpeedMps * 3.6,
                     headingDegrees: ekfHeadingDeg,
                     hasReliableMovementHeading: false,
                     isDeadReckoningInTunnel: false,
-                    inferredLayerLock: inferEffectiveLayerLock()
+                    inferredLayerLock: inferEffectiveLayerLock(climbDelta8s: metrics.climbDelta8s, deltaPitch: metrics.deltaPitch)
                 )
                 onTelemetryUpdate?(sample)
             }
@@ -561,18 +590,19 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
 
         // Bug #40 Fix: Anchor tunnel speed to entry speed with gentle mean-reversion and strict envelope caps
         // so uncalibrated IMU vibration NEVER integrates from <50 km/h up to 100+ km/h!
+        let metrics = currentMotionMetrics()
         let anchorSpeed = tunnelEntrySpeedMps ?? ekfSpeedMps
         if tunnelEntrySpeedMps == nil {
             tunnelEntrySpeedMps = anchorSpeed
         }
         let dt = 0.5
-        let dampedAccel = max(-1.2, min(1.2, latestHorizontalAccelMps2 * 0.15))
+        let dampedAccel = max(-1.2, min(1.2, metrics.horizAccel * 0.15))
         let integrated = ekfSpeedMps + dampedAccel * dt
         let reverted = integrated + (anchorSpeed - integrated) * 0.12
         let minBound = max(3.0, anchorSpeed * 0.70)
         let maxBound = min(anchorSpeed + (12.0 / 3.6), max(anchorSpeed * 1.25, 60.0 / 3.6))
         ekfSpeedMps = max(minBound, min(maxBound, reverted))
-        ekfHeadingDeg = fmod(ekfHeadingDeg + latestWorldYawRateDegPerSec * dt + 360.0, 360.0)
+        ekfHeadingDeg = fmod(ekfHeadingDeg + metrics.yawRate * dt + 360.0, 360.0)
 
         if let refHdg = tunnelReferenceHeadingDeg {
             let err = fmod(refHdg - ekfHeadingDeg + 540.0, 360.0) - 180.0
@@ -595,13 +625,13 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
             timestamp: now,
             coordinate: CLLocationCoordinate2D(latitude: ekfLat, longitude: ekfLon),
             altitudeMeters: lastValidAltitudeMeters,
-            relativeClimb8sMeters: climbDelta8s,
-            deltaPitchDegrees: latestDeltaPitchDeg,
+            relativeClimb8sMeters: metrics.climbDelta8s,
+            deltaPitchDegrees: metrics.deltaPitch,
             speedKmh: ekfSpeedMps * 3.6,
             headingDegrees: ekfHeadingDeg,
             hasReliableMovementHeading: true,
             isDeadReckoningInTunnel: true,
-            inferredLayerLock: inferEffectiveLayerLock()
+            inferredLayerLock: inferEffectiveLayerLock(climbDelta8s: metrics.climbDelta8s, deltaPitch: metrics.deltaPitch)
         )
         onTelemetryUpdate?(sample)
     }

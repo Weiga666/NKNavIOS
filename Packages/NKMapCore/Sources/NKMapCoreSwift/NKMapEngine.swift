@@ -993,6 +993,14 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
     private var rwLock = pthread_rwlock_t()
     private var ctx = nkmap.NKMapContext()
     private var storedMapRootURL: URL?
+    // v1.0.21 Thermal Fix: Thread-safe 24MB in-memory LRU cache of encoded MVT tiles so panning/rotating
+    // does not repeatedly zlib-decompress map.tzip + city.tzip + re-encode Protobuf on CPU!
+    private let mvtTileCache: NSCache<NSNumber, NSData> = {
+        let c = NSCache<NSNumber, NSData>()
+        c.countLimit = 256
+        c.totalCostLimit = 24 * 1024 * 1024
+        return c
+    }()
     private let engineQueue = DispatchQueue(
         label: "com.personal.nknav.mapengine",
         qos: .userInitiated,
@@ -1049,6 +1057,7 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
 
     public func openMapDirectory(at directoryURL: URL) async -> Bool {
         await runExclusiveWrite { [self] () -> Bool in
+            mvtTileCache.removeAllObjects()
             let pathStr = std.string(directoryURL.path(percentEncoded: false))
             let ok = ctx.openMapDirectory(pathStr)
             storedMapRootURL = ok ? directoryURL : nil
@@ -1058,6 +1067,7 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
 
     public func close() async {
         await runExclusiveWrite { [self] () -> Void in
+            mvtTileCache.removeAllObjects()
             ctx.close()
             storedMapRootURL = nil
         }
@@ -1101,14 +1111,25 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         return out
     }
 
-    // MARK: - Parallel On-the-Fly MapLibre Metal MVT v2.1 Tile Generation
+    // MARK: - Parallel On-the-Fly MapLibre Metal MVT v2.1 Tile Generation (with 24MB LRU Tile Cache)
 
     public func vectorTileMvtData(z: Int32, x: Int32, y: Int32) async -> Data {
-        await runConcurrentRead { [self] () -> Data in
+        let packedKey = (UInt64(UInt32(bitPattern: z)) << 44)
+            | ((UInt64(UInt32(bitPattern: x)) & 0x3FFFFF) << 22)
+            | (UInt64(UInt32(bitPattern: y)) & 0x3FFFFF)
+        let cacheKey = NSNumber(value: packedKey)
+        if let cached = mvtTileCache.object(forKey: cacheKey) {
+            return cached as Data
+        }
+        let encoded = await runConcurrentRead { [self] () -> Data in
             guard ctx.isOpen() else { return Data() }
             let vec = ctx.getVectorTileMvt(z, x, y)
             return Self.copyByteVector(vec) ?? Data()
         }
+        if !encoded.isEmpty {
+            mvtTileCache.setObject(encoded as NSData, forKey: cacheKey, cost: encoded.count)
+        }
+        return encoded
     }
 
     // MARK: - 3-Vehicle Taiwan Routing & Multi-Option Comparison

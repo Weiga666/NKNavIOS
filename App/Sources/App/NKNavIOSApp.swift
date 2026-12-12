@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import UIKit
+import CoreLocation
 import UniformTypeIdentifiers
 import NKMapCoreSwift
 
@@ -102,6 +103,46 @@ public struct NKNavIOSApp: App {
             .environment(dependencies.navSession)
         }
         .modelContainer(dependencies.modelContainer)
+    }
+}
+
+// MARK: - Observation-Isolated Map Canvas Container (v1.0.21 Thermal Optimization)
+
+private struct NKMapCanvasContainerView: View {
+    let nav: NavSessionController
+    let theme: ThemeManager
+    let isSceneActive: Bool
+    @Binding var isFollowingMapCamera: Bool
+    @Binding var isNorthUpCamera: Bool
+    let onLongPressCoordinate: (CLLocationCoordinate2D) -> Void
+    let onSelectEnforcement: (NKEnforcementDetailItem) -> Void
+
+    var body: some View {
+        NKMapLibreView(
+            userCoordinate: nav.currentCoordinate,
+            userHeading: nav.currentHeading,
+            speedKmh: nav.currentSpeedKmh,
+            isSceneActive: isSceneActive,
+            isFollowingUser: $isFollowingMapCamera,
+            isNorthUp: $isNorthUpCamera,
+            autoRecenterAfterPan: theme.autoRecenterMapAfterPan,
+            distanceToNextManeuverMeters: nav.driveMode == .activeNavigation ? nav.distanceToNextManeuverMeters : nil,
+            activeRouteID: nav.activeRoute?.id,
+            activeRouteCoordinates: nav.activeRoute?.coordinates ?? [],
+            activeRouteSegmentIndex: nav.activePolylineSegmentIndex,
+            activeRouteSegmentFraction: nav.activePolylineSegmentFraction,
+            destinationCoordinate: nav.destinationCoordinate,
+            destinationTitle: nav.destinationName,
+            approachingCameras: nav.approachingCameras,
+            isRoutePreviewMode: nav.driveMode == .routePreview,
+            alternativeRoutePolylines: nav.alternativePreviewRoutePolylines,
+            previewFitBoundsTrigger: nav.previewFitBoundsTrigger,
+            previewFocusCoordinate: nav.previewFocusCoordinate,
+            theme: theme,
+            performanceMode: theme.performanceMode,
+            onLongPressCoordinate: onLongPressCoordinate,
+            onSelectEnforcement: onSelectEnforcement
+        )
     }
 }
 
@@ -267,28 +308,14 @@ public struct RootNavigationShellView: View {
 
     private var mainMapAndHUD: some View {
         ZStack {
-            NKMapLibreView(
-                userCoordinate: nav.currentCoordinate,
-                userHeading: nav.currentHeading,
-                speedKmh: nav.currentSpeedKmh,
-                isSceneActive: scenePhase == .active,
-                isFollowingUser: $isFollowingMapCamera,
-                isNorthUp: $isNorthUpCamera,
-                autoRecenterAfterPan: theme.autoRecenterMapAfterPan,
-                distanceToNextManeuverMeters: nav.driveMode == .activeNavigation ? nav.distanceToNextManeuverMeters : nil,
-                activeRouteID: nav.activeRoute?.id,
-                activeRouteCoordinates: nav.activeRoute?.coordinates ?? [],
-                activeRouteSegmentIndex: nav.activePolylineSegmentIndex,
-                activeRouteSegmentFraction: nav.activePolylineSegmentFraction,
-                destinationCoordinate: nav.destinationCoordinate,
-                destinationTitle: nav.destinationName,
-                approachingCameras: nav.approachingCameras,
-                isRoutePreviewMode: nav.driveMode == .routePreview,
-                alternativeRoutePolylines: nav.alternativePreviewRoutePolylines,
-                previewFitBoundsTrigger: nav.previewFitBoundsTrigger,
-                previewFocusCoordinate: nav.previewFocusCoordinate,
+            // v1.0.21 Thermal Fix: Isolate high-frequency `nav` telemetry inside NKMapCanvasContainerView
+            // so 1-10Hz coordinate/heading updates NEVER re-evaluate RootNavigationShellView or NavigationHUDView!
+            NKMapCanvasContainerView(
+                nav: nav,
                 theme: theme,
-                performanceMode: theme.performanceMode,
+                isSceneActive: scenePhase == .active,
+                isFollowingMapCamera: $isFollowingMapCamera,
+                isNorthUpCamera: $isNorthUpCamera,
                 onLongPressCoordinate: { coord in
                     Task {
                         if nav.isDeveloperDebugMode && nav.isPickingDebugOriginOnMap {

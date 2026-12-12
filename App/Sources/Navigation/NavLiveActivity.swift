@@ -52,12 +52,12 @@ public final class NavLiveActivityController {
         )
 
         let now = Date().timeIntervalSince1970
-        let importantSig = "\(modeLabel)|\(state.nextRoad)|\(maneuverSymbol)|\(cameraAlertText ?? "")"
+        let importantSig = "\(modeLabel)|\(state.nextRoad)|\(maneuverSymbol)|\(state.etaMinutes)|\(cameraAlertText ?? "")"
         let staleDeadline = Date().addingTimeInterval(45)
 
         if let activity = currentActivity {
-            // Throttle routine 10Hz updates to ~1.2s (or refresh within 6s to keep 20s staleDate heartbeat alive!)
-            if importantSig == lastSignature && (now - lastUpdateTimestamp) < 1.2 {
+            // v1.0.21 Thermal Fix: Throttle routine Live Activity IPC wakeups to 4.0s (immediate on road/turn/ETA/camera change)
+            if importantSig == lastSignature && (now - lastUpdateTimestamp) < 4.0 {
                 return
             }
             lastSignature = importantSig

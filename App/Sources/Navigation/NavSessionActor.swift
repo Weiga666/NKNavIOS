@@ -557,26 +557,26 @@ public final class NavSessionController {
         case .p3Preview:
             let tokens: [NKVoiceToken] = [
                 NKVoiceToken(slotID: 300500, text: "前方 500 公尺", pauseAfter: true),
-                NKVoiceToken(slotID: 800202, text: "請靠左側兩線道", pauseAfter: true),
+                NKVoiceToken(slotID: 800202, text: "請行駛左側兩車道", pauseAfter: true),
                 NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
                 NKVoiceToken(slotID: 900002, text: "左轉", pauseAfter: false)
             ]
-            lastVoiceDebugSummary = "[P3] 前方 500 公尺，請靠左側兩線道，在紅綠燈左轉"
+            lastVoiceDebugSummary = "[P3] 前方 500 公尺，請行駛左側兩車道，在紅綠燈左轉"
             audioManager.enqueueNavigationTokens(tokens, priority: .p3Preview)
         case .p2PreManeuver:
             let tokens: [NKVoiceToken] = [
                 NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
                 NKVoiceToken(slotID: 900001, text: "右轉", pauseAfter: true),
-                NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: false),
+                NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: true),
                 NKVoiceToken(slotID: 800115, text: "前方", pauseAfter: false),
                 NKVoiceToken(slotID: 500503, text: "進入快速道路", pauseAfter: false)
             ]
-            lastVoiceDebugSummary = "[P2] 在紅綠燈右轉，然後前方進入快速道路"
+            lastVoiceDebugSummary = "[P2] 在紅綠燈右轉，然後，前方進入快速道路"
             audioManager.enqueueNavigationTokens(tokens, priority: .p2PreManeuver)
         case .s10Preempt:
             let p3Tokens: [NKVoiceToken] = [
                 NKVoiceToken(slotID: 300400, text: "前方 400 公尺", pauseAfter: true),
-                NKVoiceToken(slotID: 400100, text: "請靠右側車道", pauseAfter: true),
+                NKVoiceToken(slotID: 400100, text: "請行駛右側車道", pauseAfter: true),
                 NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
                 NKVoiceToken(slotID: 900001, text: "右轉", pauseAfter: false)
             ]
@@ -585,11 +585,11 @@ public final class NavSessionController {
                 try? await Task.sleep(for: .milliseconds(900))
                 guard let self else { return }
                 let p2Tokens: [NKVoiceToken] = [
-                    NKVoiceToken(slotID: 400100, text: "請靠右側車道", pauseAfter: true),
+                    NKVoiceToken(slotID: 400100, text: "請行駛右側車道", pauseAfter: true),
                     NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false),
                     NKVoiceToken(slotID: 900001, text: "右轉", pauseAfter: false)
                 ]
-                self.lastVoiceDebugSummary = "[S10 P2 搶斷 P3] 請靠右側車道，在紅綠燈右轉"
+                self.lastVoiceDebugSummary = "[S10 P2 搶斷 P3] 請行駛右側車道，在紅綠燈右轉"
                 self.audioManager.enqueueNavigationTokens(p2Tokens, priority: .p2PreManeuver)
             }
         case .p1Arrival:
@@ -928,11 +928,11 @@ public final class NavSessionController {
         } else if isDeadReckoningInTunnel || speedKmh >= 4.5 {
             currentHeading = snap.roadHeadingDegrees
         }
-        if !snap.roadName.isEmpty { currentRoadName = snap.roadName }
-        currentLaneLabel = snap.laneLabel
-        currentRouteNumber = snap.routeNumber
-        currentRouteDirection = snap.routeDirection
-        currentRouteMileageKm = snap.routeMileageKm
+        if !snap.roadName.isEmpty && currentRoadName != snap.roadName { currentRoadName = snap.roadName }
+        if currentLaneLabel != snap.laneLabel { currentLaneLabel = snap.laneLabel }
+        if currentRouteNumber != snap.routeNumber { currentRouteNumber = snap.routeNumber }
+        if currentRouteDirection != snap.routeDirection { currentRouteDirection = snap.routeDirection }
+        if currentRouteMileageKm != snap.routeMileageKm { currentRouteMileageKm = snap.routeMileageKm }
         // Req #15 Fix: Update nearby doorplate at most once every 1.0 second to avoid rapid churn
         if lastDoorplateUpdateTimestamp == 0 || (sampleTimestamp - lastDoorplateUpdateTimestamp) >= 1.0 {
             if currentNearbyDoorplate != snap.nearbyDoorplate {
@@ -940,10 +940,12 @@ public final class NavSessionController {
             }
             lastDoorplateUpdateTimestamp = sampleTimestamp
         }
-        if snap.speedLimitKmh > 0 { currentSpeedLimitKmh = snap.speedLimitKmh }
-        isOnElevatedRoad = snap.isElevated
-        isInTunnel = snap.isTunnel
-        showParallelLayerSwitchButton = snap.hasParallelElevatedOrSurface
+        if snap.speedLimitKmh > 0 && currentSpeedLimitKmh != snap.speedLimitKmh { currentSpeedLimitKmh = snap.speedLimitKmh }
+        if isOnElevatedRoad != snap.isElevated { isOnElevatedRoad = snap.isElevated }
+        if isInTunnel != snap.isTunnel { isInTunnel = snap.isTunnel }
+        if showParallelLayerSwitchButton != snap.hasParallelElevatedOrSurface {
+            showParallelLayerSwitchButton = snap.hasParallelElevatedOrSurface
+        }
         sensorFusion.notifyParallelOverlapState(snap.hasParallelElevatedOrSurface)
         sensorFusion.currentRoadIsTunnel = snap.isTunnel
         sensorFusion.tunnelReferenceHeadingDeg = snap.isTunnel ? snap.roadHeadingDegrees : nil
@@ -984,11 +986,17 @@ public final class NavSessionController {
         pendingSwitchCount = 0
         lastReliableTravelHeadingDeg = nil
 
+        // v1.0.21 Thermal Fix: Pause hardware GPS/IMU/Compass while simulating to save battery & heat!
+        sensorFusion.stop()
+        // v1.0.21 Voice Fix: Clear any stale utterance cleanly before starting simulation voice
+        audioManager.stopAllPlayback()
         if themeManager.enableVoiceGuidance {
             audioManager.enqueuePrompt(slotID: 900070) // 「導航模擬開始」
         }
         simTask?.cancel()
         simTask = Task { @MainActor [weak self] in
+            // Let "導航模擬開始" begin cleanly before the first telemetry tick
+            try? await Task.sleep(for: .milliseconds(250))
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard let self, !Task.isCancelled, self.isSimulating else { break }
@@ -1012,6 +1020,9 @@ public final class NavSessionController {
                 audioManager.enqueuePrompt(slotID: 900071) // 「導航模擬結束」
             }
             if restoreRealLocation {
+                if !isDeveloperDebugMode {
+                    sensorFusion.start()
+                }
                 lastSnappedLinkID = nil
                 lastCommittedSnap = nil
                 pendingSwitchLinkID = nil
@@ -1138,7 +1149,14 @@ public final class NavSessionController {
             : lastReliableTravelHeadingDeg
 
         // 1. Curve, Heading, Bug #17 HMM-Hysteresis & Bug #25 Strict Wrong-Way Guard
-        let routeLinksForAffinity: [UInt32] = (driveMode == .activeNavigation) ? (activeRoute?.linkIDs ?? []) : []
+        // v1.0.21 Thermal Optimization: Pass only a local sliding window of route link IDs (<= 55 links)
+        // instead of copying the entire 500+ link route vector across the C++ bridge on every tick!
+        let routeLinksForAffinity: [UInt32] = {
+            guard driveMode == .activeNavigation, let links = activeRoute?.linkIDs, !links.isEmpty else { return [] }
+            let lo = max(0, activeRouteLinkIndex - 6)
+            let hi = min(links.count, activeRouteLinkIndex + 48)
+            return lo < hi ? Array(links[lo..<hi]) : []
+        }()
         var rawMatchedSnap = await routingClient.snapLocation(
             sample.coordinate,
             headingDegrees: effectiveHeadingHint,
@@ -1280,11 +1298,11 @@ public final class NavSessionController {
             }
         }
 
-        // 2. Bug #16 + Req #33 (v1.0.20): Strictly Road-Link & Direction-Bound Camera Alerts using pure speed formula!
-        // Formula: D_cam(v) = clamp(v_mps * 20, 200m, 650m); Section Speed Start Gate = max(350m, D_cam(v)).
+        // 2. Bug #16 + Req #33 + v1.0.21 Earlier Speed-Formula Camera Alerts!
+        // Formula: D_cam(v) = clamp(v_mps * 28, 350m, 900m); Section Speed Start Gate = min(1000m, max(500m, D_cam(v) + 100m)).
         let camSpeedMps = max(0.0, currentSpeedKmh / 3.6)
-        let dynamicCamDist = min(650.0, max(200.0, camSpeedMps * 20.0))
-        let sectionStartCamDist = max(350.0, dynamicCamDist)
+        let dynamicCamDist = min(900.0, max(350.0, camSpeedMps * 28.0))
+        let sectionStartCamDist = min(1000.0, max(500.0, dynamicCamDist + 100.0))
         let queryLookaheadDist = sectionStartCamDist
         let rawCams: [NKSpeedCameraAlert]
         if let snap = effectiveSnap {
@@ -1302,12 +1320,15 @@ public final class NavSessionController {
                 }
                 if let idx = matchedIdx {
                     activeRouteLinkIndex = idx
+                    // v1.0.21 Thermal Optimization: Pass only local forward slice (<= 65 links) across C++ bridge!
+                    let sliceEnd = min(route.linkIDs.count, idx + 65)
+                    let forwardSlice = Array(route.linkIDs[idx..<sliceEnd])
                     rawCams = await routingClient.approachingCamerasAlongRoute(
                         snappedLinkID: snap.globalLinkID,
                         snappedForwardSE: snap.snappedForwardSE,
                         fractionAlongLink: snap.fractionAlongLink,
-                        routeLinkIDs: route.linkIDs,
-                        startRouteIndex: idx,
+                        routeLinkIDs: forwardSlice,
+                        startRouteIndex: 0,
                         speedKmh: currentSpeedKmh,
                         lookaheadMeters: queryLookaheadDist
                     )
@@ -1761,7 +1782,7 @@ public final class NavSessionController {
         }
 
         let camBadge: String? = approachingCameras.first.flatMap { cam in
-            cam.distanceMeters <= 550 ? "\(cam.categoryLabel) \(Int(cam.distanceMeters))m" : nil
+            cam.distanceMeters <= dynamicCamDist ? "\(cam.categoryLabel) \(Int(cam.distanceMeters))m" : nil
         }
         NavLiveActivityController.shared.startOrUpdate(
             destination: destinationName,

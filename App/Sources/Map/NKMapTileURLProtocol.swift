@@ -71,7 +71,7 @@ public final class NKMapTileURLProtocol: URLProtocol, @unchecked Sendable {
             return
         }
 
-        let tileTask = Task(priority: .userInitiated) { [weak self] in
+        let tileTask = Task(priority: .utility) { [weak self] in
             let mvtData = await NKMapEngine.shared.vectorTileMvtData(z: z, x: x, y: y)
             if mvtData.isEmpty {
                 // Standard MapLibre / Mapbox HTTP 204 for empty ocean/rural tiles
@@ -101,7 +101,7 @@ public final class NKMapTileURLProtocol: URLProtocol, @unchecked Sendable {
         let headers = [
             "Content-Type": contentType,
             "Content-Length": "\(data.count)",
-            "Cache-Control": "max-age=300"
+            "Cache-Control": "max-age=3600"
         ]
         if let response = HTTPURLResponse(
             url: url,

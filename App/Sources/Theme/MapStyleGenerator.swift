@@ -18,14 +18,17 @@ public enum MapStyleGenerator {
         let park = isDark ? "#12352A" : "#BBF7D0"
         let roadSurface = isDark ? "#233552" : "#DCE3EC"
         let boundaryColor = isDark ? "#334155" : "#94A3B8"
-        let sectionZoneTint = isDark ? "#A855F7" : "#7E22CE"
+        let sectionZoneTint = isDark ? "#4C1D7A" : "#581C87"
+        let sectionZoneCasing = isDark ? "#2B0F47" : "#3B0764"
 
         let roadAlley = isDark ? "#26354D" : (highContrast ? "#CBD5E1" : "#FFFFFF")
         let roadLocal = isDark ? "#314563" : (highContrast ? "#E2E8F0" : "#FFFFFF")
         let roadUrban = isDark ? "#435D85" : "#FEF3C7"
         let roadArterial = isDark ? "#5C7EAD" : "#FDE68A"
-        let roadExpress = isDark ? "#38BDF8" : "#FB923C"
-        let roadFreeway = isDark ? "#34D399" : "#10B981"
+        let roadExpress = isDark ? "#17397A" : "#1D448A"
+        let roadExpressCasing = isDark ? "#0B1E42" : "#102854"
+        let roadFreeway = isDark ? "#153B2C" : "#1A4535"
+        let roadFreewayCasing = isDark ? "#081912" : "#0E291E"
         let roadCasing = isDark ? "#0E1729" : "#64748B"
 
         let bldColor = isDark ? "#1D2E4A" : "#CBD5E1"
@@ -190,21 +193,7 @@ public enum MapStyleGenerator {
                 ]
             ],
 
-            // --- Tier 2: Expressways, Viaducts & Interchanges (rank 1..2) — Item #4: Subtle muted translucent fill + butt caps (no joint circles!) ---
-            [
-                "id": "roads-expressway-core",
-                "type": "line",
-                "source": "nkmap",
-                "source-layer": "roads",
-                "minzoom": 6,
-                "filter": ["all", [">=", ["get", "rank"], 1], ["<=", ["get", "rank"], 2]],
-                "layout": ["line-cap": "butt", "line-join": "round"],
-                "paint": [
-                    "line-color": isDark ? "#47739E" : "#E69B5C",
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.5, 10, 3.0, 14, 6.6, 17, 11.4],
-                    "line-opacity": isDark ? 0.22 : 0.24
-                ]
-            ],
+            // --- Tier 2: Expressways, Viaducts & Interchanges (rank 1..2) — v1.0.21: Solid road mode in Deep Navy Blue ---
             [
                 "id": "roads-expressway-casing",
                 "type": "line",
@@ -212,30 +201,27 @@ public enum MapStyleGenerator {
                 "source-layer": "roads",
                 "minzoom": 6,
                 "filter": ["all", [">=", ["get", "rank"], 1], ["<=", ["get", "rank"], 2]],
-                "layout": ["line-cap": "butt", "line-join": "round"],
+                "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
-                    "line-color": isDark ? "#6E9BC2" : "#D98A46",
-                    "line-gap-width": ["interpolate", ["linear"], ["zoom"], 6, 1.5, 10, 3.0, 14, 6.6, 17, 11.4],
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 0.45, 10, 0.65, 14, 0.85, 17, 1.05],
-                    "line-opacity": isDark ? 0.44 : 0.48
+                    "line-color": roadExpressCasing,
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 2.2, 10, 4.2, 14, 8.6, 17, 14.0]
                 ]
             ],
-
-            // --- Tier 1: National Freeways (rank == 0) — Item #4: Subtle muted sage-green fill + butt caps (no end/joint circles!) ---
             [
-                "id": "roads-freeway-core",
+                "id": "roads-expressway-core",
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "roads",
-                "minzoom": 5,
-                "filter": ["==", ["get", "rank"], 0],
-                "layout": ["line-cap": "butt", "line-join": "round"],
+                "minzoom": 6,
+                "filter": ["all", [">=", ["get", "rank"], 1], ["<=", ["get", "rank"], 2]],
+                "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
-                    "line-color": isDark ? "#2F7A5E" : "#3AA678",
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 5, 1.9, 9, 3.6, 13, 6.8, 17, 12.6],
-                    "line-opacity": isDark ? 0.24 : 0.25
+                    "line-color": roadExpress,
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.4, 10, 2.8, 14, 6.4, 17, 11.2]
                 ]
             ],
+
+            // --- Tier 1: National Freeways (rank == 0) — v1.0.21: Solid road mode in Dark Ink-Green (墨綠色偏黑) ---
             [
                 "id": "roads-freeway-casing",
                 "type": "line",
@@ -243,12 +229,23 @@ public enum MapStyleGenerator {
                 "source-layer": "roads",
                 "minzoom": 5,
                 "filter": ["==", ["get", "rank"], 0],
-                "layout": ["line-cap": "butt", "line-join": "round"],
+                "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
-                    "line-color": isDark ? "#4EA082" : "#2D8A62",
-                    "line-gap-width": ["interpolate", ["linear"], ["zoom"], 5, 1.9, 9, 3.6, 13, 6.8, 17, 12.6],
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.5, 9, 0.75, 13, 0.95, 17, 1.15],
-                    "line-opacity": isDark ? 0.48 : 0.50
+                    "line-color": roadFreewayCasing,
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 5, 2.8, 9, 5.0, 13, 9.0, 17, 15.6]
+                ]
+            ],
+            [
+                "id": "roads-freeway-core",
+                "type": "line",
+                "source": "nkmap",
+                "source-layer": "roads",
+                "minzoom": 5,
+                "filter": ["==", ["get", "rank"], 0],
+                "layout": ["line-cap": "round", "line-join": "round"],
+                "paint": [
+                    "line-color": roadFreeway,
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 5, 1.8, 9, 3.6, 13, 6.8, 17, 12.6]
                 ]
             ],
 
@@ -267,7 +264,19 @@ public enum MapStyleGenerator {
                 ]
             ],
 
-            // --- Req #24 Fix: Directly recolor the exact Start-to-End road corridor (no wide halo mask!) ---
+            // --- Req #24 + v1.0.21: Directly recolor exact Start-to-End section speed corridor in Deep Purple ---
+            [
+                "id": "section-zones-road-casing",
+                "type": "line",
+                "source": "nkmap",
+                "source-layer": "section_zones",
+                "minzoom": 11,
+                "layout": ["line-cap": "butt", "line-join": "round"],
+                "paint": [
+                    "line-color": sectionZoneCasing,
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 11, 4.4, 14, 8.2, 17, 13.6]
+                ]
+            ],
             [
                 "id": "section-zones-road-color",
                 "type": "line",
@@ -277,8 +286,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "butt", "line-join": "round"],
                 "paint": [
                     "line-color": sectionZoneTint,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 11, 3.2, 14, 6.4, 17, 11.4],
-                    "line-opacity": 0.90
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 11, 3.2, 14, 6.4, 17, 11.4]
                 ]
             ],
 

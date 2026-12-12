@@ -411,7 +411,7 @@ public struct RoutePreviewOverlayView: View {
         if !catalog.isEmpty { return catalog }
         switch step.maneuver {
         case .depart: return "出發"
-        case .straight: return "直行"
+        case .straight: return "繼續行駛"
         case .slightRight: return "靠右行駛"
         case .turnRight: return "右轉"
         case .sharpRight: return "轉右後方"

@@ -29,7 +29,7 @@ public enum NKVoicePriority: Int, Sendable, Comparable {
     case p1Arrival = 1      // 抵達播報、終點接近提示
     case p2PreManeuver = 2  // 動作前播報、動作後改播之動作前、關鍵安全警示
     case p3Preview = 3      // 預告動作播報、一般測速照相預告
-    case p4PostManeuver = 4 // 動作後「直行 X 後…」距離＋下一動作播報、系統一般狀態
+    case p4PostManeuver = 4 // 動作後「繼續行駛 X 後…」距離＋下一動作播報、系統一般狀態
 
     public static func < (lhs: NKVoicePriority, rhs: NKVoicePriority) -> Bool {
         lhs.rawValue < rhs.rawValue
@@ -113,7 +113,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var activePlayer: AVAudioPlayer?
     @ObservationIgnored private var leadInPlayer: AVAudioPlayer?
     @ObservationIgnored private var chimePlayer: AVAudioPlayer?
-    @ObservationIgnored private let speechSynthesizer = AVSpeechSynthesizer()
+    @ObservationIgnored private var speechSynthesizer = AVSpeechSynthesizer()
+    @ObservationIgnored private var queueRunnerTask: Task<Void, Never>?
+    @ObservationIgnored private var utteranceWatchdogTask: Task<Void, Never>?
+    @ObservationIgnored private var deactivateSessionTask: Task<Void, Never>?
+    @ObservationIgnored private var sessionObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var isAudioSessionActive: Bool = false
 
     public static var voicePacksRootDirectory: URL {
         let dir = BackupManager.userDataDirectory.appendingPathComponent("VoicePacks", isDirectory: true)
@@ -134,7 +139,53 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
         super.init()
         speechSynthesizer.delegate = self
+        installAudioSessionObservers()
         reloadInstalledPacks()
+    }
+
+    private func installAudioSessionObservers() {
+        let nc = NotificationCenter.default
+        sessionObservers.append(nc.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            Task { @MainActor [weak self] in
+                guard let self, let typeVal,
+                      let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
+                if type == .began {
+                    self.isAudioSessionActive = false
+                    self.interruptCurrentPlaybackOnly()
+                } else if type == .ended {
+                    self.lastAppliedMixMode = nil
+                    self.recreateSpeechSynthesizer()
+                }
+            }
+        })
+        sessionObservers.append(nc.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isAudioSessionActive = false
+                self.lastAppliedMixMode = nil
+                self.interruptCurrentPlaybackOnly()
+                self.recreateSpeechSynthesizer()
+            }
+        })
+    }
+
+    private func recreateSpeechSynthesizer() {
+        speechSynthesizer.delegate = nil
+        if speechSynthesizer.isSpeaking {
+            speechSynthesizer.stopSpeaking(at: .immediate)
+        }
+        let fresh = AVSpeechSynthesizer()
+        fresh.delegate = self
+        speechSynthesizer = fresh
     }
 
     public func reloadInstalledPacks() {
@@ -338,7 +389,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         activeIsProtected = false
         promptQueue = items
         let epoch = playbackEpoch
-        Task { await playNextInQueue(needsBluetoothWakeLeadIn: true, expectedEpoch: epoch) }
+        queueRunnerTask?.cancel()
+        queueRunnerTask = Task { @MainActor [weak self] in
+            await self?.playNextInQueue(needsBluetoothWakeLeadIn: true, expectedEpoch: epoch)
+        }
     }
 
     /// Safety alerts (speed cameras, overspeed, section speed start/end):
@@ -376,7 +430,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         activeIsProtected = protected
         promptQueue = items
         let epoch = playbackEpoch
-        Task { await playNextInQueue(needsBluetoothWakeLeadIn: true, expectedEpoch: epoch) }
+        queueRunnerTask?.cancel()
+        queueRunnerTask = Task { @MainActor [weak self] in
+            await self?.playNextInQueue(needsBluetoothWakeLeadIn: true, expectedEpoch: epoch)
+        }
     }
 
     public func enqueuePrompt(slotID: UInt32, urgent: Bool = false) {
@@ -433,11 +490,15 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         chimePlayer?.delegate = nil
         chimePlayer?.stop()
         chimePlayer = nil
-        deactivateAudioSessionIfIdle()
+        scheduleDeactivateAudioSessionIfIdle()
     }
 
     private func interruptCurrentPlaybackOnly() {
         playbackEpoch &+= 1
+        queueRunnerTask?.cancel()
+        queueRunnerTask = nil
+        utteranceWatchdogTask?.cancel()
+        utteranceWatchdogTask = nil
         activeUtteranceID = nil
         promptQueue.removeAll()
         isPlayingQueue = false
@@ -488,7 +549,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             activePriority = nil
             activeIsSafetyAlert = false
             activeIsProtected = false
-            deactivateAudioSessionIfIdle()
+            scheduleDeactivateAudioSessionIfIdle()
             return
         }
         if promptQueue.isEmpty {
@@ -503,7 +564,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 activePriority = nil
                 activeIsSafetyAlert = false
                 activeIsProtected = false
-                deactivateAudioSessionIfIdle()
+                scheduleDeactivateAudioSessionIfIdle()
                 return
             }
         }
@@ -517,12 +578,15 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             leadInPlayer = try? AVAudioPlayer(data: silenceData)
             leadInPlayer?.play()
             try? await Task.sleep(nanoseconds: UInt64(bluetoothLeadInSilenceMs) * 1_000_000)
-            guard expectedEpoch == playbackEpoch, !isMuted else {
+            // v1.0.21 Critical Fix: If a newer epoch preempted us during lead-in sleep, EXIT IMMEDIATELY
+            // without touching isPlayingQueue / activePriority / AVAudioSession (which now belong to the new epoch)!
+            guard expectedEpoch == playbackEpoch else { return }
+            guard !isMuted else {
                 isPlayingQueue = false
                 activePriority = nil
                 activeIsSafetyAlert = false
                 activeIsProtected = false
-                deactivateAudioSessionIfIdle()
+                scheduleDeactivateAudioSessionIfIdle()
                 return
             }
         }
@@ -538,7 +602,20 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             utterance.pitchMultiplier = 1.0
             utterance.volume = targetVol
             utterance.postUtteranceDelay = pauseAfterSec
-            activeUtteranceID = ObjectIdentifier(utterance)
+            let uid = ObjectIdentifier(utterance)
+            activeUtteranceID = uid
+            // v1.0.21 Stuck-Synthesizer Watchdog: Recover automatically if iOS AVSpeechSynthesizer ever drops didFinish/didCancel!
+            utteranceWatchdogTask?.cancel()
+            let maxWaitSec = max(5.0, Double(phrase.count) * 0.45 + pauseAfterSec + 3.5)
+            utteranceWatchdogTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(maxWaitSec * 1_000_000_000))
+                guard let self, !Task.isCancelled,
+                      self.playbackEpoch == expectedEpoch,
+                      self.activeUtteranceID == uid else { return }
+                self.activeUtteranceID = nil
+                self.recreateSpeechSynthesizer()
+                await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
+            }
             speechSynthesizer.speak(utterance)
             return
 
@@ -559,7 +636,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         Task { @MainActor in
             if self.chimePlayer.map({ ObjectIdentifier($0) }) == finishedPlayerID {
                 self.chimePlayer = nil
-                self.deactivateAudioSessionIfIdle()
+                self.scheduleDeactivateAudioSessionIfIdle()
                 return
             }
             if self.activePlayer.map({ ObjectIdentifier($0) }) == finishedPlayerID {
@@ -567,13 +644,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             }
             guard !self.isMuted else {
                 self.isPlayingQueue = false
-                self.deactivateAudioSessionIfIdle()
+                self.scheduleDeactivateAudioSessionIfIdle()
                 return
             }
             if self.isPlayingQueue {
                 await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: self.playbackEpoch)
             } else {
-                self.deactivateAudioSessionIfIdle()
+                self.scheduleDeactivateAudioSessionIfIdle()
             }
         }
     }
@@ -583,11 +660,14 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         Task { @MainActor in
             guard self.activeUtteranceID == finishedID else { return }
             self.activeUtteranceID = nil
+            self.utteranceWatchdogTask?.cancel()
+            self.utteranceWatchdogTask = nil
             guard !self.isMuted else {
                 self.isPlayingQueue = false
                 self.activePriority = nil
                 self.activeIsSafetyAlert = false
-                self.deactivateAudioSessionIfIdle()
+                self.activeIsProtected = false
+                self.scheduleDeactivateAudioSessionIfIdle()
                 return
             }
             await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: self.playbackEpoch)
@@ -599,18 +679,23 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         Task { @MainActor in
             guard self.activeUtteranceID == cancelledID else { return }
             self.activeUtteranceID = nil
+            self.utteranceWatchdogTask?.cancel()
+            self.utteranceWatchdogTask = nil
             if !self.isMuted && !self.promptQueue.isEmpty && !self.isPlayingQueue {
                 await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: self.playbackEpoch)
             } else if self.promptQueue.isEmpty && !self.speechSynthesizer.isSpeaking {
                 self.isPlayingQueue = false
                 self.activePriority = nil
                 self.activeIsSafetyAlert = false
-                self.deactivateAudioSessionIfIdle()
+                self.activeIsProtected = false
+                self.scheduleDeactivateAudioSessionIfIdle()
             }
         }
     }
 
     private func activateAudioSession() {
+        deactivateSessionTask?.cancel()
+        deactivateSessionTask = nil
         let session = AVAudioSession.sharedInstance()
         if lastAppliedMixMode != musicMixMode {
             let mode: AVAudioSession.Mode
@@ -629,11 +714,26 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             try? session.setCategory(.playback, mode: mode, options: options)
             lastAppliedMixMode = musicMixMode
         }
-        try? session.setActive(true)
+        if !isAudioSessionActive {
+            try? session.setActive(true)
+            isAudioSessionActive = true
+        }
+    }
+
+    /// v1.0.21 Fix: Debounce AVAudioSession deactivation by 1.2s so back-to-back stop->start prompts
+    /// (e.g. ending/starting simulation) never yank CoreAudio mid-utterance and wedge AVSpeechSynthesizer!
+    private func scheduleDeactivateAudioSessionIfIdle() {
+        deactivateSessionTask?.cancel()
+        deactivateSessionTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard let self, !Task.isCancelled else { return }
+            self.deactivateAudioSessionIfIdle()
+        }
     }
 
     private func deactivateAudioSessionIfIdle() {
-        guard !isPlayingQueue,
+        guard isAudioSessionActive,
+              !isPlayingQueue,
               promptQueue.isEmpty,
               chimePlayer == nil,
               activePlayer == nil,
@@ -641,6 +741,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             return
         }
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        isAudioSessionActive = false
     }
 
     /// DEF-08 Fix: Synthesizes a 16kHz 16-bit mono RIFF WAVE buffer with `-65 dBFS` imperceptible

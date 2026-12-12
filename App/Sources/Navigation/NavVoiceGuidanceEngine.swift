@@ -652,14 +652,14 @@ public struct NavVoiceGuidanceEngine: Sendable {
         return tokens
     }
 
-    /// Section 5.3 Branch 3: Unified P4 post-maneuver & departure announcement (`直行 {L} 後，{動作}`)
+    /// Section 5.3 Branch 3: Unified P4 post-maneuver & departure announcement (`繼續行駛 {L} 後，{動作}`)
     public static func buildPostDistanceAnnouncement(
         step: NKVoiceGuidanceStep,
         remainingMeters: Double
     ) -> [NKVoiceToken] {
         let distStr = formatPostDistanceAfterText(forMeters: remainingMeters)
         var tokens: [NKVoiceToken] = [
-            NKVoiceToken(slotID: 800117, text: "直行", pauseAfter: false),
+            NKVoiceToken(slotID: 800117, text: "繼續行駛", pauseAfter: false),
             NKVoiceToken(slotID: nil, text: distStr, pauseAfter: true)
         ]
         if step.isDestination {
@@ -785,7 +785,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
         case .enterRoundabout:  return (200009, "進入圓環")
         case .enterTunnel:      return (500300, "進入隧道")
         case .arrive:           return (800301, "抵達目的地")
-        default:                return (900003, "繼續直行")
+        default:                return (900003, "繼續行駛")
         }
     }
 
@@ -805,18 +805,18 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
         if firstIdx == 0 {
             switch count {
-            case 1:  return total >= 3 ? (800201, "請靠最左側車道") : (400200, "請靠左側車道")
-            case 2:  return (800202, "請靠左側兩線道")
-            default: return (400200, "請靠左側車道")
+            case 1:  return total >= 3 ? (800201, "請行駛最左側車道") : (400200, "請行駛左側車道")
+            case 2:  return (800202, "請行駛左側兩車道")
+            default: return (400200, "請行駛左側車道")
             }
         } else if lastIdx == total - 1 {
             switch count {
-            case 1:  return total >= 3 ? (800203, "請靠最右側車道") : (400100, "請靠右側車道")
-            case 2:  return (800204, "請靠右側兩線道")
-            default: return (400100, "請靠右側車道")
+            case 1:  return total >= 3 ? (800203, "請行駛最右側車道") : (400100, "請行駛右側車道")
+            case 2:  return (800204, "請行駛右側兩車道")
+            default: return (400100, "請行駛右側車道")
             }
         } else {
-            return count >= 2 ? (800206, "請靠中間兩線道") : (800205, "請靠中間車道")
+            return count >= 2 ? (800206, "請行駛中間兩車道") : (800205, "請行駛中間車道")
         }
     }
 
