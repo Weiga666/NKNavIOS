@@ -680,22 +680,25 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
         private func updateCameraRippleAnimation(on mapView: MLNMapView, now: CFTimeInterval) {
             guard let style = mapView.style else { return }
-            let p1 = (now * 0.65).truncatingRemainder(dividingBy: 1.0)
-            let p2 = (p1 + 0.5).truncatingRemainder(dividingBy: 1.0)
+            // Calm 2.25s period with 3 staggered smooth water waves (zero backwards shrinking!)
+            let basePhase = (now * 0.44).truncatingRemainder(dividingBy: 1.0)
+            let layerIDs = ["nk-cam-ripple-0", "nk-cam-ripple-1", "nk-cam-ripple-2"]
 
-            func applyWave(_ layerID: String, phase p: Double) {
-                guard let layer = style.layer(withIdentifier: layerID) as? MLNCircleStyleLayer else { return }
-                let easeOut = 1.0 - pow(1.0 - p, 2.0)
-                let radius = 13.5 + 24.5 * easeOut
-                let strokeW = max(1.1, 3.2 - 1.9 * p)
-                let strokeOp = pow(max(0.0, 1.0 - p), 1.75) * 0.88
+            for (idx, layerID) in layerIDs.enumerated() {
+                guard let layer = style.layer(withIdentifier: layerID) as? MLNCircleStyleLayer else { continue }
+                let p = (basePhase + Double(idx) / 3.0).truncatingRemainder(dividingBy: 1.0)
+                // Smooth cubic ease-out expansion from right behind the 30px icon edge (12pt -> 40pt)
+                let easeOut = 1.0 - pow(1.0 - p, 2.3)
+                let radius = 12.0 + 28.0 * easeOut
+                // Organic water ripple envelope: gentle bloom-in over first 16%, silky dissipation over remaining 84%
+                let fadeIn = min(1.0, p / 0.16)
+                let fadeOut = pow(max(0.0, 1.0 - p), 2.0)
+                let strokeOp = fadeIn * fadeOut * 0.78
+                let strokeW = max(0.85, 2.5 * (1.0 - 0.62 * p))
                 layer.circleRadius = NSExpression(forConstantValue: radius)
                 layer.circleStrokeWidth = NSExpression(forConstantValue: strokeW)
                 layer.circleStrokeOpacity = NSExpression(forConstantValue: strokeOp)
             }
-
-            applyWave("nk-cam-ripple-inner", phase: p1)
-            applyWave("nk-cam-ripple-outer", phase: p2)
         }
 
         func updatePreviewCameraIfNeeded(on mapView: MLNMapView) {
@@ -1250,17 +1253,15 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 moveLayer("nk-route-core", below: anchor)
             }
 
-            // Item #1 (v1.0.19): Water-ripple rings radiate AROUND & BELOW speed-cameras-symbol so the camera icon stays crisp!
-            if style.layer(withIdentifier: "speed-cameras-symbol") != nil {
-                moveLayer("nk-cam-ripple-outer", below: "speed-cameras-symbol")
-                moveLayer("nk-cam-ripple-inner", below: "speed-cameras-symbol")
-            }
-
-            // Destination pin sits ABOVE speed-cameras-symbol / traffic-lights-symbol
+            // Item #5 (v1.0.20): Concentric 3-wave water ripples + pixel-aligned active camera icon ABOVE speed-cameras-symbol!
             let enforcementTopAnchor: String? = ["speed-cameras-symbol", "traffic-lights-symbol", "road-labels"]
                 .first(where: { style.layer(withIdentifier: $0) != nil })
             if let anchor = enforcementTopAnchor {
-                moveLayer("nk-dest-layer", above: anchor)
+                moveLayer("nk-cam-ripple-2", above: anchor)
+                moveLayer("nk-cam-ripple-1", above: "nk-cam-ripple-2")
+                moveLayer("nk-cam-ripple-0", above: "nk-cam-ripple-1")
+                moveLayer("nk-cam-active-icon", above: "nk-cam-ripple-0")
+                moveLayer("nk-dest-layer", above: "nk-cam-active-icon")
             }
 
             // Vehicle location puck ALWAYS renders topmost on the map!
@@ -1317,20 +1318,28 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 }
             }
 
-            // 2. Item #1 (v1.0.19): Concentric Water-Ripple Rings around Approaching Speed Cameras & Tech Enforcement!
+            // 2. Item #5 (v1.0.20): Pixel-Exact Concentric 3-Wave Water Ripples + Centered Icon on the EXACT same source!
             let camIDs = parent.approachingCameras.map(\.id)
             if force || camIDs != renderedCameraIDs {
                 renderedCameraIDs = camIDs
                 let features: [MLNPointFeature] = parent.approachingCameras.map { alert in
                     let f = MLNPointFeature()
                     f.coordinate = alert.coordinate
+                    let iconImg: String = {
+                        switch alert.category {
+                        case 2: return "nk-icon-camera-section"
+                        case 3, 6, 7: return "nk-icon-camera-redlight"
+                        default: return "nk-icon-camera-fixed"
+                        }
+                    }()
                     f.attributes = [
                         "camera_id": NSNumber(value: alert.id),
                         "category": NSNumber(value: alert.category),
                         "cam_type": NSNumber(value: alert.camType),
                         "speed_limit": NSNumber(value: alert.speedLimitKmh),
                         "extra_length": NSNumber(value: alert.extraZoneLengthMeters),
-                        "road_name": alert.roadName
+                        "road_name": alert.roadName,
+                        "icon_name": iconImg
                     ]
                     return f
                 }
@@ -1343,35 +1352,45 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                     }
                 }()
                 let collection = MLNShapeCollectionFeature(shapes: features)
+                let rippleIDs = ["nk-cam-ripple-2", "nk-cam-ripple-1", "nk-cam-ripple-0"]
                 if let camSrc = style.source(withIdentifier: "nk-cam-src") as? MLNShapeSource {
                     camSrc.shape = collection
-                    if let inner = style.layer(withIdentifier: "nk-cam-ripple-inner") as? MLNCircleStyleLayer {
-                        inner.circleStrokeColor = NSExpression(forConstantValue: rippleColor)
-                    }
-                    if let outer = style.layer(withIdentifier: "nk-cam-ripple-outer") as? MLNCircleStyleLayer {
-                        outer.circleStrokeColor = NSExpression(forConstantValue: rippleColor)
+                    for rid in rippleIDs {
+                        if let layer = style.layer(withIdentifier: rid) as? MLNCircleStyleLayer {
+                            layer.circleStrokeColor = NSExpression(forConstantValue: rippleColor)
+                        }
                     }
                 } else {
                     let camSrc = MLNShapeSource(identifier: "nk-cam-src", shape: collection, options: nil)
                     style.addSource(camSrc)
 
-                    let outer = MLNCircleStyleLayer(identifier: "nk-cam-ripple-outer", source: camSrc)
-                    outer.circleRadius = NSExpression(forConstantValue: 26.0)
-                    outer.circleColor = NSExpression(forConstantValue: UIColor.clear)
-                    outer.circleOpacity = NSExpression(forConstantValue: 0.0)
-                    outer.circleStrokeWidth = NSExpression(forConstantValue: 2.0)
-                    outer.circleStrokeColor = NSExpression(forConstantValue: rippleColor)
-                    outer.circleStrokeOpacity = NSExpression(forConstantValue: 0.45)
-                    style.addLayer(outer)
+                    let zeroTransition = MLNTransition(duration: 0, delay: 0)
+                    for rid in rippleIDs {
+                        let ring = MLNCircleStyleLayer(identifier: rid, source: camSrc)
+                        ring.circleRadius = NSExpression(forConstantValue: 14.0)
+                        ring.circleColor = NSExpression(forConstantValue: UIColor.clear)
+                        ring.circleOpacity = NSExpression(forConstantValue: 0.0)
+                        ring.circleStrokeWidth = NSExpression(forConstantValue: 2.2)
+                        ring.circleStrokeColor = NSExpression(forConstantValue: rippleColor)
+                        ring.circleStrokeOpacity = NSExpression(forConstantValue: 0.0)
+                        ring.circlePitchAlignment = NSExpression(forConstantValue: "viewport")
+                        ring.circleRadiusTransition = zeroTransition
+                        ring.circleStrokeWidthTransition = zeroTransition
+                        ring.circleStrokeOpacityTransition = zeroTransition
+                        style.addLayer(ring)
+                    }
 
-                    let inner = MLNCircleStyleLayer(identifier: "nk-cam-ripple-inner", source: camSrc)
-                    inner.circleRadius = NSExpression(forConstantValue: 16.0)
-                    inner.circleColor = NSExpression(forConstantValue: UIColor.clear)
-                    inner.circleOpacity = NSExpression(forConstantValue: 0.0)
-                    inner.circleStrokeWidth = NSExpression(forConstantValue: 3.0)
-                    inner.circleStrokeColor = NSExpression(forConstantValue: rippleColor)
-                    inner.circleStrokeOpacity = NSExpression(forConstantValue: 0.85)
-                    style.addLayer(inner)
+                    // Draw the approaching camera icon on the EXACT same source & coordinate above the 3 rings
+                    // so the water ripples are mathematically guaranteed to be pixel-exact concentric circles!
+                    let activeIcon = MLNSymbolStyleLayer(identifier: "nk-cam-active-icon", source: camSrc)
+                    activeIcon.iconImageName = NSExpression(forKeyPath: "icon_name")
+                    activeIcon.iconAnchor = NSExpression(forConstantValue: "center")
+                    activeIcon.iconPitchAlignment = NSExpression(forConstantValue: "viewport")
+                    activeIcon.iconRotationAlignment = NSExpression(forConstantValue: "viewport")
+                    activeIcon.iconScale = NSExpression(forConstantValue: 1.0)
+                    activeIcon.iconAllowsOverlap = NSExpression(forConstantValue: true)
+                    activeIcon.iconIgnoresPlacement = NSExpression(forConstantValue: true)
+                    style.addLayer(activeIcon)
 
                     enforceOverlayZOrder(in: style)
                 }
@@ -1400,7 +1419,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             let hitRect = CGRect(x: pt.x - 16, y: pt.y - 16, width: 32, height: 32)
             let features = mapView.visibleFeatures(
                 in: hitRect,
-                styleLayerIdentifiers: Set(["nk-cam-ripple-inner", "speed-cameras-symbol"])
+                styleLayerIdentifiers: Set(["nk-cam-active-icon", "speed-cameras-symbol"])
             )
             if let feature = features.first {
                 let attrs = feature.attributes

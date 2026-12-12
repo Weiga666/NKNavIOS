@@ -285,7 +285,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             if !part.isEmpty {
                 currentClause.append(part)
                 if token.pauseAfter && idx < tokens.count - 1 {
-                    let delay: Double = (token.slotID == 800116) ? 0.16 : 0.24
+                    let delay: Double = (token.slotID == 800116) ? 0.12 : 0.24
                     flushClause(pauseAfterSec: delay)
                 }
             }

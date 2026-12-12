@@ -189,12 +189,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
             let category = classifyCategory(maneuver: st.maneuver, voiceCode: st.voiceSemanticCode)
             let isDest = (category == .destination)
-            // Bug #56 Fix: Check the INCOMING approach step's FRC and elevation (not the outgoing ramp's elevation!),
-            // so turning at a surface traffic light directly onto an elevated ramp ALWAYS keeps `atSignal = true`!
-            let approachFRC: UInt8 = (idx > 0) ? route.steps[idx - 1].roadFRC : st.roadFRC
-            let approachElevated: Bool = (idx > 0) ? route.steps[idx - 1].isElevated : st.isElevated
-            let onSurfaceApproach = (approachFRC >= 2) && !approachElevated
-            let atSignal = !isDest && st.hasTrafficLight && onSurfaceApproach && category != .facilityOrSpecial
+            // Item #7 (v1.0.20) Fix: Trust C++ `st.hasTrafficLight` directly (which checks ACTUAL incoming link `prev_cl`,
+            // NOT `route.steps[idx - 1]` which could be a viaduct exit 500m ago!) so surface signals NEVER drop "在紅綠燈"!
+            let atSignal = !isDest && st.hasTrafficLight && category != .facilityOrSpecial
 
             let (actionSlot, actionText) = actionTokenInfo(for: st)
             let laneInfo = laneTokenInfo(laneCount: st.laneCount, mask: st.recommendedLaneMask)
@@ -501,7 +498,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
         return next.distanceFromPrevMeters >= 5.0 && next.distanceFromPrevMeters < dCloseMeters
     }
 
-    /// Bug #69 Helper: Appends roundabout exit number / fast-slow lane wording for roundabout steps.
+    /// Bug #69 & Item #2 (v1.0.20) Helper: Appends roundabout exit number / fast-slow lane wording with explicit 「然後」.
     private static func actionTokens(for step: NKVoiceGuidanceStep) -> [NKVoiceToken] {
         if step.actionSlotID == 200009 && step.roundaboutExitNumber > 0 {
             var toks: [NKVoiceToken] = [
@@ -509,6 +506,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 NKVoiceToken(slotID: nil, text: "在第 \(step.roundaboutExitNumber) 個出口駛離", pauseAfter: step.laneEntryText != nil)
             ]
             if let entryText = step.laneEntryText {
+                toks.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: true))
                 toks.append(NKVoiceToken(slotID: step.laneEntrySlotID, text: entryText, pauseAfter: false))
             }
             return toks
@@ -518,6 +516,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 NKVoiceToken(slotID: 200010, text: "請離開圓環", pauseAfter: step.laneEntryText != nil)
             ]
             if let entryText = step.laneEntryText {
+                toks.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: true))
                 toks.append(NKVoiceToken(slotID: step.laneEntrySlotID, text: entryText, pauseAfter: false))
             }
             return toks
@@ -572,7 +571,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 if let last = tokens.popLast() {
                     tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
-                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: false))
+                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: true))
                 tokens.append(contentsOf: buildPreAnnouncement(
                     step: next,
                     nextStep: nil,
@@ -583,7 +582,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 if let last = tokens.popLast() {
                     tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
-                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: false))
+                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: true))
                 tokens.append(NKVoiceToken(slotID: step.laneEntrySlotID, text: entryText, pauseAfter: false))
             }
         }
@@ -635,7 +634,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 if let last = tokens.popLast() {
                     tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
-                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: false))
+                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: true))
                 tokens.append(contentsOf: buildPreAnnouncement(
                     step: next,
                     nextStep: nil,
@@ -646,7 +645,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 if let last = tokens.popLast() {
                     tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
-                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: false))
+                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: true))
                 tokens.append(NKVoiceToken(slotID: step.laneEntrySlotID, text: entryText, pauseAfter: false))
             }
         }
@@ -765,6 +764,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
     public static func actionTokenInfo(for step: NKRouteStep) -> (UInt32, String) {
         let code = step.voiceSemanticCode
+        // Item #6 (v1.0.20): Standalone fast/slow parallel lane shift speaks "靠左進入快車道" / "靠右進入慢車道"
+        if code == 500504 { return (500504, "靠左進入快車道") }
+        if code == 500505 { return (500505, "靠右進入慢車道") }
         let fromCatalog = NKVoiceSlotCatalog.defaultText(for: code)
         if !fromCatalog.isEmpty {
             return (code, fromCatalog)

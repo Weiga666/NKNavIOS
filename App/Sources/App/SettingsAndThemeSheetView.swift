@@ -170,11 +170,9 @@ private struct NavAlertSettingsSubView: View {
                 Toggle(isOn: $theme.enableSectionSpeedAlerts) {
                     Label("區間測速提醒", systemImage: "gauge.with.dots.needle.67percent")
                 }
-                Picker("提前提醒距離", selection: $theme.cameraAlertDistanceMeters) {
-                    Text("400 公尺").tag(400)
-                    Text("600 公尺（推薦）").tag(600)
-                    Text("850 公尺").tag(850)
-                }
+                Text("提醒距離一律依車速動態公式自動計算（200m–650m，區間起點至少 350m）。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
             Section("超速與複雜路口輔助") {

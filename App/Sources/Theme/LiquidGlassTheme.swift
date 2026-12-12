@@ -129,7 +129,6 @@ public final class ThemeManager {
     public var enableRerouteVoicePrompt: Bool { didSet { persist() } }     // Req #26: Default OFF; user can opt in
     public var enableOverspeedWarning: Bool { didSet { persist() } }
     public var overspeedToleranceKmh: Int { didSet { persist() } }         // 0, 5, 10 km/h
-    public var cameraAlertDistanceMeters: Int { didSet { persist() } }     // 400, 600, 850 m
     // New Req #16: Selectable Performance Mode (powerSaver / balanced / highRefresh)
     public var performanceMode: NKPerformanceMode { didSet { persist() } }
 
@@ -167,8 +166,6 @@ public final class ThemeManager {
         // New Req #9: Default overspeed grace tolerance is +10 km/h (Taiwan enforcement tolerance)
         let tol = UserDefaults.standard.object(forKey: "nknav.alert.overspeedToleranceV2") as? Int ?? 10
         self.overspeedToleranceKmh = tol
-        let dist = UserDefaults.standard.object(forKey: "nknav.alert.cameraDistance") as? Int ?? 600
-        self.cameraAlertDistanceMeters = dist > 0 ? dist : 600
         self.performanceMode = UserDefaults.standard.string(forKey: "nknav.perf.mode")
             .flatMap(NKPerformanceMode.init(rawValue:)) ?? .balanced
     }
@@ -233,7 +230,6 @@ public final class ThemeManager {
         UserDefaults.standard.set(enableOverspeedWarning, forKey: "nknav.alert.overspeedWarning")
         UserDefaults.standard.set(overspeedToleranceKmh, forKey: "nknav.alert.overspeedTolerance")
         UserDefaults.standard.set(overspeedToleranceKmh, forKey: "nknav.alert.overspeedToleranceV2")
-        UserDefaults.standard.set(cameraAlertDistanceMeters, forKey: "nknav.alert.cameraDistance")
         UserDefaults.standard.set(performanceMode.rawValue, forKey: "nknav.perf.mode")
     }
 }

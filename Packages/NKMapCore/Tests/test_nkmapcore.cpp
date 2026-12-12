@@ -1047,6 +1047,114 @@ int main(int argc, char** argv) {
                   << ", YongyuanxDehe(0x08='車輛未禮讓行人')=" << (found_yongyuan_ped ? "YES" : "NO") << "\n";
     }
 
+    // ------------------------------------------------------------------------
+    // 18. v1.0.20 Regression Suite (Items #1, #4, #6, #7)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[18] v1.0.20 Regression Suite:\n";
+
+        // Item #1a: Dunhua S Sec 2 Fast Lane South -> Dunhua S Entry Ramp (Keelung Viaduct) turns right
+        // alongside Keelung Rd surface (+21 deg vs +48 deg) -> MUST emit EnterRampLeft (500522 靠左上匝道), NOT 500511!
+        RouteOptions dh_opts{VehicleType::Car};
+        dh_opts.has_origin_heading = true;
+        dh_opts.origin_heading_deg = 180.0;
+        const auto r_dh_ramp = ctx.calculateRoute({121.5489, 25.0285}, {121.5150, 24.9950}, dh_opts);
+        CHECK_MSG(r_dh_ramp.success, "Dunhua S Fast -> Dunhua Entry Ramp route failed!");
+        bool dh_ramp_left = false;
+        bool dh_ramp_wrong_right = false;
+        for (const auto& st : r_dh_ramp.steps) {
+            if (st.road_name.find("\xE6\x95\xA6\xE5\x8C\x96\xE5\x8D\x97\xE8\xB7\xAF\xE5\x85\xA5\xE5\x8F\xA3\xE5\x8C\x9D\xE9\x81\x93") != std::string::npos) {
+                if (st.voice_semantic_code == 500522u && st.maneuver == ManeuverType::EnterRampLeft) {
+                    dh_ramp_left = true;
+                }
+                if (st.voice_semantic_code == 500511u) {
+                    dh_ramp_wrong_right = true;
+                }
+            }
+        }
+        CHECK_MSG(dh_ramp_left, "Dunhua S Fast -> Dunhua Entry Ramp must emit EnterRampLeft (500522 靠左上匝道)!");
+        CHECK_MSG(!dh_ramp_wrong_right, "Dunhua S Fast -> Dunhua Entry Ramp must NOT emit 500511 (靠右上匝道)!");
+
+        // Item #1b: Heping E Sec 2 -> Jianguo S -> Xinyi Entry Ramp (Jianguo Viaduct) (LaneCon lc=4, lm=1)
+        // MUST also emit EnterRampLeft (500522 靠左上匝道), NOT 500511!
+        const auto r_jg = ctx.calculateRoute({121.5440, 25.0258}, {121.5375, 25.0550}, {VehicleType::Car});
+        CHECK_MSG(r_jg.success, "Heping -> Jianguo Viaduct route failed!");
+        bool jg_saw_left_ramp = false;
+        bool jg_saw_wrong_right_ramp = false;
+        for (const auto& st : r_jg.steps) {
+            if (st.road_name.find("\xE4\xBF\xA1\xE7\xBE\xA9\xE8\xB7\xAF\xE5\x85\xA5\xE5\x8F\xA3\xE5\x8C\x9D\xE9\x81\x93") != std::string::npos) {
+                if (st.voice_semantic_code == 500522u && st.maneuver == ManeuverType::EnterRampLeft) {
+                    jg_saw_left_ramp = true;
+                }
+                if (st.voice_semantic_code == 500511u) {
+                    jg_saw_wrong_right_ramp = true;
+                }
+            }
+        }
+        CHECK_MSG(jg_saw_left_ramp, "Jianguo Viaduct Xinyi Entry Ramp must emit EnterRampLeft (500522)!");
+        CHECK_MSG(!jg_saw_wrong_right_ramp, "Jianguo Viaduct Xinyi Entry Ramp must NOT emit 500511!");
+
+        // Item #4: Renai Sec 4 West -> Renai Circle -> Dunhua S Rd South must count Exit #3 (NOT Exit #2)!
+        const auto r_rb3 = ctx.calculateRoute({121.5525, 25.0377}, {121.5489, 25.0300}, {VehicleType::Car});
+        CHECK_MSG(r_rb3.success, "Renai W -> Renai Circle -> Dunhua S South route failed!");
+        uint8_t rb3_exit = 0;
+        bool rb3_exit_step = false;
+        for (const auto& st : r_rb3.steps) {
+            if (st.maneuver == ManeuverType::EnterRoundabout) {
+                rb3_exit = st.roundabout_exit_number;
+            }
+            if (st.is_roundabout_exit && st.voice_semantic_code == 200010u) {
+                rb3_exit_step = true;
+            }
+        }
+        CHECK_MSG(rb3_exit == 3, "Renai W -> Renai Circle -> Dunhua S South must be Exit #3!");
+        CHECK_MSG(rb3_exit_step, "Renai Circle route must emit exit step 200010!");
+
+        // Item #6: Slow <-> Fast lane shifts on Dunhua & Renai must emit clean 500504/500505 (no TurnLeft+TurnRight pair!)
+        const auto checkNoCounterTurnLaneShift = [](const RouteResult& r, const char* label) -> bool {
+            for (size_t i = 0; i + 1 < r.steps.size(); ++i) {
+                const auto& a = r.steps[i];
+                const auto& b = r.steps[i + 1];
+                const bool a_lr = (a.maneuver == ManeuverType::TurnLeft || a.maneuver == ManeuverType::TurnRight);
+                const bool b_lr = (b.maneuver == ManeuverType::TurnLeft || b.maneuver == ManeuverType::TurnRight);
+                if (a_lr && b_lr && a.maneuver != b.maneuver &&
+                    !a.road_name.empty() && a.road_name == b.road_name &&
+                    b.distance_m <= 120.0) {
+                    std::cerr << "    [FAIL] " << label << " counter-turn on same road '" << a.road_name
+                              << "' dist=" << b.distance_m << "\n";
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        const auto r_slow_to_fast = ctx.calculateRoute({121.5490, 25.0255}, {121.5375, 25.0480}, {VehicleType::Car});
+        CHECK_MSG(r_slow_to_fast.success, "Dunhua S Slow -> Fast route failed!");
+        bool saw_500504 = false;
+        for (const auto& st : r_slow_to_fast.steps) {
+            if (st.voice_semantic_code == 500504u) saw_500504 = true;
+        }
+        CHECK_MSG(saw_500504, "Dunhua S slow->fast shift must emit 500504 (靠左進入快車道)!");
+        CHECK_MSG(checkNoCounterTurnLaneShift(r_slow_to_fast, "Dunhua S slow->fast"),
+                  "Dunhua S slow->fast shift must not emit counter-turn pair!");
+
+        const auto r_fast_to_slow = ctx.calculateRoute({121.5489, 25.0355}, {121.5375, 25.0250}, {VehicleType::Car});
+        CHECK_MSG(r_fast_to_slow.success, "Renai Fast -> Slow route failed!");
+        bool saw_500505 = false;
+        for (const auto& st : r_fast_to_slow.steps) {
+            if (st.voice_semantic_code == 500505u) saw_500505 = true;
+        }
+        CHECK_MSG(saw_500505, "Renai fast->slow shift must emit 500505 (靠右進入慢車道)!");
+        CHECK_MSG(checkNoCounterTurnLaneShift(r_fast_to_slow, "Renai fast->slow"),
+                  "Renai fast->slow shift must not emit counter-turn pair!");
+
+        std::cout << "    - [Item #1] DunhuaFast->Ramp500522=" << (dh_ramp_left ? "YES" : "NO")
+                  << ", JianguoXinyiRamp500522=" << (jg_saw_left_ramp ? "YES" : "NO") << "\n"
+                  << "    - [Item #4] Renai W -> Dunhua S South roundabout exit=" << static_cast<int>(rb3_exit) << "\n"
+                  << "    - [Item #6] Slow->Fast 500504=" << (saw_500504 ? "YES" : "NO")
+                  << ", Fast->Slow 500505=" << (saw_500505 ? "YES" : "NO") << "\n";
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";

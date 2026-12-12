@@ -130,7 +130,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             trafficLightsAheadCount: { _ in 1 }
         )
         XCTAssertEqual(emA?.priority, .p2PreManeuver)
-        XCTAssertEqual(emA?.renderedDefaultText, "在紅綠燈左轉，然後前方路口右轉")
+        XCTAssertEqual(emA?.renderedDefaultText, "在紅綠燈左轉，然後，前方路口右轉")
         XCTAssertEqual(engine.state, .waitComplete)
 
         // Complete A -> advances to B (60m < D_close): POST_MANEUVER substitutes P2 chaining B -> C and skips PRE_MANEUVER!
@@ -140,7 +140,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             trafficLightsAheadCount: { _ in 0 }
         )
         XCTAssertEqual(emB?.priority, .p2PreManeuver)
-        XCTAssertEqual(emB?.renderedDefaultText, "前方路口右轉，然後在紅綠燈左轉")
+        XCTAssertEqual(emB?.renderedDefaultText, "前方路口右轉，然後，在紅綠燈左轉")
         XCTAssertEqual(engine.state, .waitComplete)
         XCTAssertTrue(engine.steps[1].preAnnounced)
 
@@ -238,7 +238,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             priority: .p2PreManeuver,
             tokens: NavVoiceGuidanceEngine.buildPreAnnouncement(step: turnRight, nextStep: enterExpy, dCloseMeters: 100)
         )
-        XCTAssertEqual(s16Pre.renderedDefaultText, "在紅綠燈右轉，然後前方進入快速道路")
+        XCTAssertEqual(s16Pre.renderedDefaultText, "在紅綠燈右轉，然後，前方進入快速道路")
     }
 
     /// S12 & S13: Destination side prompt + arrival P1.
@@ -257,7 +257,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             currentRouteStepIndex: 1,
             trafficLightsAheadCount: { _ in 1 }
         )
-        XCTAssertEqual(emTurn?.renderedDefaultText, "在紅綠燈右轉，然後抵達目的地")
+        XCTAssertEqual(emTurn?.renderedDefaultText, "在紅綠燈右轉，然後，抵達目的地")
 
         // Complete turn -> 45m to destination (< D_close, > 30m): P1 approaching side prompt
         let emApproach = engine.evaluateWithCurrentSpeed(
@@ -295,7 +295,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
                 step: enterRb, nextStep: nil, remainingMeters: 200, nearPreviousSignal: false, dCloseMeters: 70
             )
         )
-        XCTAssertEqual(rbPreview.renderedDefaultText, "前方 200 公尺，進入圓環，在第 2 個出口駛離，進入慢車道")
+        XCTAssertEqual(rbPreview.renderedDefaultText, "前方 200 公尺，進入圓環，在第 2 個出口駛離，然後，進入慢車道")
 
         // Bug #69: Approaching exit inside roundabout
         let exitRb = makeStep(
@@ -309,7 +309,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             priority: .p2PreManeuver,
             tokens: NavVoiceGuidanceEngine.buildPreAnnouncement(step: exitRb, nextStep: nil, dCloseMeters: 70)
         )
-        XCTAssertEqual(rbExitPre.renderedDefaultText, "請離開圓環，進入慢車道")
+        XCTAssertEqual(rbExitPre.renderedDefaultText, "請離開圓環，然後，進入慢車道")
 
         // Req #22: Dual-signal when too close (< 35m) to 1st light switches to direct signal prompt
         let sigStep = makeStep(routeIdx: 1, distFromPrev: 320, atSignal: true, actionSlot: 900001, actionText: "右轉")
@@ -336,6 +336,6 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             trafficLightsAheadCount: { _ in 1 }
         )
         XCTAssertEqual(emChain?.priority, .p2PreManeuver)
-        XCTAssertEqual(emChain?.renderedDefaultText, "在紅綠燈右轉，然後前方路口左轉")
+        XCTAssertEqual(emChain?.renderedDefaultText, "在紅綠燈右轉，然後，前方路口左轉")
     }
 }

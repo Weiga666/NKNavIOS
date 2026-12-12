@@ -336,6 +336,10 @@ public enum MapStyleGenerator {
                         "nk-icon-camera-fixed"
                     ],
                     "icon-size": ["interpolate", ["linear"], ["zoom"], 15, 0.78, 17, 1.0],
+                    "icon-anchor": "center",
+                    "icon-offset": [0, 0],
+                    "icon-pitch-alignment": "viewport",
+                    "icon-rotation-alignment": "viewport",
                     "icon-allow-overlap": true,
                     "text-field": ["get", "label"],
                     "text-font": ["Noto Sans Regular"],

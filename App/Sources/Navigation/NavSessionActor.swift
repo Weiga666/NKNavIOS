@@ -1280,8 +1280,12 @@ public final class NavSessionController {
             }
         }
 
-        // 2. Bug #16 + New Req #3: Strictly Road-Link & Direction-Bound Camera Alerts filtered by user settings!
-        let maxCamDist = Double(max(200, themeManager.cameraAlertDistanceMeters))
+        // 2. Bug #16 + Req #33 (v1.0.20): Strictly Road-Link & Direction-Bound Camera Alerts using pure speed formula!
+        // Formula: D_cam(v) = clamp(v_mps * 20, 200m, 650m); Section Speed Start Gate = max(350m, D_cam(v)).
+        let camSpeedMps = max(0.0, currentSpeedKmh / 3.6)
+        let dynamicCamDist = min(650.0, max(200.0, camSpeedMps * 20.0))
+        let sectionStartCamDist = max(350.0, dynamicCamDist)
+        let queryLookaheadDist = sectionStartCamDist
         let rawCams: [NKSpeedCameraAlert]
         if let snap = effectiveSnap {
             if driveMode == .activeNavigation, let route = activeRoute, !route.linkIDs.isEmpty {
@@ -1305,7 +1309,7 @@ public final class NavSessionController {
                         routeLinkIDs: route.linkIDs,
                         startRouteIndex: idx,
                         speedKmh: currentSpeedKmh,
-                        lookaheadMeters: maxCamDist
+                        lookaheadMeters: queryLookaheadDist
                     )
                 } else {
                     rawCams = await routingClient.approachingCamerasOnRoad(
@@ -1313,7 +1317,7 @@ public final class NavSessionController {
                         snappedForwardSE: snap.snappedForwardSE,
                         fractionAlongLink: snap.fractionAlongLink,
                         speedKmh: currentSpeedKmh,
-                        lookaheadMeters: maxCamDist
+                        lookaheadMeters: queryLookaheadDist
                     )
                 }
             } else {
@@ -1322,7 +1326,7 @@ public final class NavSessionController {
                     snappedForwardSE: snap.snappedForwardSE,
                     fractionAlongLink: snap.fractionAlongLink,
                     speedKmh: currentSpeedKmh,
-                    lookaheadMeters: maxCamDist
+                    lookaheadMeters: queryLookaheadDist
                 )
             }
         } else {
@@ -1331,7 +1335,8 @@ public final class NavSessionController {
 
         let cams = rawCams.filter { cam in
             // Bug #43/#44: camType == 5 (Section Speed END gate) is tracked internally by updateSectionSpeedZoneMonitor
-            guard cam.camType != 5, cam.distanceMeters <= maxCamDist else { return false }
+            let camDistCap = (cam.camType == 4) ? sectionStartCamDist : dynamicCamDist
+            guard cam.camType != 5, cam.distanceMeters <= camDistCap else { return false }
             switch cam.category {
             case 2:
                 return themeManager.enableSectionSpeedAlerts
@@ -1367,15 +1372,13 @@ public final class NavSessionController {
             }
         }
 
-        // Bug #63 + Item #5 Strict Enforcement Spec:
-        // 1. Surface roads cap spoken enforcement lookahead to <= 320m (highways use maxCamDist).
+        // Bug #63 + Req #30 + Req #33 Strict Enforcement Spec:
+        // 1. Distance threshold is 100% formula-driven: D_cam(v) = clamp(v * 20, 200m, 650m); Section Speed Start = max(350m, D_cam(v)).
         // 2. STRICT POST-MANEUVER BARRIER: If ANY camera (fixed, mobile, red-light, tech enforcement, or section speed)
         //    is located PAST the next actionable maneuver (turn / ramp entry / ramp exit / U-turn / roundabout),
         //    it MUST NOT be announced until that maneuver is completed!
         // 3. STRICT ONCE-PER-CAMERA-ID: Every camera ID may only be spoken ONCE (`announcedCameraCoords[cam.id] == nil`).
         // 4. After completing a maneuver, wait until post-maneuver navigation speech finishes before announcing post-turn cameras.
-        let isHighwayCorridor = isOnElevatedRoad || currentLaneLabel == "快速道路" || !currentRouteNumber.isEmpty
-        let spokenCamMaxDist = isHighwayCorridor ? maxCamDist : min(maxCamDist, 320.0)
         let upcomingActionRawDistanceLimit: Double? = {
             guard driveMode == .activeNavigation,
                   let route = activeRoute,
@@ -1407,7 +1410,7 @@ public final class NavSessionController {
                     if activeSectionSpeedZone != nil && cam.camType == 4 {
                         return false
                     }
-                    let camLimitDist = (cam.camType == 4) ? maxCamDist : spokenCamMaxDist
+                    let camLimitDist = (cam.camType == 4) ? sectionStartCamDist : dynamicCamDist
                     guard cam.distanceMeters <= camLimitDist else { return false }
                     // Item #5 Strict Post-Turn Barrier: NEVER announce ANY enforcement camera located past the next turn/ramp!
                     if let turnLim = upcomingActionRawDistanceLimit, cam.distanceMeters > turnLim {
@@ -1418,7 +1421,7 @@ public final class NavSessionController {
             }
 
             if let nearestCam = targetCam,
-               nearestCam.distanceMeters <= ((nearestCam.camType == 4) ? maxCamDist : spokenCamMaxDist),
+               nearestCam.distanceMeters <= ((nearestCam.camType == 4) ? sectionStartCamDist : dynamicCamDist),
                Self.shouldSpeakEnforcementAlert(for: nearestCam, snap: effectiveSnap) {
                 let tol = Double(themeManager.overspeedToleranceKmh)
                 let exceedsWithTol = nearestCam.speedLimitKmh > 0 &&
