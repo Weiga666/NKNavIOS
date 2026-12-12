@@ -20,7 +20,7 @@ public struct NKCustomVoicePackManifest: Identifiable, Codable, Sendable, Equata
 
 private enum NKQueuedAudioItem: Equatable {
     case customFile(URL)
-    case speech(String)
+    case speech(String, Double) // (phrase, postUtteranceDelaySeconds)
 }
 
 /// Section 6 Voice Priority Arbitration (P1 Highest -> P4 Lowest).
@@ -36,9 +36,11 @@ public enum NKVoicePriority: Int, Sendable, Comparable {
     }
 }
 
-private struct NKPendingSafetyUtterance {
+private struct NKPendingUtterance {
     let items: [NKQueuedAudioItem]
     let priority: NKVoicePriority
+    let isSafety: Bool
+    let isProtected: Bool
 }
 
 /// Bug #50 Fix: Configurable background music behavior during navigation voice prompts.
@@ -82,16 +84,29 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             lastAppliedMixMode = nil
         }
     }
+    /// Bug #50 Fix: Wide voice volume scaling (0.1...1.0) + loud clarity boost mode (`voiceLoudnessBoost`).
     public var voiceVolume: Double {
         didSet { UserDefaults.standard.set(voiceVolume, forKey: "nknav.voice.volume") }
     }
+    public var voiceLoudnessBoost: Bool {
+        didSet {
+            UserDefaults.standard.set(voiceLoudnessBoost, forKey: "nknav.voice.loudnessBoost")
+            lastAppliedMixMode = nil
+        }
+    }
     public var isMuted: Bool = false
+
+    /// Bug #63 Helper: True while speaking a `POST_MANEUVER` (P4) navigation announcement so post-turn cameras wait cleanly.
+    public var isSpeakingNavigationPostManeuver: Bool {
+        (isPlayingQueue || speechSynthesizer.isSpeaking) && !activeIsSafetyAlert && activePriority == .p4PostManeuver
+    }
 
     @ObservationIgnored private var promptQueue: [NKQueuedAudioItem] = []
     @ObservationIgnored private var isPlayingQueue: Bool = false
     @ObservationIgnored private var activePriority: NKVoicePriority?
     @ObservationIgnored private var activeIsSafetyAlert: Bool = false
-    @ObservationIgnored private var pendingSafetyAlert: NKPendingSafetyUtterance?
+    @ObservationIgnored private var activeIsProtected: Bool = false
+    @ObservationIgnored private var pendingFollowUp: NKPendingUtterance?
     @ObservationIgnored private var playbackEpoch: UInt64 = 0
     @ObservationIgnored private var activeUtteranceID: ObjectIdentifier?
     @ObservationIgnored private var lastAppliedMixMode: NKNavigationMusicMixMode?
@@ -112,7 +127,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         self.musicMixMode = UserDefaults.standard.string(forKey: "nknav.voice.musicMixMode")
             .flatMap(NKNavigationMusicMixMode.init(rawValue:)) ?? .duckMusic
         let savedVol = UserDefaults.standard.object(forKey: "nknav.voice.volume") as? Double
-        self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.2, savedVol!)) : 0.85
+        self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.1, savedVol!)) : 1.0
+        self.voiceLoudnessBoost = UserDefaults.standard.object(forKey: "nknav.voice.loudnessBoost") as? Bool ?? true
         if let savedStr = UserDefaults.standard.string(forKey: "nknav.voice.activePackID") {
             self.activePackID = UUID(uuidString: savedStr)
         }
@@ -236,54 +252,52 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     // MARK: - TTS-First Voice Pack Resolution + P1–P4 Priority Preemption Engine
 
     /// Resolves ordered `NKVoiceToken` segments into playable items:
-    /// - If the active custom voice pack has a user-recorded/imported file for `token.slotID`, plays that file.
-    /// - Otherwise falls back to native zh-TW TTS, automatically merging consecutive TTS tokens into a single
-    ///   natural utterance so default playback has smooth prosody with zero choppy pauses.
+    /// - Custom recorded/imported clip plays whenever `pack.slotFiles[slotID]` exists.
+    /// - Bug #74 Fix: Default TTS splits cleanly at `pauseAfter == true` clause boundaries with rhythmic
+    ///   `postUtteranceDelay` (0.22s) so TTS speaks with the same crisp, readable pauses as recorded voice packs!
     private func resolveTokensToItems(_ tokens: [NKVoiceToken]) -> [NKQueuedAudioItem] {
         let activePack = activePackID.flatMap { id in installedPacks.first(where: { $0.id == id }) }
         var resolved: [NKQueuedAudioItem] = []
-        var ttsBuffer: [(text: String, pauseAfter: Bool)] = []
+        var currentClause = ""
 
-        func flushTTS() {
-            guard !ttsBuffer.isEmpty else { return }
-            var out = ""
-            for (idx, part) in ttsBuffer.enumerated() {
-                let clean = part.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !clean.isEmpty else { continue }
-                out.append(clean)
-                if part.pauseAfter && idx < ttsBuffer.count - 1 && !clean.hasSuffix("，") {
-                    out.append("，")
-                }
-            }
-            ttsBuffer.removeAll()
-            let finalStr = out.replacingOccurrences(of: "，，", with: "，")
-            if !finalStr.isEmpty {
-                resolved.append(.speech(finalStr))
+        func flushClause(pauseAfterSec: Double) {
+            let clean = currentClause
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "，，", with: "，")
+            currentClause = ""
+            if !clean.isEmpty {
+                resolved.append(.speech(clean, pauseAfterSec))
             }
         }
 
-        for token in tokens {
+        for (idx, token) in tokens.enumerated() {
             if let slotID = token.slotID,
                let pack = activePack,
                let relFile = pack.slotFiles[slotID] {
                 let fileURL = folderURL(for: pack.id).appendingPathComponent(relFile)
                 if FileManager.default.fileExists(atPath: fileURL.path) {
-                    flushTTS()
+                    flushClause(pauseAfterSec: 0.08)
                     resolved.append(.customFile(fileURL))
                     continue
                 }
             }
-            if !token.text.isEmpty {
-                ttsBuffer.append((token.text, token.pauseAfter))
+            let part = token.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !part.isEmpty {
+                currentClause.append(part)
+                if token.pauseAfter && idx < tokens.count - 1 {
+                    let delay: Double = (token.slotID == 800116) ? 0.16 : 0.24
+                    flushClause(pauseAfterSec: delay)
+                }
             }
         }
-        flushTTS()
+        flushClause(pauseAfterSec: 0.0)
         return resolved
     }
 
     /// Section 6 Navigation Priority Arbitration (Strict No-FIFO Preemption & Drop):
     /// - P1: Immediately interrupts any lower-priority audio.
-    /// - P2: Interrupts P3/P4 or replaces an active P2; dropped if P1 is playing.
+    /// - P2: Interrupts P3/P4 or replaces an active P2; if a protected section-speed gate is finishing,
+    ///       defers cleanly behind it instead of eating it (Bug #54); dropped if P1 is playing.
     /// - P3: Interrupts P4; dropped immediately if P1/P2/P3 is playing.
     /// - P4: Dropped immediately if any voice is currently playing.
     public func enqueueNavigationTokens(_ tokens: [NKVoiceToken], priority: NKVoicePriority) {
@@ -293,6 +307,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
         let currentlyBusy = isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil
         if currentlyBusy, let currentP = activePriority {
+            if activeIsProtected && priority != .p1Arrival {
+                // Bug #54 Fix: Never let P2/P3 eat an active protected section-speed start/end announcement!
+                if priority <= .p2PreManeuver {
+                    pendingFollowUp = NKPendingUtterance(items: items, priority: priority, isSafety: false, isProtected: false)
+                }
+                return
+            }
             switch priority {
             case .p1Arrival:
                 break // P1 always preempts
@@ -314,28 +335,37 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
         activePriority = priority
         activeIsSafetyAlert = false
+        activeIsProtected = false
         promptQueue = items
         let epoch = playbackEpoch
         Task { await playNextInQueue(needsBluetoothWakeLeadIn: true, expectedEpoch: epoch) }
     }
 
     /// Safety alerts (speed cameras, overspeed, section speed start/end):
-    /// - Immediately preempts low-priority P3/P4 navigation chatter when critical (`<= .p2PreManeuver`).
-    /// - Never builds a stale FIFO backlog; if P1/P2 navigation is speaking, keeps only the single latest safety alert
-    ///   to play immediately after the maneuver prompt finishes.
-    public func enqueueSafetyTokens(_ tokens: [NKVoiceToken], priority: NKVoicePriority = .p3Preview) {
+    /// - Bug #53/#54 Fix: `protected == true` (Section Speed Start / End gates) cannot be overwritten by
+    ///   ordinary overspeed or navigation P2/P3, and preempts non-protected P3/P4 immediately.
+    public func enqueueSafetyTokens(
+        _ tokens: [NKVoiceToken],
+        priority: NKVoicePriority = .p3Preview,
+        protected: Bool = false
+    ) {
         guard !isMuted else { return }
         let items = resolveTokensToItems(tokens)
         guard !items.isEmpty else { return }
 
         let currentlyBusy = isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil
         if currentlyBusy, let currentP = activePriority {
-            if !activeIsSafetyAlert && priority <= .p2PreManeuver && currentP > .p2PreManeuver {
+            if protected && !activeIsProtected && currentP > .p1Arrival {
+                interruptCurrentPlaybackOnly()
+            } else if !activeIsSafetyAlert && !activeIsProtected && priority <= .p2PreManeuver && currentP > .p2PreManeuver {
                 interruptCurrentPlaybackOnly()
             } else {
-                // Keep at most 1 latest safety alert so critical speed/section warnings are not silently lost
-                if pendingSafetyAlert == nil || priority <= pendingSafetyAlert!.priority {
-                    pendingSafetyAlert = NKPendingSafetyUtterance(items: items, priority: priority)
+                // Keep at most 1 follow-up; never let a non-protected alert overwrite a protected one!
+                if let existing = pendingFollowUp, existing.isProtected && !protected {
+                    return
+                }
+                if pendingFollowUp == nil || protected || priority <= pendingFollowUp!.priority {
+                    pendingFollowUp = NKPendingUtterance(items: items, priority: priority, isSafety: true, isProtected: protected)
                 }
                 return
             }
@@ -343,6 +373,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
         activePriority = priority
         activeIsSafetyAlert = true
+        activeIsProtected = protected
         promptQueue = items
         let epoch = playbackEpoch
         Task { await playNextInQueue(needsBluetoothWakeLeadIn: true, expectedEpoch: epoch) }
@@ -397,7 +428,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     public func stopAllPlayback() {
-        pendingSafetyAlert = nil
+        pendingFollowUp = nil
         interruptCurrentPlaybackOnly()
         chimePlayer?.delegate = nil
         chimePlayer?.stop()
@@ -412,6 +443,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         isPlayingQueue = false
         activePriority = nil
         activeIsSafetyAlert = false
+        activeIsProtected = false
         leadInPlayer?.stop()
         leadInPlayer = nil
         activePlayer?.delegate = nil
@@ -429,7 +461,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         guard !text.isEmpty else { return }
         activePriority = .p2PreManeuver
         activeIsSafetyAlert = false
-        promptQueue = [.speech(text)]
+        activeIsProtected = false
+        promptQueue = [.speech(text, 0.0)]
         let epoch = playbackEpoch
         await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: epoch)
     }
@@ -454,19 +487,22 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             isPlayingQueue = false
             activePriority = nil
             activeIsSafetyAlert = false
+            activeIsProtected = false
             deactivateAudioSessionIfIdle()
             return
         }
         if promptQueue.isEmpty {
-            if let deferred = pendingSafetyAlert {
-                pendingSafetyAlert = nil
+            if let deferred = pendingFollowUp {
+                pendingFollowUp = nil
                 activePriority = deferred.priority
-                activeIsSafetyAlert = true
+                activeIsSafetyAlert = deferred.isSafety
+                activeIsProtected = deferred.isProtected
                 promptQueue = deferred.items
             } else {
                 isPlayingQueue = false
                 activePriority = nil
                 activeIsSafetyAlert = false
+                activeIsProtected = false
                 deactivateAudioSessionIfIdle()
                 return
             }
@@ -485,19 +521,23 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 isPlayingQueue = false
                 activePriority = nil
                 activeIsSafetyAlert = false
+                activeIsProtected = false
                 deactivateAudioSessionIfIdle()
                 return
             }
         }
 
-        let targetVol = Float(min(1.0, max(0.2, voiceVolume)))
+        // Bug #50 Fix: Wide perceptual volume curve (pow 0.65 so mid-to-high stays punchy, low truly quiets)
+        let clampedVol = min(1.0, max(0.1, voiceVolume))
+        let targetVol = Float(voiceLoudnessBoost ? max(clampedVol, pow(clampedVol, 0.55)) : clampedVol)
         switch nextItem {
-        case .speech(let phrase):
+        case .speech(let phrase, let pauseAfterSec):
             let utterance = AVSpeechUtterance(string: phrase)
             utterance.voice = AVSpeechSynthesisVoice(language: "zh-TW")
-            utterance.rate = 0.52
+            utterance.rate = voiceLoudnessBoost ? 0.50 : 0.52
             utterance.pitchMultiplier = 1.0
             utterance.volume = targetVol
+            utterance.postUtteranceDelay = pauseAfterSec
             activeUtteranceID = ObjectIdentifier(utterance)
             speechSynthesizer.speak(utterance)
             return
@@ -580,8 +620,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 mode = .voicePrompt
                 options = [.duckOthers, .allowBluetoothA2DP]
             case .mixWithMusic:
-                mode = .default
-                options = [.mixWithOthers, .allowBluetoothA2DP]
+                mode = voiceLoudnessBoost ? .voicePrompt : .default
+                options = voiceLoudnessBoost ? [.duckOthers, .allowBluetoothA2DP] : [.mixWithOthers, .allowBluetoothA2DP]
             case .pauseSpokenAudio:
                 mode = .spokenAudio
                 options = [.interruptSpokenAudioAndMixWithOthers, .allowBluetoothA2DP]

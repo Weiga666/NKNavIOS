@@ -126,6 +126,7 @@ public final class ThemeManager {
     public var enableSectionSpeedAlerts: Bool { didSet { persist() } }
     public var enableJunctionRealViewPopup: Bool { didSet { persist() } }
     public var enableVoiceGuidance: Bool { didSet { persist() } }
+    public var enableRerouteVoicePrompt: Bool { didSet { persist() } }     // Req #26: Default OFF; user can opt in
     public var enableOverspeedWarning: Bool { didSet { persist() } }
     public var overspeedToleranceKmh: Int { didSet { persist() } }         // 0, 5, 10 km/h
     public var cameraAlertDistanceMeters: Int { didSet { persist() } }     // 400, 600, 850 m
@@ -161,6 +162,7 @@ public final class ThemeManager {
         self.enableSectionSpeedAlerts = UserDefaults.standard.object(forKey: "nknav.alert.sectionSpeed") as? Bool ?? true
         self.enableJunctionRealViewPopup = UserDefaults.standard.object(forKey: "nknav.alert.junctionPopup") as? Bool ?? true
         self.enableVoiceGuidance = UserDefaults.standard.object(forKey: "nknav.alert.voiceGuidance") as? Bool ?? true
+        self.enableRerouteVoicePrompt = UserDefaults.standard.object(forKey: "nknav.alert.rerouteVoice") as? Bool ?? false
         self.enableOverspeedWarning = UserDefaults.standard.object(forKey: "nknav.alert.overspeedWarning") as? Bool ?? true
         // New Req #9: Default overspeed grace tolerance is +10 km/h (Taiwan enforcement tolerance)
         let tol = UserDefaults.standard.object(forKey: "nknav.alert.overspeedToleranceV2") as? Int ?? 10
@@ -227,6 +229,7 @@ public final class ThemeManager {
         UserDefaults.standard.set(enableSectionSpeedAlerts, forKey: "nknav.alert.sectionSpeed")
         UserDefaults.standard.set(enableJunctionRealViewPopup, forKey: "nknav.alert.junctionPopup")
         UserDefaults.standard.set(enableVoiceGuidance, forKey: "nknav.alert.voiceGuidance")
+        UserDefaults.standard.set(enableRerouteVoicePrompt, forKey: "nknav.alert.rerouteVoice")
         UserDefaults.standard.set(enableOverspeedWarning, forKey: "nknav.alert.overspeedWarning")
         UserDefaults.standard.set(overspeedToleranceKmh, forKey: "nknav.alert.overspeedTolerance")
         UserDefaults.standard.set(overspeedToleranceKmh, forKey: "nknav.alert.overspeedToleranceV2")

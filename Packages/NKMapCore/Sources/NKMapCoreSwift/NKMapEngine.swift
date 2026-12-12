@@ -191,6 +191,8 @@ public struct NKRouteStep: Identifiable, Sendable {
     public let entersFastLane: Bool
     public let entersSlowLane: Bool
     public let isFirstIntersectionAfterSignal: Bool
+    public let roundaboutExitNumber: UInt8
+    public let isRoundaboutExit: Bool
 
     public init(
         maneuver: NKManeuverKind,
@@ -210,7 +212,9 @@ public struct NKRouteStep: Identifiable, Sendable {
         recommendedLaneMask: UInt8 = 0,
         entersFastLane: Bool = false,
         entersSlowLane: Bool = false,
-        isFirstIntersectionAfterSignal: Bool = false
+        isFirstIntersectionAfterSignal: Bool = false,
+        roundaboutExitNumber: UInt8 = 0,
+        isRoundaboutExit: Bool = false
     ) {
         self.maneuver = maneuver
         self.roadName = roadName
@@ -230,6 +234,8 @@ public struct NKRouteStep: Identifiable, Sendable {
         self.entersFastLane = entersFastLane
         self.entersSlowLane = entersSlowLane
         self.isFirstIntersectionAfterSignal = isFirstIntersectionAfterSignal
+        self.roundaboutExitNumber = roundaboutExitNumber
+        self.isRoundaboutExit = isRoundaboutExit
     }
 }
 
@@ -407,8 +413,9 @@ public struct NKSpeedCameraAlert: Identifiable, Sendable {
 
     public var categoryLabel: String {
         switch category {
-        case 2: return "區間測速"
+        case 2: return camType == 5 ? "區間終點" : "區間測速"
         case 3: return "闖紅燈測速"
+        case 7: return "闖紅燈照相"
         case 6: return "科技執法"
         case 1: return "常有取締"
         default: return speedLimitKmh > 0 ? "固定測速" : "科技執法"
@@ -480,12 +487,23 @@ public struct NKEnforcementDetailItem: Identifiable, Sendable, Equatable {
 
     public var title: String {
         switch category {
-        case 2: return "區間測速路段"
-        case 3: return "闖紅燈與越線測速"
-        case 6: return "科技執法設備"
-        case 1: return "常有移動式取締"
-        default: return speedLimitKmh > 0 ? "固定式測速照相" : "道路違規監測科技執法"
+        case 2: return camType == 5 ? "區間測速終點門架" : "區間測速起點門架"
+        case 3: return "闖紅燈兼測速照相"
+        case 7: return "闖紅燈照相"
+        case 6: return Self.inferredTechEnforcementTitle(roadName: roadName)
+        case 1: return "常有流動測速取締"
+        default: return speedLimitKmh > 0 ? "固定式測速照相" : "科技執法監測點"
         }
+    }
+
+    private static func inferredTechEnforcementTitle(roadName: String) -> String {
+        if roadName.contains("國道") || roadName.contains("快速") || roadName.contains("高架") || roadName.contains("交流道") || roadName.contains("匝道") {
+            return "高快速道路科技執法（跨槽化線／禁行／插隊）"
+        }
+        if roadName.contains("隧道") || roadName.contains("橋") {
+            return "橋梁／隧道科技執法（跨雙白線／禁行車種）"
+        }
+        return "路口多功能科技執法"
     }
 
     public init(
@@ -513,7 +531,8 @@ public struct NKEnforcementDetailItem: Identifiable, Sendable, Equatable {
             category: category,
             camType: camType,
             speedLimitKmh: speedLimitKmh,
-            zoneLengthMeters: zoneLengthMeters
+            zoneLengthMeters: zoneLengthMeters,
+            roadName: roadName
         )
     }
 
@@ -521,7 +540,8 @@ public struct NKEnforcementDetailItem: Identifiable, Sendable, Equatable {
         category: UInt8,
         camType: UInt8,
         speedLimitKmh: Int,
-        zoneLengthMeters: Int
+        zoneLengthMeters: Int,
+        roadName: String = ""
     ) -> String {
         if category == 2 || camType == 4 || camType == 5 {
             if zoneLengthMeters > 0 {
@@ -529,13 +549,22 @@ public struct NKEnforcementDetailItem: Identifiable, Sendable, Equatable {
             }
             return "區間平均車速執法起訖門架，計算通過起迄點之平均時速。"
         }
+        if category == 7 || camType == 2 {
+            return "固定式闖紅燈與越線停等自動化照相取締點（無測速功能），路口切勿搶黃燈與超越停止線。"
+        }
         if category == 3 || camType == 3 {
             return speedLimitKmh > 0
-                ? "固定式闖紅燈及超速雙向感應取締（路口切勿搶黃燈與超越停止線）。"
+                ? "固定式闖紅燈兼測速照相（速限 \(speedLimitKmh) km/h），同時偵測超速、闖紅燈與越線。"
                 : "路口闖紅燈、越線停等自動化照相取締點。"
         }
         if category == 6 || camType == 6 || speedLimitKmh == 0 {
-            return "AI 科技執法監測：自動辨識未禮讓行人、未依標誌標線轉彎、跨雙白線、違規停車等動態違規。"
+            if roadName.contains("國道") || roadName.contains("快速") || roadName.contains("高架") || roadName.contains("交流道") || roadName.contains("匝道") {
+                return "高快速道路／匝道 AI 科技執法：重點取締跨越雙白實線與槽化線、出口插隊、行駛路肩或禁行車種（離線圖資未細分單桿子項）。"
+            }
+            if roadName.contains("隧道") || roadName.contains("橋") {
+                return "橋梁／隧道 AI 科技執法：重點取締任意變換車道跨越雙白線、違規行駛禁行車道或未開大燈（離線圖資未細分單桿子項）。"
+            }
+            return "市區路口 AI 多功能科技執法：重點取締未禮讓行人、未依標誌標線轉彎、跨越雙白線、佔用停等區或違規停車（離線圖資未細分單桿子項）。"
         }
         if category == 1 {
             return "常有警政移動式三腳架或巡邏測速取締熱區，請依速限平穩行駛。"
@@ -1127,7 +1156,9 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                 recommendedLaneMask: st.recommended_lane_mask,
                 entersFastLane: st.enters_fast_lane,
                 entersSlowLane: st.enters_slow_lane,
-                isFirstIntersectionAfterSignal: st.is_first_intersection_after_signal
+                isFirstIntersectionAfterSignal: st.is_first_intersection_after_signal,
+                roundaboutExitNumber: st.roundabout_exit_number,
+                isRoundaboutExit: st.is_roundabout_exit
             ))
         }
 

@@ -168,7 +168,7 @@ RoadSnapResult NKMapContext::snapLocationWithContext(
             res.is_elevated = lnk.isElevated();
             res.is_tunnel = lnk.isTunnel();
 
-            // Item #5 Enhancement: Explicit lane / facility badge (快車道 / 慢車道 / 高架道路 / 地下道 / 隧道 / 橋下平面)
+            // Item #5 + Bug #70 Fix: Distinguish Expressway (frc==1 快速道路) vs Urban Viaduct (frc>=2 && elevated 高架道路)
             if (lnk.isFastLane()) {
                 res.lane_label = "快車道";
             } else if (lnk.isSlowLane()) {
@@ -177,7 +177,9 @@ RoadSnapResult NKMapContext::snapLocationWithContext(
                 res.lane_label = "隧道";
             } else if (lnk.isUnderpass()) {
                 res.lane_label = "地下道";
-            } else if (lnk.isElevated()) {
+            } else if (lnk.frc == 1) {
+                res.lane_label = "快速道路";
+            } else if (lnk.frc >= 2 && lnk.isElevated()) {
                 res.lane_label = "高架道路";
             } else if (lnk.rawFacilityCode() == 10) {
                 res.lane_label = "橋下平面";
@@ -282,15 +284,17 @@ std::vector<ApproachingCameraAlert> convertNetCamerasToAlerts(
         rec.global_link_id = m.camera.global_link_id;
         rec.end_camera_id = m.camera.end_camera_id;
         rec.road_name = m.camera.road_name;
-        // Map net.camera cam_type (b12) cleanly to unified NKNav camera categories:
-        //   b12==4 -> category 2 (True Section Speed Start 區間測速起點)
-        //   b12==3 -> category 3 (Red-Light + Speed 闖紅燈測速)
-        //   b12==6 -> category 6 (Tech / Red-Light Enforcement 科技執法)
-        //   b12==1 -> category 1 (Frequent / Mobile Speed Trap 常有取締)
-        //   b12==0,2 -> category 5 (Fixed Speed Camera 固定測速)
+        // Bug #60 Fix: Map net.camera cam_type (b12) cleanly to unified NKNav camera categories:
+        //   b12==4,5 -> category 2 (True Section Speed Start/End 區間測速起訖)
+        //   b12==3   -> category 3 (Red-Light + Speed 闖紅燈兼測速)
+        //   b12==2   -> category 7 (Pure Red-Light Camera 闖紅燈照相, spd==0)
+        //   b12==6   -> category 6 (AI Tech Enforcement 科技執法)
+        //   b12==1   -> category 1 (Frequent / Mobile Speed Trap 常有流動測速)
+        //   b12==0   -> category 5 (Fixed Speed Camera 固定式測速)
         switch (m.camera.cam_type) {
-            case 4: rec.category = 2; break;
+            case 4: case 5: rec.category = 2; break;
             case 3: rec.category = 3; break;
+            case 2: rec.category = 7; break;
             case 6: rec.category = 6; break;
             case 1: rec.category = 1; break;
             default: rec.category = 5; break;
@@ -352,6 +356,9 @@ SpeedCameraRecord NKMapContext::getCameraById(int32_t camera_id) const {
                 break;
             case 3:
                 out.category = 3;
+                break;
+            case 2:
+                out.category = 7;
                 break;
             case 6:
                 out.category = 6;

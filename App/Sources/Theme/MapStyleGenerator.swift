@@ -162,18 +162,18 @@ public enum MapStyleGenerator {
                 ]
             ],
 
-            // --- Tier 3: Major Arterials & Provincial/County Highways (rank 3..5) ---
+            // --- Tier 3: Major Arterials & Provincial/County Highways (rank 3..5) — Bug #64: stay visible when zoomed out (minzoom 7) ---
             [
                 "id": "roads-arterial-casing",
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "roads",
-                "minzoom": 10,
+                "minzoom": 7,
                 "filter": ["all", [">=", ["get", "rank"], 3], ["<=", ["get", "rank"], 5]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 10, 2.4, 12, 4.4, 14, 7.6, 17, 13.0]
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 7, 1.2, 10, 2.4, 12, 4.4, 14, 7.6, 17, 13.0]
                 ]
             ],
             [
@@ -181,29 +181,16 @@ public enum MapStyleGenerator {
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "roads",
-                "minzoom": 10,
+                "minzoom": 7,
                 "filter": ["all", [">=", ["get", "rank"], 3], ["<=", ["get", "rank"], 5]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadArterial,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 10, 1.6, 12, 3.0, 14, 5.8, 17, 10.4]
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 7, 0.8, 10, 1.6, 12, 3.0, 14, 5.8, 17, 10.4]
                 ]
             ],
 
-            // --- Tier 2: Expressways, Viaducts & Interchanges (rank 1..2) ---
-            [
-                "id": "roads-expressway-casing",
-                "type": "line",
-                "source": "nkmap",
-                "source-layer": "roads",
-                "minzoom": 6,
-                "filter": ["all", [">=", ["get", "rank"], 1], ["<=", ["get", "rank"], 2]],
-                "layout": ["line-cap": "round", "line-join": "round"],
-                "paint": [
-                    "line-color": roadCasing,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 2.2, 10, 4.4, 14, 9.2, 17, 15.0]
-                ]
-            ],
+            // --- Tier 2: Expressways, Viaducts & Interchanges (rank 1..2) — Req #23: True translucent fill + crisp thin border ---
             [
                 "id": "roads-expressway-core",
                 "type": "line",
@@ -214,24 +201,27 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadExpress,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.5, 10, 3.2, 14, 7.0, 17, 12.2]
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.6, 10, 3.2, 14, 7.0, 17, 12.0],
+                    "line-opacity": 0.46
                 ]
             ],
-
-            // --- Tier 1: National Freeways (rank == 0) — Bold & Prominent at EVERY Zoom Level! ---
             [
-                "id": "roads-freeway-casing",
+                "id": "roads-expressway-casing",
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "roads",
-                "minzoom": 5,
-                "filter": ["==", ["get", "rank"], 0],
+                "minzoom": 6,
+                "filter": ["all", [">=", ["get", "rank"], 1], ["<=", ["get", "rank"], 2]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
-                    "line-color": roadCasing,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 5, 3.0, 9, 5.4, 13, 9.5, 17, 16.5]
+                    "line-color": isDark ? "#7DD3FC" : "#EA580C",
+                    "line-gap-width": ["interpolate", ["linear"], ["zoom"], 6, 1.6, 10, 3.2, 14, 7.0, 17, 12.0],
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 0.5, 10, 0.8, 14, 1.1, 17, 1.4],
+                    "line-opacity": 0.90
                 ]
             ],
+
+            // --- Tier 1: National Freeways (rank == 0) — Req #23: True translucent fill + crisp thin border at every zoom! ---
             [
                 "id": "roads-freeway-core",
                 "type": "line",
@@ -242,7 +232,23 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadFreeway,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 5, 2.0, 9, 4.0, 13, 7.2, 17, 13.5]
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 5, 2.0, 9, 3.8, 13, 7.2, 17, 13.2],
+                    "line-opacity": 0.46
+                ]
+            ],
+            [
+                "id": "roads-freeway-casing",
+                "type": "line",
+                "source": "nkmap",
+                "source-layer": "roads",
+                "minzoom": 5,
+                "filter": ["==", ["get", "rank"], 0],
+                "layout": ["line-cap": "round", "line-join": "round"],
+                "paint": [
+                    "line-color": isDark ? "#6EE7B7" : "#047857",
+                    "line-gap-width": ["interpolate", ["linear"], ["zoom"], 5, 2.0, 9, 3.8, 13, 7.2, 17, 13.2],
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.6, 9, 0.9, 13, 1.2, 17, 1.5],
+                    "line-opacity": 0.92
                 ]
             ],
 
@@ -261,32 +267,18 @@ public enum MapStyleGenerator {
                 ]
             ],
 
-            // --- Bug #35 + Item #11: Translucent Underlay for Section Speed Corridors ABOVE 3D buildings/route & BELOW road-labels ---
+            // --- Req #24 Fix: Directly recolor the exact Start-to-End road corridor (no wide halo mask!) ---
             [
-                "id": "section-zones-underlay-halo",
+                "id": "section-zones-road-color",
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "section_zones",
                 "minzoom": 11,
-                "layout": ["line-cap": "round", "line-join": "round"],
-                "paint": [
-                    "line-color": sectionZoneTint,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 11, 7.0, 14, 13.0, 17, 22.0],
-                    "line-opacity": isDark ? 0.22 : 0.18
-                ]
-            ],
-            [
-                "id": "section-zones-underlay-dash",
-                "type": "line",
-                "source": "nkmap",
-                "source-layer": "section_zones",
-                "minzoom": 13,
                 "layout": ["line-cap": "butt", "line-join": "round"],
                 "paint": [
                     "line-color": sectionZoneTint,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 13, 2.0, 16, 3.2],
-                    "line-dasharray": [2.5, 2.0],
-                    "line-opacity": isDark ? 0.45 : 0.36
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 11, 3.2, 14, 6.4, 17, 11.4],
+                    "line-opacity": 0.90
                 ]
             ],
 
@@ -340,7 +332,7 @@ public enum MapStyleGenerator {
                     "icon-image": [
                         "match", ["get", "category"],
                         2, "nk-icon-camera-section",
-                        1, "nk-icon-camera-redlight",
+                        [3, 6, 7], "nk-icon-camera-redlight",
                         "nk-icon-camera-fixed"
                     ],
                     "icon-size": ["interpolate", ["linear"], ["zoom"], 15, 0.78, 17, 1.0],

@@ -398,29 +398,24 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             let isStationary = parent.speedKmh < 1.5
             switch parent.performanceMode {
             case .powerSaver:
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 24, preferred: 24)
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
             case .balanced:
                 if thermal == .serious || thermal == .critical || isStationary {
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 24)
-                } else if thermal == .fair {
                     link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
                 } else {
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 45, preferred: 30)
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
                 }
             case .highRefresh:
+                // Bug #52 Refinement: Keep true 120Hz ProMotion in High Refresh mode on nominal & fair thermals!
                 switch thermal {
-                case .nominal:
-                    link.preferredFrameRateRange = isStationary
-                        ? CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
-                        : CAFrameRateRange(minimum: 60, maximum: 120, preferred: 90)
-                case .fair:
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+                case .nominal, .fair:
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
                 case .serious:
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 40, preferred: 30)
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
                 case .critical:
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 24, preferred: 24)
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
                 @unknown default:
-                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 45, preferred: 30)
+                    link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
                 }
             }
         }
@@ -720,21 +715,22 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             case .powerSaver:
                 mapView.preferredFramesPerSecond = .lowPower // 30 FPS 省電模式
             case .balanced:
-                if thermal != .nominal || isStationary {
-                    mapView.preferredFramesPerSecond = .lowPower // 靜止或發熱時自動降為 30 FPS
+                if thermal == .serious || thermal == .critical || isStationary {
+                    mapView.preferredFramesPerSecond = .lowPower // 靜止或嚴重發熱時降為 30 FPS
                 } else {
-                    mapView.preferredFramesPerSecond = .default
+                    mapView.preferredFramesPerSecond = .default  // 60 FPS 一般模式
                 }
             case .highRefresh:
+                // Bug #52 Refinement: Maintain true 120Hz ProMotion (.maximum) on nominal & fair thermals!
                 switch thermal {
-                case .nominal:
-                    mapView.preferredFramesPerSecond = isStationary ? .lowPower : .maximum
-                case .fair:
+                case .nominal, .fair:
+                    mapView.preferredFramesPerSecond = .maximum
+                case .serious:
                     mapView.preferredFramesPerSecond = .default
-                case .serious, .critical:
+                case .critical:
                     mapView.preferredFramesPerSecond = .lowPower
                 @unknown default:
-                    mapView.preferredFramesPerSecond = .default
+                    mapView.preferredFramesPerSecond = .maximum
                 }
             }
         }
@@ -1082,8 +1078,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 style.addLayer(layer)
             }
 
-            // Route sits ABOVE roads/3D buildings, BELOW translucent section speed underlay
-            let sectionOrLabelAnchor: String? = ["section-zones-underlay-halo", "road-labels", "traffic-lights-symbol"]
+            // Route sits ABOVE roads/3D buildings, BELOW direct section speed road-color & road labels
+            let sectionOrLabelAnchor: String? = ["section-zones-road-color", "road-labels", "traffic-lights-symbol"]
                 .first(where: { style.layer(withIdentifier: $0) != nil })
             if let anchor = sectionOrLabelAnchor {
                 moveLayer("nk-route-glow", below: anchor)

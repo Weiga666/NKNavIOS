@@ -13,11 +13,15 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         destSide: NKDestinationSide = .ahead,
         atSignal: Bool = false,
         firstAfterSignal: Bool = false,
+        roundaboutExitNumber: UInt8 = 0,
+        isRoundaboutExit: Bool = false,
         roadFRC: UInt8 = 4,
         actionSlot: UInt32 = 900001,
         actionText: String = "右轉",
         laneSlot: UInt32? = nil,
-        laneText: String? = nil
+        laneText: String? = nil,
+        laneEntrySlot: UInt32? = nil,
+        laneEntryText: String? = nil
     ) -> NKVoiceGuidanceStep {
         NKVoiceGuidanceStep(
             routeStepIndex: routeIdx,
@@ -28,13 +32,15 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             destinationSide: destSide,
             atSignal: atSignal,
             isFirstIntersectionAfterSignal: firstAfterSignal,
+            roundaboutExitNumber: roundaboutExitNumber,
+            isRoundaboutExit: isRoundaboutExit,
             roadFRC: roadFRC,
             actionSlotID: actionSlot,
             actionText: actionText,
             laneSlotID: laneSlot,
             laneText: laneText,
-            laneEntrySlotID: nil,
-            laneEntryText: nil
+            laneEntrySlotID: laneEntrySlot,
+            laneEntryText: laneEntryText
         )
     }
 
@@ -163,13 +169,14 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         var engine = NavVoiceGuidanceEngine()
         engine.reset(steps: [stepA], initialSpeedKmh: 50.0)
 
-        // First tick at 400m -> enters PREVIEW and waits silently
+        // First tick at 400m -> Bug #71 / Req #25: emits departure P4 immediately, then enters PREVIEW!
         let tick1 = engine.evaluateWithCurrentSpeed(
             remainingDistanceToStep: { _ in 400.0 },
             currentRouteStepIndex: 1,
             trafficLightsAheadCount: { _ in 1 }
         )
-        XCTAssertNil(tick1)
+        XCTAssertEqual(tick1?.priority, .p4PostManeuver)
+        XCTAssertEqual(tick1?.renderedDefaultText, "直行 400 公尺後，左轉")
         XCTAssertEqual(engine.state, .preview)
 
         // Accelerate to 90 km/h (D_pre = 175m) and arrive at 170m -> P3 must be skipped, P2 fires directly!
@@ -218,7 +225,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         )
         XCTAssertEqual(s15Pre.renderedDefaultText, "前方進入隧道")
         XCTAssertFalse(s15Pre.renderedDefaultText.contains("路口"))
-        XCTAssertEqual(s15Post.renderedDefaultText, "直行 2 公里後進入隧道")
+        XCTAssertEqual(s15Post.renderedDefaultText, "直行 2 公里後，進入隧道")
 
         // S16: Signalized right turn -> 70m -> enter expressway
         let turnRight = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: true, actionSlot: 900001, actionText: "右轉")
@@ -270,5 +277,52 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(emArrive?.priority, .p1Arrival)
         XCTAssertEqual(emArrive?.renderedDefaultText, "已抵達目的地，位於您的右側")
         XCTAssertEqual(engine.state, .arrived)
+    }
+
+    /// Bug #69 & Req #22: Roundabout exit numbering + exit announcement & dual-signal spacing gating.
+    func testRoundaboutAndDualSignalSpacingV17() {
+        // Bug #69: Enter roundabout -> 2nd exit -> slow lane
+        let enterRb = makeStep(
+            routeIdx: 1, distFromPrev: 350,
+            category: .facilityOrSpecial, atSignal: false,
+            roundaboutExitNumber: 2, isRoundaboutExit: false,
+            actionSlot: 200009, actionText: "進入圓環",
+            laneEntrySlot: 500505, laneEntryText: "進入慢車道"
+        )
+        let rbPreview = NKVoiceGuidanceEmission(
+            priority: .p3Preview,
+            tokens: NavVoiceGuidanceEngine.buildPreviewAnnouncement(
+                step: enterRb, nextStep: nil, remainingMeters: 200, nearPreviousSignal: false, dCloseMeters: 70
+            )
+        )
+        XCTAssertEqual(rbPreview.renderedDefaultText, "前方 200 公尺，進入圓環，在第 2 個出口駛離，進入慢車道")
+
+        // Bug #69: Approaching exit inside roundabout
+        let exitRb = makeStep(
+            routeIdx: 2, distFromPrev: 110,
+            category: .facilityOrSpecial, atSignal: false,
+            roundaboutExitNumber: 2, isRoundaboutExit: true,
+            actionSlot: 200010, actionText: "請離開圓環",
+            laneEntrySlot: 500505, laneEntryText: "進入慢車道"
+        )
+        let rbExitPre = NKVoiceGuidanceEmission(
+            priority: .p2PreManeuver,
+            tokens: NavVoiceGuidanceEngine.buildPreAnnouncement(step: exitRb, nextStep: nil, dCloseMeters: 70)
+        )
+        XCTAssertEqual(rbExitPre.renderedDefaultText, "請離開圓環，進入慢車道")
+
+        // Req #22: Dual-signal when too close (< 35m) to 1st light switches to direct signal prompt
+        let sigStep = makeStep(routeIdx: 1, distFromPrev: 320, atSignal: true, actionSlot: 900001, actionText: "右轉")
+        var eng = NavVoiceGuidanceEngine()
+        eng.reset(steps: [sigStep], initialSpeedKmh: 50.0)
+        let em = eng.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { _ in 210.0 },
+            currentRouteStepIndex: 1,
+            signalContextForStep: { _ in
+                NKSignalAheadContext(countAhead: 2, distToFirstLightMeters: 22.0, spacingBetweenLastTwoLightsMeters: 185.0)
+            }
+        )
+        XCTAssertEqual(em?.priority, .p3Preview)
+        XCTAssertEqual(em?.renderedDefaultText, "在紅綠燈右轉")
     }
 }

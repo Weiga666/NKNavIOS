@@ -775,14 +775,59 @@ void RoadNetwork::buildSectionSpeedCorridors() {
         corr.max_y = INT32_MIN;
         double real_len = 0.0;
 
+        // Req #24 Fix: Trim first & last link polylines strictly to Start Gate (start_cam) and End Gate (end_cam)
+        // so the colored section-speed corridor aligns to the exact start/end poles!
+        auto projectAndSlice = [](const std::vector<Twd97Coord>& poly, double px, double py, bool trim_head) -> std::vector<Twd97Coord> {
+            if (poly.size() < 2) return poly;
+            double best_d2 = 1e30;
+            size_t best_seg = 0;
+            double best_t = 0.0;
+            Twd97Coord best_pt = poly.front();
+            for (size_t si = 0; si + 1 < poly.size(); ++si) {
+                const double ax = poly[si].x, ay = poly[si].y;
+                const double bx = poly[si + 1].x, by = poly[si + 1].y;
+                const double vx = bx - ax, vy = by - ay;
+                const double l2 = vx * vx + vy * vy;
+                const double t = (l2 > 1e-6) ? std::clamp(((px - ax) * vx + (py - ay) * vy) / l2, 0.0, 1.0) : 0.0;
+                const double qx = ax + vx * t, qy = ay + vy * t;
+                const double d2 = (px - qx) * (px - qx) + (py - qy) * (py - qy);
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    best_seg = si;
+                    best_t = t;
+                    best_pt = {qx, qy};
+                }
+            }
+            std::vector<Twd97Coord> out;
+            if (trim_head) {
+                out.push_back(best_pt);
+                for (size_t si = best_seg + 1; si < poly.size(); ++si) out.push_back(poly[si]);
+            } else {
+                for (size_t si = 0; si <= best_seg; ++si) out.push_back(poly[si]);
+                if (best_t > 1e-4 || out.size() < 2) out.push_back(best_pt);
+            }
+            return out.size() >= 2 ? out : poly;
+        };
+
+        const auto end_it = end_gate_by_state.find(found_end_st);
+        const NetCameraRecord* end_cam_ptr = (end_it != end_gate_by_state.end()) ? &net_cameras_[end_it->second] : nullptr;
+
         for (size_t k = 0; k < path_states.size(); ++k) {
             const uint32_t gl = path_states[k] >> 1;
             const bool se = ((path_states[k] & 1u) == 0);
-            real_len += static_cast<double>(links_[gl].length_m);
             auto poly = linkPolyline(gl);
             if (!se) std::reverse(poly.begin(), poly.end());
+            if (k == 0) {
+                poly = projectAndSlice(poly, static_cast<double>(start_cam.x), static_cast<double>(start_cam.y), true);
+            }
+            if (k + 1 == path_states.size() && end_cam_ptr != nullptr) {
+                poly = projectAndSlice(poly, static_cast<double>(end_cam_ptr->x), static_cast<double>(end_cam_ptr->y), false);
+            }
             for (size_t pi = (corr.polyline.empty() ? 0 : 1); pi < poly.size(); ++pi) {
                 const auto& pt = poly[pi];
+                if (!corr.polyline.empty()) {
+                    real_len += std::hypot(pt.x - corr.polyline.back().x, pt.y - corr.polyline.back().y);
+                }
                 corr.polyline.push_back(pt);
                 const int32_t ix = static_cast<int32_t>(std::floor(pt.x));
                 const int32_t iy = static_cast<int32_t>(std::floor(pt.y));
@@ -796,9 +841,8 @@ void RoadNetwork::buildSectionSpeedCorridors() {
             const uint16_t clamped_len = static_cast<uint16_t>(std::clamp(real_len, 50.0, 65000.0));
             corr.length_m = clamped_len;
             start_cam.zone_length_m = clamped_len;
-            auto end_it = end_gate_by_state.find(found_end_st);
-            if (end_it != end_gate_by_state.end()) {
-                start_cam.end_camera_id = net_cameras_[end_it->second].camera_id;
+            if (end_cam_ptr != nullptr) {
+                start_cam.end_camera_id = end_cam_ptr->camera_id;
             }
             section_corridors_.push_back(std::move(corr));
         }

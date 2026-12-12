@@ -173,6 +173,89 @@ bool hasCompetingStraightBranch(const RoadNetwork& net, uint32_t node_id,
     return false;
 }
 
+// Bug #72 Fix: Detects shallow Y-shaped diverging forks (e.g. ZhongAn Bridge parallel/diverging decks)
+// where two or more forward-drivable branches split at a small angle (< 30 deg) without crossing into a turn.
+// Strictly requires legal outgoing travel direction (allowSE/allowES) and filters out minor surface alleys
+// or straight-through boulevard continuations (preserving Bug #20).
+// Returns -1 (keep left), +1 (keep right), or 0 (no diverging fork).
+int detectDivergingForkSide(const RoadNetwork& net, uint32_t node_id,
+                            uint32_t prev_gl, uint32_t cur_gl,
+                            double prev_bearing, double cur_bearing,
+                            VehicleType vt, bool unlock_bigbike) {
+    if (prev_bearing < 0.0 || cur_bearing < 0.0 || node_id >= net.nodeCount()) return 0;
+    const auto& cur_cl = net.link(cur_gl);
+    const auto& prev_cl = net.link(prev_gl);
+    const double chosen_delta = signedAngleDeltaDeg(prev_bearing, cur_bearing);
+    if (std::abs(chosen_delta) > 48.0) return 0;
+
+    const bool on_elevated_or_highway =
+        cur_cl.frc <= 1 || prev_cl.frc <= 1 ||
+        cur_cl.isElevated() || prev_cl.isElevated() ||
+        cur_cl.isRamp() || prev_cl.isRamp();
+    const std::string cur_base = (cur_cl.rname_idx != 0) ? normalizeRoadBaseName(net.roadName(cur_cl.rname_idx)) : "";
+    const std::string prev_base = (prev_cl.rname_idx != 0) ? normalizeRoadBaseName(net.roadName(prev_cl.rname_idx)) : "";
+    const bool surface_name_changed = (!cur_base.empty() && !prev_base.empty() && cur_base != prev_base);
+    // On a flat surface city boulevard (not elevated/bridge/ramp/expressway), driving straight (< 12 deg)
+    // without changing road name past a side slip lane or viaduct ramp must NOT emit Keep Left/Right (Bug #20)!
+    if (!on_elevated_or_highway && std::abs(chosen_delta) < 12.0 && !surface_name_changed) {
+        return 0;
+    }
+
+    const auto& nd = net.node(node_id);
+    const auto& edges = net.adjEdges();
+    bool has_alt_left = false;
+    bool has_alt_right = false;
+    double max_sep = 0.0;
+
+    for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+        const auto& e = edges[ei];
+        if (e.global_link_id == prev_gl || e.global_link_id == cur_gl) continue;
+        const auto& alt = net.link(e.global_link_id);
+        // Critical: alternative branch MUST be drivable OUT of node_id (not an oncoming or merging one-way link!)
+        if (!(e.forward_se ? alt.allowSE() : alt.allowES())) continue;
+        if (!alt.isVehicleAllowed(vt, unlock_bigbike)) continue;
+        if (net.isTurnProhibited(prev_gl, e.global_link_id, node_id)) continue;
+        if (alt.isRoundabout()) continue;
+        if (alt.rawFacilityCode() == 11u) continue; // Internal intersection box connector
+
+        // Ignore minor side streets / alleys branching off a major road
+        if (!on_elevated_or_highway && !alt.isRamp() && !alt.isElevated() && cur_cl.frc > 3) {
+            continue;
+        }
+        if (alt.frc >= cur_cl.frc + 2 && !alt.isRamp() && !alt.isElevated()) {
+            continue;
+        }
+        // Driving straight on a main highway/expressway (!isRamp) past an off-ramp or lower-class exit
+        // on the same road name with tiny deflection (< 10 deg) is NOT a Y-fork — do not nag at every passed exit!
+        if (!cur_cl.isRamp() && (alt.isRamp() || alt.frc > cur_cl.frc) &&
+            std::abs(chosen_delta) < 10.0 && !cur_base.empty() && cur_base == prev_base) {
+            continue;
+        }
+        auto alt_poly = net.linkPolyline(e.global_link_id);
+        if (!e.forward_se) std::reverse(alt_poly.begin(), alt_poly.end());
+        const double alt_brg = polylineChordBearing(alt_poly, true, 30.0);
+        if (alt_brg < 0.0) continue;
+        const double alt_delta = signedAngleDeltaDeg(prev_bearing, alt_brg);
+        if (std::abs(alt_delta) > 45.0) continue;
+        const double sep = signedAngleDeltaDeg(cur_bearing, alt_brg);
+        if (std::abs(sep) < 6.0) continue;
+        max_sep = std::max(max_sep, std::abs(sep));
+        if (sep > 0.0) {
+            has_alt_right = true;
+        } else {
+            has_alt_left = true;
+        }
+    }
+    if (max_sep < 6.5) return 0;
+    if (has_alt_right && !has_alt_left) return -1; // Keep Left
+    if (has_alt_left && !has_alt_right) return +1; // Keep Right
+    if (has_alt_left && has_alt_right) {
+        if (chosen_delta <= -6.0) return -1;
+        if (chosen_delta >= 6.0) return +1;
+    }
+    return 0;
+}
+
 // Thread-local generation-stamped workspace for Directed-Edge Bidirectional A* (DEF-02):
 // State ID `s = (global_link_id << 1) | (forward_se ? 0u : 1u)`.
 // Eliminates O(N) zero-fill overhead per route while guaranteeing thread-safe concurrent routing!
@@ -1213,14 +1296,22 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         const bool entered_tunnel = cl.isTunnel() && !prev_cl.isTunnel();
         const bool entered_ramp = cl.isRamp() && !prev_cl.isRamp();
         const bool entered_roundabout = cl.isRoundabout() && !prev_cl.isRoundabout();
+        const bool exited_roundabout = !cl.isRoundabout() && prev_cl.isRoundabout();
+        const bool inside_roundabout = cl.isRoundabout() && prev_cl.isRoundabout();
         const bool entered_freeway = (cl.frc == 0 && prev_cl.frc != 0);
-        const bool exited_freeway = (cl.frc != 0 && prev_cl.frc == 0);
+        const bool exited_freeway = (prev_cl.frc == 0 && (cl.frc != 0 || (cl.isRamp() && !prev_cl.isRamp())));
         const bool entered_expressway = (cl.frc == 1 && prev_cl.frc > 1);
+        const bool exited_expressway = (prev_cl.frc == 1 && (cl.frc > 1 || (cl.isRamp() && !prev_cl.isRamp())));
         const bool switched_fast_slow = (cl.isFastLane() && prev_cl.isSlowLane()) ||
                                         (cl.isSlowLane() && prev_cl.isFastLane());
         const bool name_changed = !skip_dup_turn && base_name_changed &&
                                   (std::abs(delta) > 30.0 ||
                                    (cl.frc != prev_cl.frc && (cl.frc <= 1 || prev_cl.frc <= 1)));
+        const int fork_side = (prev_exists && !skip_dup_turn && !inside_roundabout && !entered_roundabout && !exited_roundabout &&
+                               !entered_tunnel && !switched_fast_slow)
+            ? detectDivergingForkSide(net_, transition_node, prev_gl, gl_id, prev_bearing, cur_bearing,
+                                      opts.vehicle, opts.unlock_bigbike_freeway)
+            : 0;
 
         // Bug #56 Fix: Determine whether this maneuver intersection is signalized (TrafficLight.dat)
         // Check incoming link, short divided-intersection approach link (<= 55m), and any link incident at transition_node.
@@ -1292,71 +1383,147 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             res.steps.push_back({ManeuverType::Depart, rname, {}, seg_dist, seg_dur,
                                  GeoProjection::twd97ToWgs84(poly.front().x, poly.front().y),
                                  step_vtx_idx, 900003u, cl.isElevated(), cl.isTunnel(),
-                                 step_vtx_idx, false, cl.frc, 0, 0, false, false, false});
+                                 step_vtx_idx, false, cl.frc, 0, 0, false, false, false, 0, false});
             advanceSignalTracking();
-        } else if (significant_turn || is_hook || entered_tunnel || entered_ramp ||
-                   entered_roundabout || entered_freeway || exited_freeway ||
-                   entered_expressway || switched_fast_slow || !junc_img.empty() || name_changed) {
+        } else if (!inside_roundabout &&
+                   (significant_turn || is_hook || entered_tunnel || entered_ramp ||
+                    entered_roundabout || exited_roundabout || entered_freeway || exited_freeway ||
+                    entered_expressway || exited_expressway || switched_fast_slow ||
+                    fork_side != 0 || !junc_img.empty() || name_changed)) {
             ManeuverType mtype = ManeuverType::Continue;
             uint32_t vcode = 900003u; // 請直行 (silent continuation)
+            uint8_t rb_exit_num = 0;
+            bool is_rb_exit = false;
+            bool rb_exit_enters_fast = false;
+            bool rb_exit_enters_slow = false;
+
+            // Helper: measure ramp curvature ahead up to max_dist_m for smooth left/right ramp side disambiguation
+            auto measureRampCurvature = [&](double max_dist_m) -> double {
+                double net_d = delta;
+                if (prev_bearing >= 0.0) {
+                    double acc = seg_dist;
+                    for (size_t k = i + 1; k < n_links && acc <= max_dist_m; ++k) {
+                        const auto& kcl = net_.link(state_seq[k] >> 1);
+                        const double k_brg = walkRouteChordBearing(
+                            route_twd97, link_start_vtx[k], link_start_vtx[k], link_end_vtx[k], true, 22.0);
+                        if (k_brg >= 0.0) {
+                            const double nd = signedAngleDeltaDeg(prev_bearing, k_brg);
+                            if (std::abs(nd) > std::abs(net_d)) net_d = nd;
+                        }
+                        if (!kcl.isRamp()) break;
+                        acc += link_seg_dist[k];
+                    }
+                }
+                return net_d;
+            };
+
             if (is_hook) {
                 mtype = ManeuverType::TwoStageLeftTurn;
                 vcode = 900050u; // 請兩段式左轉
             } else if (is_divided_uturn) {
                 mtype = ManeuverType::UTurn;
                 vcode = 400300u; // 請迴轉
+                // Bug #66 Fix: Consume all intermediate cutout links AND any immediate <=35m merge link
+                // so a divided-median U-turn NEVER emits a spurious follow-up "然後向左轉"!
+                consumed_until_idx = std::max(consumed_until_idx, lookthrough_end_idx);
+                if (consumed_until_idx + 1 < n_links && link_seg_dist[consumed_until_idx + 1] <= 35.0) {
+                    consumed_until_idx += 1;
+                }
             } else if (entered_tunnel) {
                 mtype = ManeuverType::EnterTunnel;
                 vcode = cl.isUnderpass() ? 500201u : 500300u; // 請進入地下道 / 請進入隧道
             } else if (entered_roundabout) {
+                // Bug #69 Fix: Never classify roundabout entry as right turn; count distinct road-name exits ahead!
                 mtype = ManeuverType::EnterRoundabout;
                 vcode = 200009u; // 請進入圓環
-            } else if (exited_freeway) {
-                vcode = (delta < -12.0) ? 500518u : ((delta > 12.0) ? 500519u : 500500u); // 請離開高速公路
-                mtype = (delta < -12.0)
-                    ? ManeuverType::EnterRampLeft
-                    : ((delta > 12.0 || cl.isRamp() || has_fork)
-                           ? ManeuverType::EnterRamp
-                           : ManeuverType::Continue);
-            } else if (entered_ramp) {
-                // Bug #51 Fix: Evaluate entered_ramp BEFORE entered_freeway/entered_expressway so entering a ramp
-                // whose own FRC is 0 or 1 (e.g. Xiulang Bridge -> Xindian expressway ramp) announces "靠右/靠左進匝道"
-                // instead of being swallowed by "請進入快速道路"!
-                // Bug #46 + #51 Fix: Measure total ramp curvature ahead (up to ~180m) so long parallel
-                // bridge/expressway entry ramps (e.g. Xiulang Bridge -> Xindian) that split shallowly
-                // before curving right are NEVER misclassified as straight "請出匝道"!
-                double ramp_net_delta = delta;
-                if (prev_bearing >= 0.0) {
-                    double ramp_acc = seg_dist;
-                    for (size_t k = i + 1; k < n_links && ramp_acc <= 180.0; ++k) {
-                        const auto& kcl = net_.link(state_seq[k] >> 1);
-                        const double k_brg = walkRouteChordBearing(
-                            route_twd97, link_start_vtx[k], link_start_vtx[k], link_end_vtx[k], true, 22.0);
-                        if (k_brg >= 0.0) {
-                            const double nd = signedAngleDeltaDeg(prev_bearing, k_brg);
-                            if (std::abs(nd) > std::abs(ramp_net_delta)) {
-                                ramp_net_delta = nd;
+                std::vector<std::string> seen_exit_roads;
+                size_t rb_k = i;
+                while (rb_k < n_links) {
+                    const uint32_t kst = state_seq[rb_k];
+                    const uint32_t kgl = kst >> 1;
+                    const bool kse = ((kst & 1u) == 0);
+                    const auto& kcl = net_.link(kgl);
+                    if (!kcl.isRoundabout()) {
+                        // Found the route's actual exit link!
+                        const std::string ex_base = normalizeRoadBaseName(net_.roadName(kcl.rname_idx));
+                        if (ex_base.empty() || std::find(seen_exit_roads.begin(), seen_exit_roads.end(), ex_base) == seen_exit_roads.end()) {
+                            seen_exit_roads.push_back(ex_base);
+                        }
+                        rb_exit_enters_fast = kcl.isFastLane();
+                        rb_exit_enters_slow = kcl.isSlowLane();
+                        break;
+                    }
+                    // Inspect non-roundabout outgoing exits at the end node of this roundabout link
+                    const uint32_t end_nd_id = kse ? kcl.v_node : kcl.u_node;
+                    const uint32_t next_route_gl = (rb_k + 1 < n_links) ? (state_seq[rb_k + 1] >> 1) : UINT32_MAX;
+                    if (end_nd_id < net_.nodeCount()) {
+                        const auto& end_nd = net_.node(end_nd_id);
+                        const auto& edges_arr = net_.adjEdges();
+                        for (uint32_t ei = end_nd.adj_begin; ei < end_nd.adj_end; ++ei) {
+                            const auto& oe = edges_arr[ei];
+                            if (oe.global_link_id == kgl || oe.global_link_id == next_route_gl) continue;
+                            const auto& ocl = net_.link(oe.global_link_id);
+                            if (ocl.isRoundabout() || !ocl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) continue;
+                            const std::string base = normalizeRoadBaseName(net_.roadName(ocl.rname_idx));
+                            if (!base.empty() && std::find(seen_exit_roads.begin(), seen_exit_roads.end(), base) == seen_exit_roads.end()) {
+                                seen_exit_roads.push_back(base);
                             }
                         }
-                        if (!kcl.isRamp()) break;
-                        ramp_acc += link_seg_dist[k];
                     }
+                    ++rb_k;
                 }
-                if (delta > 48.0 || ramp_net_delta > 48.0) {
-                    mtype = ManeuverType::TurnRight;
-                    vcode = 500526u; // 請右轉進匝道
-                } else if (delta < -48.0 || ramp_net_delta < -48.0) {
-                    mtype = ManeuverType::TurnLeft;
-                    vcode = 500525u; // 請左轉進匝道
-                } else if (delta > 12.0 || ramp_net_delta > 20.0 || (has_fork && delta > 3.0)) {
-                    mtype = ManeuverType::EnterRamp;
-                    vcode = 500511u; // 請靠右進匝道
-                } else if (delta < -12.0 || ramp_net_delta < -20.0 || (has_fork && delta < -3.0)) {
+                rb_exit_num = static_cast<uint8_t>(std::clamp<size_t>(seen_exit_roads.size(), 1, 9));
+            } else if (exited_roundabout) {
+                // Bug #69 Fix: Explicit roundabout exit prompt ("請離開圓環，進入快/慢車道")
+                mtype = ManeuverType::SlightRight;
+                vcode = 200010u; // 離開圓環
+                is_rb_exit = true;
+            } else if (exited_freeway) {
+                const double ramp_net_delta = measureRampCurvature(140.0);
+                if (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0) {
+                    vcode = 500518u; // 靠左離開高速公路
                     mtype = ManeuverType::EnterRampLeft;
-                    vcode = 500522u; // 請靠左進匝道
+                } else if (delta > 8.0 || ramp_net_delta > 16.0 || cl.isRamp() || has_fork || fork_side > 0) {
+                    vcode = 500519u; // 靠右離開高速公路
+                    mtype = ManeuverType::EnterRamp;
+                } else {
+                    vcode = 500500u; // 離開高速公路
+                    mtype = ManeuverType::Continue;
+                }
+            } else if (exited_expressway) {
+                // Bug #57 Fix: Exiting an expressway onto a ramp announces "靠左/靠右離開快速道路" instead of "進匝道"!
+                const double ramp_net_delta = measureRampCurvature(140.0);
+                if (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0) {
+                    vcode = 500541u; // 靠左離開快速道路
+                    mtype = ManeuverType::EnterRampLeft;
+                } else if (delta > 8.0 || ramp_net_delta > 16.0 || cl.isRamp() || has_fork || fork_side > 0) {
+                    vcode = 500542u; // 靠右離開快速道路
+                    mtype = ManeuverType::EnterRamp;
+                } else {
+                    vcode = 500540u; // 離開快速道路
+                    mtype = ManeuverType::Continue;
+                }
+            } else if (entered_ramp) {
+                // Bug #51 Fix: Evaluate entered_ramp BEFORE entered_freeway/entered_expressway,
+                // and ONLY classify as TurnRight/TurnLeft (500526/500525) when IMMEDIATE entry angle |delta| > 52 deg!
+                // Shallow bridge/expressway entry forks (like Xiulang Bridge -> Xindian) that curve further downstream
+                // stay EnterRamp (500511 靠右上匝道) rather than being misclassified as "右轉"!
+                const double ramp_net_delta = measureRampCurvature(160.0);
+                if (delta > 52.0) {
+                    mtype = ManeuverType::TurnRight;
+                    vcode = 500526u; // 右轉上匝道
+                } else if (delta < -52.0) {
+                    mtype = ManeuverType::TurnLeft;
+                    vcode = 500525u; // 左轉上匝道
+                } else if (delta > 8.0 || ramp_net_delta > 16.0 || fork_side > 0 || (has_fork && delta > 2.5)) {
+                    mtype = ManeuverType::EnterRamp;
+                    vcode = 500511u; // 靠右上匝道
+                } else if (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0 || (has_fork && delta < -2.5)) {
+                    mtype = ManeuverType::EnterRampLeft;
+                    vcode = 500522u; // 靠左上匝道
                 } else {
                     mtype = ManeuverType::Continue;
-                    vcode = 500502u; // 請出匝道 (直行進/出匝道不誤用右轉圖示)
+                    vcode = 500502u; // 靠右出匝道
                 }
             } else if (entered_freeway) {
                 vcode = (delta < -35.0) ? 500533u : ((delta > 35.0) ? 500534u : 500501u); // 請進入高速公路
@@ -1381,11 +1548,15 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     vcode = 500505u; // 請進入慢車道 (慢車道在右側)
                 }
             } else if (!skip_dup_turn &&
-                       (std::abs(delta) >= 140.0 ||
-                        (std::abs(delta) >= 122.0 && !has_fork && !cl.isRamp() &&
+                       (delta <= -140.0 ||
+                        (delta <= -122.0 && !has_fork && !cl.isRamp() &&
+                         !rname.empty() && !cur_rname.empty() &&
+                         normalizeRoadBaseName(rname) == normalizeRoadBaseName(cur_rname)) ||
+                        (delta >= 145.0 && !has_fork && !cl.isRamp() &&
                          !rname.empty() && !cur_rname.empty() &&
                          normalizeRoadBaseName(rname) == normalizeRoadBaseName(cur_rname)))) {
-                // Bug #32 Fix: U-turns returning to same road name or diagonal boulevard (>=122 deg) must be UTurn
+                // Bug #32 + #67 Fix: U-turns in Taiwan right-hand traffic are leftward (<= -140 deg) or return to the
+                // exact same base road name; a sharp right (> +120 deg) onto a DIFFERENT road is SharpRight (轉右後方行駛)!
                 mtype = ManeuverType::UTurn;
                 vcode = 400300u; // 請迴轉
             } else if (!skip_dup_turn && delta > 120.0) {
@@ -1409,6 +1580,15 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             } else if (!skip_dup_turn && delta < -30.0 && (has_fork || base_name_changed)) {
                 mtype = ManeuverType::SlightLeft;
                 vcode = 900007u; // 請往左前方行駛
+            } else if (!skip_dup_turn && fork_side != 0) {
+                // Bug #72 Fix: Shallow diverging Y-fork (e.g. ZhongAn Bridge) announces Keep Left / Keep Right!
+                if (fork_side < 0) {
+                    mtype = ManeuverType::SlightLeft;
+                    vcode = 400201u; // 靠左行駛
+                } else {
+                    mtype = ManeuverType::SlightRight;
+                    vcode = 400101u; // 靠右行駛
+                }
             }
 
             // Bug #31 Fix: Suppress pre-turn road-modeling flare/kink ("往右前方行駛" right before turning left)
@@ -1462,8 +1642,8 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                                       ? net_.link(state_seq[lookthrough_end_idx] >> 1)
                                       : cl;
             const bool is_real_turn_for_lane = (vcode != 900003u && vcode != 500504u && vcode != 500505u && !entered_tunnel);
-            const bool enters_fast = is_real_turn_for_lane && dest_cl.frc > 1 && dest_cl.isFastLane() && !prev_cl.isFastLane();
-            const bool enters_slow = is_real_turn_for_lane && dest_cl.frc > 1 && dest_cl.isSlowLane() && !prev_cl.isSlowLane();
+            const bool enters_fast = rb_exit_enters_fast || (is_real_turn_for_lane && dest_cl.frc > 1 && dest_cl.isFastLane() && !prev_cl.isFastLane());
+            const bool enters_slow = rb_exit_enters_slow || (is_real_turn_for_lane && dest_cl.frc > 1 && dest_cl.isSlowLane() && !prev_cl.isSlowLane());
 
             if (vcode != 900003u) {
                 last_turn_vtx_idx = step_vtx_idx;
@@ -1476,7 +1656,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                                  step_vtx_idx, vcode, cl.isElevated(), cl.isTunnel(),
                                  junc_end_vtx, approach_has_tl, display_frc,
                                  step_lanes, step_lane_mask, enters_fast, enters_slow,
-                                 step_is_first_after_signal});
+                                 step_is_first_after_signal, rb_exit_num, is_rb_exit});
             advanceSignalTracking();
         } else {
             if (!rname.empty()) cur_rname = rname;
@@ -1489,7 +1669,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
     if (!res.geometry.empty()) {
         const uint32_t last_vtx = static_cast<uint32_t>(res.geometry.size() - 1);
         res.steps.push_back({ManeuverType::Arrive, cur_rname, {}, 0.0, 0.0, res.geometry.back(),
-                             last_vtx, 900016u, false, false, last_vtx, false, 5, 0, 0, false, false, false});
+                             last_vtx, 900016u, false, false, last_vtx, false, 5, 0, 0, false, false, false, 0, false});
     }
 
     res.success = true;

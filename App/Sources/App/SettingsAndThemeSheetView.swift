@@ -239,11 +239,21 @@ private struct VoiceSettingsContainerView: View {
                 HStack(spacing: 10) {
                     Label("語音播報音量", systemImage: "speaker.wave.3.fill")
                         .font(.subheadline)
-                    Slider(value: $audio.voiceVolume, in: 0.2...1.0, step: 0.05)
+                    Slider(value: $audio.voiceVolume, in: 0.1...1.0, step: 0.05)
                     Text("\(Int((audio.voiceVolume * 100).rounded()))%")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .frame(width: 40, alignment: .trailing)
+                }
+
+                // Bug #50 Fix: Loud clarity boost + Req #26 optional reroute announcement toggle (default OFF)
+                Toggle(isOn: $audio.voiceLoudnessBoost) {
+                    Label("語音響度增強（播報時強制壓低背景音）", systemImage: "waveform.path.ecg")
+                        .font(.caption.bold())
+                }
+                Toggle(isOn: $theme.enableRerouteVoicePrompt) {
+                    Label("偏離時播報「重新規劃路線」語音", systemImage: "arrow.triangle.branch")
+                        .font(.caption.bold())
                 }
             }
             .padding(.horizontal, 16)

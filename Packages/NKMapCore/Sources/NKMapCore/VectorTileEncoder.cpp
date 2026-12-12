@@ -802,17 +802,17 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
         rank = 8;
     };
 
-    // Keep zoom-out views clean, legible, and aligned with user zoom tiers (#15):
-    //   z <= 7: Freeways + Expressways (rank 0..1)
-    //   z 8..9: Freeways + Expressways + Provincial Highways (rank 0..2)
-    //   z 10..13: + Major Arterials & Urban Main Streets (rank 0..6, vanish together at z < 10!)
+    // Bug #64 Fix: Retain major provincial & arterial highways (rank 2..5) even when zoomed out!
+    //   z <= 6: Freeways + Expressways + Provincial Highways (rank 0..3)
+    //   z 7..9: + Major Arterials & County Highways (rank 0..5)
+    //   z 10..13: + Urban Main Streets (rank 0..6)
     //   z == 14: + Local Streets (rank 0..7)
     //   z >= 15: + Narrow Alleys & SROAD (rank 0..9; ROAD11 pedestrian footpaths & railways excluded)
     const int64_t max_rank_for_zoom =
         (z >= 15) ? 9 :
         (z == 14) ? 7 :
         (z >= 10) ? 6 :
-        (z >= 8)  ? 2 : 1;
+        (z >= 7)  ? 5 : 3;
 
     // Bug #15 Fix: Per-tile road label deduplication grid (prevents dense stacked duplicate road names!)
     std::unordered_map<std::string, std::vector<std::pair<int32_t, int32_t>>> emitted_label_positions;
@@ -1201,26 +1201,30 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                 }
                 dedup_spots[spot_key] = cam.cam_type;
 
+                // Bug #60 Fix: Emit exact unified category IDs matching NKMapCore & Swift HUD/Detail Sheet!
                 int64_t cat = 5;
                 std::string lbl;
                 if (cam.cam_type == 4) {
-                    cat = 2; // True Section Speed START
+                    cat = 2; // Section Speed START
                     lbl = cam.speed_limit_kmh > 0 ? ("區間" + std::to_string(cam.speed_limit_kmh)) : "區間起點";
                 } else if (cam.cam_type == 5) {
-                    cat = 2; // True Section Speed END
+                    cat = 2; // Section Speed END
                     lbl = "區間終";
                 } else if (cam.cam_type == 6) {
-                    cat = 1; // Tech Enforcement / Red-Light
-                    lbl = "執法";
+                    cat = 6; // AI Tech Enforcement
+                    lbl = "科技執法";
                 } else if (cam.cam_type == 3) {
-                    cat = 1; // Red-Light + Speed
+                    cat = 3; // Red-Light + Speed
                     lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "闖紅燈";
+                } else if (cam.cam_type == 2) {
+                    cat = 7; // Pure Red-Light Camera
+                    lbl = "闖紅燈";
                 } else if (cam.cam_type == 1) {
-                    cat = 5; // Mobile / Frequent speed trap
-                    lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "測速";
+                    cat = 1; // Mobile / Frequent Speed Trap
+                    lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "流動測速";
                 } else {
-                    cat = 5; // Fixed / Elevated / Highway speed camera
-                    lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "測速";
+                    cat = 5; // Fixed Speed Camera
+                    lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "固定測速";
                 }
                 const std::vector<uint32_t> tags = {
                     cam_k_cat, cameras_layer.internInt(cat),

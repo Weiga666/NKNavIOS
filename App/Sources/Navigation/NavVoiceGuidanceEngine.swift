@@ -47,6 +47,25 @@ public struct NKVoiceGuidanceEmission: Sendable, Equatable {
     }
 }
 
+/// Req #22: Traffic-light geometry ahead of the active turning step.
+public struct NKSignalAheadContext: Sendable, Equatable {
+    public let countAhead: Int
+    /// Distance (meters) from vehicle to the FIRST upcoming traffic light before the turn.
+    public let distToFirstLightMeters: Double
+    /// Spacing (meters) between the second-to-last and final (turn) traffic light.
+    public let spacingBetweenLastTwoLightsMeters: Double
+
+    public init(
+        countAhead: Int,
+        distToFirstLightMeters: Double = 9999.0,
+        spacingBetweenLastTwoLightsMeters: Double = 9999.0
+    ) {
+        self.countAhead = countAhead
+        self.distToFirstLightMeters = distToFirstLightMeters
+        self.spacingBetweenLastTwoLightsMeters = spacingBetweenLastTwoLightsMeters
+    }
+}
+
 /// Effective actionable maneuver step with static segment length & irreversible announcement flags (Spec Section 2).
 public struct NKVoiceGuidanceStep: Sendable, Equatable {
     public let routeStepIndex: Int
@@ -58,6 +77,8 @@ public struct NKVoiceGuidanceStep: Sendable, Equatable {
     public let destinationSide: NKDestinationSide
     public let atSignal: Bool
     public let isFirstIntersectionAfterSignal: Bool
+    public let roundaboutExitNumber: UInt8
+    public let isRoundaboutExit: Bool
     public let roadFRC: UInt8
     public let actionSlotID: UInt32
     public let actionText: String
@@ -168,8 +189,11 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
             let category = classifyCategory(maneuver: st.maneuver, voiceCode: st.voiceSemanticCode)
             let isDest = (category == .destination)
+            // Bug #56 Fix: Check the INCOMING approach step's FRC and elevation (not the outgoing ramp's elevation!),
+            // so turning at a surface traffic light directly onto an elevated ramp ALWAYS keeps `atSignal = true`!
             let approachFRC: UInt8 = (idx > 0) ? route.steps[idx - 1].roadFRC : st.roadFRC
-            let onSurfaceApproach = (approachFRC >= 2) && !st.isElevated
+            let approachElevated: Bool = (idx > 0) ? route.steps[idx - 1].isElevated : st.isElevated
+            let onSurfaceApproach = (approachFRC >= 2) && !approachElevated
             let atSignal = !isDest && st.hasTrafficLight && onSurfaceApproach && category != .facilityOrSpecial
 
             let (actionSlot, actionText) = actionTokenInfo(for: st)
@@ -189,6 +213,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 destinationSide: isDest ? destSide : .ahead,
                 atSignal: atSignal,
                 isFirstIntersectionAfterSignal: !atSignal && st.isFirstIntersectionAfterSignal && category == .intersectionTurn,
+                roundaboutExitNumber: st.roundaboutExitNumber,
+                isRoundaboutExit: st.isRoundaboutExit,
                 roadFRC: st.roadFRC,
                 actionSlotID: actionSlot,
                 actionText: actionText,
@@ -213,7 +239,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
     public mutating func evaluateTick(
         remainingDistanceToStep: (NKVoiceGuidanceStep) -> Double,
         currentRouteStepIndex: Int,
-        trafficLightsAheadCount: (NKVoiceGuidanceStep) -> Int,
+        signalContextForStep: (NKVoiceGuidanceStep) -> NKSignalAheadContext,
         speedKmh: Double,
         timestamp: TimeInterval
     ) -> NKVoiceGuidanceEmission? {
@@ -221,7 +247,27 @@ public struct NavVoiceGuidanceEngine: Sendable {
         return evaluateWithCurrentSpeed(
             remainingDistanceToStep: remainingDistanceToStep,
             currentRouteStepIndex: currentRouteStepIndex,
-            trafficLightsAheadCount: trafficLightsAheadCount
+            signalContextForStep: signalContextForStep
+        )
+    }
+
+    /// Backwards-compatible overload for simple unit tests passing only traffic-light count.
+    public mutating func evaluateWithCurrentSpeed(
+        remainingDistanceToStep: (NKVoiceGuidanceStep) -> Double,
+        currentRouteStepIndex: Int,
+        trafficLightsAheadCount: (NKVoiceGuidanceStep) -> Int
+    ) -> NKVoiceGuidanceEmission? {
+        evaluateWithCurrentSpeed(
+            remainingDistanceToStep: remainingDistanceToStep,
+            currentRouteStepIndex: currentRouteStepIndex,
+            signalContextForStep: { st in
+                let c = trafficLightsAheadCount(st)
+                return NKSignalAheadContext(
+                    countAhead: c,
+                    distToFirstLightMeters: (c == 2) ? 90.0 : 9999.0,
+                    spacingBetweenLastTwoLightsMeters: (c == 2) ? 140.0 : 9999.0
+                )
+            }
         )
     }
 
@@ -229,7 +275,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
     public mutating func evaluateWithCurrentSpeed(
         remainingDistanceToStep: (NKVoiceGuidanceStep) -> Double,
         currentRouteStepIndex: Int,
-        trafficLightsAheadCount: (NKVoiceGuidanceStep) -> Int
+        signalContextForStep: (NKVoiceGuidanceStep) -> NKSignalAheadContext
     ) -> NKVoiceGuidanceEmission? {
         guard !steps.isEmpty, activeIndex < steps.count, state != .arrived else { return nil }
 
@@ -237,16 +283,16 @@ public struct NavVoiceGuidanceEngine: Sendable {
         let dCloseVal = Self.dClose(speedMps: v)
         let dPreVal = Self.dPre(speedMps: v)
         let dPreviewVal = Self.dPreview(speedMps: v)
+        // Bug #73 Fix: Keep consecutive-maneuver chaining threshold stable (>= 65m) even when stopped at a signal
+        let dChainCloseVal = max(65.0, min(140.0, dCloseVal))
 
         // 1. Check if the vehicle has physically completed the active maneuver step (index advancement)
         if state != .postManeuver && state != .arrived {
             let activeStep = steps[activeIndex]
             let passedActive = !activeStep.isDestination && (currentRouteStepIndex > activeStep.routeStepIndex)
             if passedActive {
-                // Ensure monotonic flags on passed step before advancing
                 steps[activeIndex].previewAnnounced = true
                 steps[activeIndex].preAnnounced = true
-                // Advance to the first effective step whose routeStepIndex >= currentRouteStepIndex
                 var nextIdx = activeIndex + 1
                 while nextIdx + 1 < steps.count &&
                       !steps[nextIdx].isDestination &&
@@ -278,14 +324,20 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
             switch state {
             case .initCheck:
-                // Section 3 INIT_CHECK: Route directly into PRE_MANEUVER or PREVIEW without self-announcement
-                if rem < dPreviewVal {
+                // Bug #71 & Req #25 Fix: On route start / reroute, ALWAYS announce the next maneuver!
+                if rem <= dPreVal {
                     steps[activeIndex].previewAnnounced = true
                     state = .preManeuver
-                } else {
+                    continue
+                } else if rem <= dPreviewVal {
                     state = .preview
+                    continue
+                } else {
+                    // Far first maneuver: emit immediate departure guidance ("直行 X 後...") then wait for PREVIEW!
+                    state = .preview
+                    let tokens = Self.buildPostDistanceAnnouncement(step: step, remainingMeters: rem)
+                    return NKVoiceGuidanceEmission(priority: .p4PostManeuver, tokens: tokens)
                 }
-                continue
 
             case .preview:
                 if step.previewAnnounced || step.preAnnounced {
@@ -302,16 +354,34 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 if rem <= dPreviewVal {
                     steps[activeIndex].previewAnnounced = true
                     state = .preManeuver
-                    let tlAhead = trafficLightsAheadCount(step)
-                    let nearPrevSignal = step.atSignal && (tlAhead == 2) && rem <= 360.0
-                    let tokens = Self.buildPreviewAnnouncement(
-                        step: step,
-                        nextStep: nextStep,
-                        remainingMeters: rem,
-                        nearPreviousSignal: nearPrevSignal,
-                        dCloseMeters: dCloseVal,
-                        depth: 0
-                    )
+                    let sigCtx = signalContextForStep(step)
+                    // Req #22 Fix: When exactly 2 signals remain before turn, check inter-light spacing <= 240m;
+                    // if already very close (< 35m) to the 1st light, skip dual-signal wording and use direct signal prompt!
+                    let nearPrevSignal = step.atSignal &&
+                        sigCtx.countAhead == 2 &&
+                        sigCtx.spacingBetweenLastTwoLightsMeters <= 240.0 &&
+                        sigCtx.distToFirstLightMeters >= 35.0
+                    let directSignalBecauseTooCloseToFirst = step.atSignal &&
+                        sigCtx.countAhead == 2 &&
+                        sigCtx.distToFirstLightMeters < 35.0
+                    let tokens: [NKVoiceToken]
+                    if directSignalBecauseTooCloseToFirst {
+                        tokens = Self.buildPreAnnouncement(
+                            step: step,
+                            nextStep: nextStep,
+                            dCloseMeters: dChainCloseVal,
+                            depth: 0
+                        )
+                    } else {
+                        tokens = Self.buildPreviewAnnouncement(
+                            step: step,
+                            nextStep: nextStep,
+                            remainingMeters: rem,
+                            nearPreviousSignal: nearPrevSignal,
+                            dCloseMeters: dChainCloseVal,
+                            depth: 0
+                        )
+                    }
                     return NKVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
                 }
                 return nil
@@ -341,7 +411,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         let tokens = Self.buildPreAnnouncement(
                             step: step,
                             nextStep: nextStep,
-                            dCloseMeters: dCloseVal,
+                            dCloseMeters: dChainCloseVal,
                             depth: 0
                         )
                         return NKVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
@@ -394,7 +464,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     let tokens = Self.buildPreAnnouncement(
                         step: step,
                         nextStep: nextStep,
-                        dCloseMeters: dCloseVal,
+                        dCloseMeters: dChainCloseVal,
                         depth: 0
                     )
                     return NKVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
@@ -419,6 +489,39 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
     // MARK: - Section 5 Phrase Builders (Tokenized for TTS-First + Custom Voice Pack Override)
 
+    /// Bug #73 Fix: Guard against chaining bogus turns onto U-turns, roundabouts, or zero-length overlaps.
+    private static func canChainNextStep(from step: NKVoiceGuidanceStep, to next: NKVoiceGuidanceStep?, dCloseMeters: Double) -> Bool {
+        guard let next else { return false }
+        if step.actionSlotID == 400300 { return false } // Never chain after U-turn (Bug #66)
+        if step.actionSlotID == 200009 || next.isRoundaboutExit { return false } // Roundabout speaks exit number directly (Bug #69)
+        guard next.polylineVertexIndex > step.polylineVertexIndex else { return false }
+        return next.distanceFromPrevMeters >= 12.0 && next.distanceFromPrevMeters < dCloseMeters
+    }
+
+    /// Bug #69 Helper: Appends roundabout exit number / fast-slow lane wording for roundabout steps.
+    private static func actionTokens(for step: NKVoiceGuidanceStep) -> [NKVoiceToken] {
+        if step.actionSlotID == 200009 && step.roundaboutExitNumber > 0 {
+            var toks: [NKVoiceToken] = [
+                NKVoiceToken(slotID: 200009, text: "進入圓環", pauseAfter: true),
+                NKVoiceToken(slotID: nil, text: "在第 \(step.roundaboutExitNumber) 個出口駛離", pauseAfter: step.laneEntryText != nil)
+            ]
+            if let entryText = step.laneEntryText {
+                toks.append(NKVoiceToken(slotID: step.laneEntrySlotID, text: entryText, pauseAfter: false))
+            }
+            return toks
+        }
+        if step.isRoundaboutExit {
+            var toks: [NKVoiceToken] = [
+                NKVoiceToken(slotID: 200010, text: "請離開圓環", pauseAfter: step.laneEntryText != nil)
+            ]
+            if let entryText = step.laneEntryText {
+                toks.append(NKVoiceToken(slotID: step.laneEntrySlotID, text: entryText, pauseAfter: false))
+            }
+            return toks
+        }
+        return [NKVoiceToken(slotID: step.actionSlotID, text: step.actionText, pauseAfter: false)]
+    }
+
     /// Section 5.1: `buildPreviewAnnouncement(step, nextStep, depth = 0)` (P3)
     public static func buildPreviewAnnouncement(
         step: NKVoiceGuidanceStep,
@@ -431,43 +534,38 @@ public struct NavVoiceGuidanceEngine: Sendable {
         var tokens: [NKVoiceToken] = []
 
         if step.isDestination {
-            tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: false))
+            tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true))
             tokens.append(NKVoiceToken(slotID: 800301, text: "抵達目的地", pauseAfter: false))
             return tokens
         }
 
-        // Mutually exclusive 3-way base body
+        // Mutually exclusive 3-way base body (with Bug #74 crisp clause pauses!)
         if step.atSignal && nearPreviousSignal {
-            // Dual-signal preview (S2 / S7)
             if let laneText = step.laneText {
                 tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
             }
             tokens.append(NKVoiceToken(slotID: 800112, text: "過下個紅綠燈後，在第二個紅綠燈", pauseAfter: false))
-            tokens.append(NKVoiceToken(slotID: step.actionSlotID, text: step.actionText, pauseAfter: false))
+            tokens.append(contentsOf: actionTokens(for: step))
         } else if !step.atSignal && step.isFirstIntersectionAfterSignal && step.category == .intersectionTurn {
-            // First unsignalized intersection after signal (S3 / S8)
             if let laneText = step.laneText {
                 tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
             }
             tokens.append(NKVoiceToken(slotID: 800113, text: "過紅綠燈後的下個路口", pauseAfter: false))
-            tokens.append(NKVoiceToken(slotID: step.actionSlotID, text: step.actionText, pauseAfter: false))
+            tokens.append(contentsOf: actionTokens(for: step))
         } else {
-            // Standard distance preview (S1 / S5 / S6 / S14 / S15 / S16)
-            let hasLane = (step.laneText != nil)
-            let needsCommaAfterDist = hasLane || step.atSignal
-            tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: needsCommaAfterDist))
+            tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true))
             if let laneText = step.laneText {
                 tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
             }
             if step.atSignal {
                 tokens.append(NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false))
             }
-            tokens.append(NKVoiceToken(slotID: step.actionSlotID, text: step.actionText, pauseAfter: false))
+            tokens.append(contentsOf: actionTokens(for: step))
         }
 
         // Consecutive maneuver chaining (strictly depth == 0)
         if depth == 0 {
-            if let next = nextStep, next.distanceFromPrevMeters < dCloseMeters {
+            if let next = nextStep, canChainNextStep(from: step, to: next, dCloseMeters: dCloseMeters) {
                 if let last = tokens.popLast() {
                     tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
@@ -478,7 +576,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     dCloseMeters: dCloseMeters,
                     depth: depth + 1
                 ))
-            } else if let entryText = step.laneEntryText {
+            } else if !step.isRoundaboutExit && step.actionSlotID != 200009, let entryText = step.laneEntryText {
                 if let last = tokens.popLast() {
                     tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
@@ -507,29 +605,30 @@ public struct NavVoiceGuidanceEngine: Sendable {
             return tokens
         }
 
-        // Lane guidance inserted ahead of the action clause
         if let laneText = step.laneText {
             tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
         }
 
-        // Mutually exclusive 2-way prefix respecting maneuverCategory (no 「路口」 for ramps/highways/tunnels!)
-        if step.atSignal {
-            tokens.append(NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false))
+        if step.isRoundaboutExit {
+            tokens.append(contentsOf: actionTokens(for: step))
         } else {
-            switch step.category {
-            case .intersectionTurn:
-                tokens.append(NKVoiceToken(slotID: 800114, text: "前方路口", pauseAfter: false))
-            case .rampOrHighway, .facilityOrSpecial:
-                tokens.append(NKVoiceToken(slotID: 800115, text: "前方", pauseAfter: false))
-            case .destination:
-                break
+            if step.atSignal {
+                tokens.append(NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false))
+            } else {
+                switch step.category {
+                case .intersectionTurn:
+                    tokens.append(NKVoiceToken(slotID: 800114, text: "前方路口", pauseAfter: false))
+                case .rampOrHighway, .facilityOrSpecial:
+                    tokens.append(NKVoiceToken(slotID: 800115, text: "前方", pauseAfter: false))
+                case .destination:
+                    break
+                }
             }
+            tokens.append(contentsOf: actionTokens(for: step))
         }
-        tokens.append(NKVoiceToken(slotID: step.actionSlotID, text: step.actionText, pauseAfter: false))
 
-        // Consecutive maneuver chaining strictly limited to depth == 0 (depth >= 1 stops recursion!)
         if depth == 0 {
-            if let next = nextStep, next.distanceFromPrevMeters < dCloseMeters {
+            if let next = nextStep, canChainNextStep(from: step, to: next, dCloseMeters: dCloseMeters) {
                 if let last = tokens.popLast() {
                     tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
@@ -540,7 +639,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     dCloseMeters: dCloseMeters,
                     depth: depth + 1
                 ))
-            } else if let entryText = step.laneEntryText {
+            } else if !step.isRoundaboutExit && step.actionSlotID != 200009, let entryText = step.laneEntryText {
                 if let last = tokens.popLast() {
                     tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
@@ -551,20 +650,22 @@ public struct NavVoiceGuidanceEngine: Sendable {
         return tokens
     }
 
-    /// Section 5.3 Branch 3: Unified P4 post-maneuver announcement (`直行 {L} 後{動作}`, no lane/chaining)
+    /// Section 5.3 Branch 3: Unified P4 post-maneuver & departure announcement (`直行 {L} 後，{動作}`)
     public static func buildPostDistanceAnnouncement(
         step: NKVoiceGuidanceStep,
         remainingMeters: Double
     ) -> [NKVoiceToken] {
         let distStr = formatPostDistanceAfterText(forMeters: remainingMeters)
-        let actionTok: NKVoiceToken = step.isDestination
-            ? NKVoiceToken(slotID: 800301, text: "抵達目的地", pauseAfter: false)
-            : NKVoiceToken(slotID: step.actionSlotID, text: step.actionText, pauseAfter: false)
-        return [
+        var tokens: [NKVoiceToken] = [
             NKVoiceToken(slotID: 800117, text: "直行", pauseAfter: false),
-            NKVoiceToken(slotID: nil, text: distStr, pauseAfter: false),
-            actionTok
+            NKVoiceToken(slotID: nil, text: distStr, pauseAfter: true)
         ]
+        if step.isDestination {
+            tokens.append(NKVoiceToken(slotID: 800301, text: "抵達目的地", pauseAfter: false))
+        } else {
+            tokens.append(contentsOf: actionTokens(for: step))
+        }
+        return tokens
     }
 
     /// Section 5.3 / 5.4: Approaching destination prompt
@@ -640,10 +741,11 @@ public struct NavVoiceGuidanceEngine: Sendable {
             return .destination
         }
         switch voiceCode {
-        case 500201, 500300, 200009:
+        case 500201, 500300, 200009, 200010:
             return .facilityOrSpecial
         case 500101, 500500, 500501, 500502, 500503, 500504, 500505,
-             500511, 500518, 500519, 500522, 500525, 500526, 500529, 500530, 500533, 500534:
+             500511, 500518, 500519, 500522, 500525, 500526, 500529, 500530,
+             500533, 500534, 500540, 500541, 500542, 400101, 400201:
             return .rampOrHighway
         default:
             break

@@ -323,22 +323,18 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
             ? (activeCam?.speedLimitKmh ?? 0)
             : ((activeSectionZone?.speedLimitKmh ?? 0) > 0 ? (activeSectionZone?.speedLimitKmh ?? 0) : nav.currentSpeedLimitKmh)
         let tol = theme.overspeedToleranceKmh
-        // Mod 9m1 + Req 9m1.1: Exceeds speed limit + grace tolerance -> Orange; over limit within grace -> Yellow; normal -> Primary
+        // Req 9m1.2 Fix: Regardless of whether a camera is ahead:
+        // normal -> white, within grace -> yellow, over grace -> orange;
+        // ONLY when a speed camera IS ahead AND speed exceeds limit + grace -> red banner background!
         let isOverGrace = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > (effectiveLimit + tol)
         let isWithinGraceOverspeed = theme.enableOverspeedWarning && effectiveLimit > 0 && roundedSpeed > effectiveLimit && !isOverGrace
-        let speedTextColor: Color = isOverGrace ? Color.orange : (isWithinGraceOverspeed ? Color.yellow : Color.primary)
+        let speedTextColor: Color = isOverGrace ? Color.orange : (isWithinGraceOverspeed ? Color.yellow : Color.white)
 
-        // Req 9m1.2: Never tint banner background when no enforcement camera is ahead — only change speed text color!
         let hasCamAhead = (activeCam != nil)
         let isCamOverspeed = hasCamAhead && theme.enableOverspeedWarning && (activeCam.map { cam in
             cam.speedLimitKmh > 0 && roundedSpeed > (cam.speedLimitKmh + tol)
         } ?? false)
-        let isCamWithinGrace = hasCamAhead && theme.enableOverspeedWarning && !isCamOverspeed && (activeCam.map { cam in
-            cam.speedLimitKmh > 0 && roundedSpeed > cam.speedLimitKmh
-        } ?? false)
-        let cardAlertBackground: Color = isCamOverspeed
-            ? Color.orange.opacity(0.76)
-            : (isCamWithinGrace ? Color.yellow.opacity(0.24) : Color.clear)
+        let cardAlertBackground: Color = isCamOverspeed ? Color.red.opacity(0.84) : Color.clear
 
         let hasActiveTurnGuidance = (nav.driveMode == .activeNavigation &&
             nav.activeRoute != nil &&
@@ -1003,6 +999,7 @@ private struct CurrentRoadFooterStripView: View {
         switch nav.currentLaneLabel {
         case "快車道": return .cyan
         case "慢車道": return .mint
+        case "快速道路": return .blue
         case "高架道路": return .orange
         case "隧道", "地下道": return .indigo
         default: return theme.routeGlowColor

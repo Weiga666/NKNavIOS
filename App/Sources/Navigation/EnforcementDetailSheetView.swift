@@ -24,7 +24,7 @@ public struct EnforcementDetailSheetView: View {
     private var iconName: String {
         switch item.category {
         case 2: return "gauge.with.dots.needle.67percent"
-        case 3, 6: return "exclamationmark.triangle.fill"
+        case 3, 6, 7: return "exclamationmark.triangle.fill"
         case 1: return "car.side.and.exclamationmark"
         default: return item.speedLimitKmh > 0 ? "camera.metering.spot" : "exclamationmark.triangle.fill"
         }
@@ -33,7 +33,7 @@ public struct EnforcementDetailSheetView: View {
     private var accentColor: Color {
         switch item.category {
         case 2: return .purple
-        case 3, 6: return .orange
+        case 3, 6, 7: return .orange
         case 1: return .yellow
         default: return .red
         }

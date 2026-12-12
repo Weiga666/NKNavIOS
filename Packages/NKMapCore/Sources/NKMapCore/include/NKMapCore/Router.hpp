@@ -62,6 +62,8 @@ struct RouteStep {
     bool enters_fast_lane = false;          // New Req #17: True if maneuver turns/merges into a fast lane (facil_type == 12)
     bool enters_slow_lane = false;          // New Req #17: True if maneuver turns/merges into a slow lane (facil_type == 13)
     bool is_first_intersection_after_signal = false; // Voice Spec S3: True if non-signalized turn is first intersection after a signal
+    uint8_t roundabout_exit_number = 0;     // Bug #69: 1-based distinct road-name exit index when entering a roundabout
+    bool is_roundabout_exit = false;        // Bug #69: True for the explicit exit-roundabout maneuver step
 };
 
 struct RouteResult {

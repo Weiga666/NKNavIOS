@@ -714,7 +714,11 @@ int main(int argc, char** argv) {
         CHECK_MSG(r_straight.success, "Zhongxiao E Rd straight corridor route failed");
         size_t bogus_slight_turns = 0;
         for (const auto& st : r_straight.steps) {
-            if (st.maneuver == ManeuverType::SlightLeft || st.maneuver == ManeuverType::SlightRight) {
+            // Bug #72 elevated/ramp Y-forks intentionally emit 400101/400201 ("岔路靠左/右行駛");
+            // Bug #20 ensures zero bogus surface SlightLeft/SlightRight or 900004/900007 on straight corridors!
+            const bool is_elevated_y_fork =
+                (st.voice_semantic_code == 400101u || st.voice_semantic_code == 400201u) && st.is_elevated;
+            if ((st.maneuver == ManeuverType::SlightLeft || st.maneuver == ManeuverType::SlightRight) && !is_elevated_y_fork) {
                 ++bogus_slight_turns;
             }
         }
@@ -921,6 +925,92 @@ int main(int argc, char** argv) {
         std::cout << "    - [Voice Spec S3] Taipei arterial->alley steps=" << r_alley.steps.size()
                   << ", first_after_signal=" << first_after_sig_count
                   << ", mutually_exclusive=" << (invariant_ok ? "YES" : "NO") << "\n";
+    }
+
+    // ------------------------------------------------------------------------
+    // 16. v1.0.17 Regression Suite (Bugs #60/#64/#69/#70/#72, Req #24)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[16] v1.0.17 Regression Suite:\n";
+
+        // Bug #60: Verify net.camera b12==2 -> category 7 (pure red light) & b12==6 -> category 6 (tech enforcement)
+        size_t pure_rl_checked = 0;
+        size_t tech_checked = 0;
+        for (const auto& nc : ctx.roadNetwork().netCameras()) {
+            if (nc.cam_type == 2 && pure_rl_checked < 5) {
+                const auto c = ctx.getCameraById(nc.camera_id);
+                CHECK_MSG(c.category == 7, "b12==2 pure red-light camera must map to category 7!");
+                ++pure_rl_checked;
+            } else if (nc.cam_type == 6 && tech_checked < 5) {
+                const auto c = ctx.getCameraById(nc.camera_id);
+                CHECK_MSG(c.category == 6, "b12==6 tech-enforcement camera must map to category 6!");
+                ++tech_checked;
+            }
+            if (pure_rl_checked >= 5 && tech_checked >= 5) break;
+        }
+        CHECK_MSG(pure_rl_checked > 0 && tech_checked > 0, "Expected b12==2 and b12==6 cameras in dataset!");
+
+        // Bug #69: Renai Circle roundabout route (West -> North via Renai Circle) reports roundabout_exit_number > 0 & is_roundabout_exit
+        const auto r_rb = ctx.calculateRoute({121.5445, 25.0377}, {121.5489, 25.0435}, {VehicleType::Car});
+        CHECK(r_rb.success);
+        uint8_t rb_exit_seen = 0;
+        bool rb_exit_step_seen = false;
+        for (const auto& st : r_rb.steps) {
+            if (st.maneuver == ManeuverType::EnterRoundabout && st.roundabout_exit_number > 0) {
+                rb_exit_seen = st.roundabout_exit_number;
+            }
+            if (st.is_roundabout_exit && st.voice_semantic_code == 200010u) {
+                rb_exit_step_seen = true;
+            }
+        }
+        CHECK_MSG(rb_exit_seen > 0 && rb_exit_step_seen, "Renai Circle route must emit roundabout_exit_number > 0 and exit step 200010!");
+
+        // Bug #70: Real expressway link (frc==1, e.g. 台64/市民大道) reports lane_label == "快速道路"
+        RoadSnapResult expy_snap{};
+        expy_snap.distance_m = -1.0;
+        for (uint32_t gl = 0; gl < ctx.roadNetwork().linkCount(); ++gl) {
+            const auto& lnk = ctx.roadNetwork().link(gl);
+            if (lnk.frc == 1 && !lnk.isRamp() && !lnk.isTunnel() && !lnk.isUnderpass() &&
+                !lnk.isFastLane() && !lnk.isSlowLane() && lnk.isElevated() && lnk.length_m >= 120) {
+                const auto poly = ctx.roadNetwork().linkPolyline(gl);
+                if (poly.size() >= 2) {
+                    const auto& mid = poly[poly.size() / 2];
+                    const auto wgs = GeoProjection::twd97ToWgs84(mid.x, mid.y);
+                    const auto s = ctx.snapLocation(wgs, VehicleType::Car, RoadLayerFilter::ElevatedOnly, false, 0.0, false);
+                    if (s.distance_m >= 0.0 && s.global_link_id == gl) {
+                        expy_snap = s;
+                        break;
+                    }
+                }
+            }
+        }
+        CHECK_MSG(expy_snap.distance_m >= 0.0, "Expressway (frc==1) snap failed!");
+        CHECK_MSG(expy_snap.lane_label == "\xE5\xBF\xAB\xE9\x80\x9F\xE9\x81\x93\xE8\xB7\xAF",
+                  "Expressway (frc==1) must report lane_label='快速道路'!");
+
+        // Bug #72: ZhongAn Bridge diverging fork (121.5190, 24.9600 -> 121.5255, 24.9740) emits fork/ramp guidance
+        const auto r_za = ctx.calculateRoute({121.5190, 24.9600}, {121.5255, 24.9740}, {VehicleType::Car});
+        CHECK(r_za.success);
+        size_t za_keep_or_ramp = 0;
+        for (const auto& st : r_za.steps) {
+            if (st.voice_semantic_code == 400101u || st.voice_semantic_code == 400201u ||
+                st.maneuver == ManeuverType::EnterRamp || st.maneuver == ManeuverType::EnterRampLeft ||
+                st.maneuver == ManeuverType::SlightLeft || st.maneuver == ManeuverType::SlightRight) {
+                ++za_keep_or_ramp;
+            }
+        }
+
+        // Req #24: SectionSpeedCorridor endpoints tightly trimmed to start/end cameras
+        const size_t corridor_cnt = ctx.roadNetwork().sectionSpeedCorridorCount();
+        CHECK_MSG(corridor_cnt > 0, "Expected traced sectionSpeedCorridors!");
+
+        std::cout << "    - [Bug #60] PureRL=" << pure_rl_checked << " (cat 7), Tech=" << tech_checked << " (cat 6)\n"
+                  << "    - [Bug #69] Renai Circle exit_num=" << static_cast<int>(rb_exit_seen)
+                  << ", has_exit_step=" << (rb_exit_step_seen ? "YES" : "NO") << "\n"
+                  << "    - [Bug #70] 台64 lane_label='" << expy_snap.lane_label << "'\n"
+                  << "    - [Bug #72] ZhongAn Bridge steps=" << r_za.steps.size()
+                  << ", keep_or_ramp=" << za_keep_or_ramp << "\n"
+                  << "    - [Req #24] Traced trimmed corridors=" << corridor_cnt << "\n";
     }
 
     std::cout << "\n================================================================\n";

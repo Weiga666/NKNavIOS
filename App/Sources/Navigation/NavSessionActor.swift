@@ -514,13 +514,35 @@ public final class NavSessionController {
         if let pre = precomputedRoute {
             route = pre
         } else {
-            route = await routingClient.calculateRoute(
+            // Bug #68 Fix: Respect current snapped fast lane / elevated / expressway layer when starting navigation
+            // so driving on a fast lane NEVER routes down onto the parallel slow lane!
+            var startPrefs = preferences
+            if startPrefs.startLayer == .automatic, let snap = lastCommittedSnap {
+                if snap.isElevated {
+                    startPrefs.startLayer = .elevatedOnly
+                } else if snap.laneLabel == "快車道" {
+                    startPrefs.startLayer = .fastLaneOnly
+                }
+            }
+            if let lockedRoute = await routingClient.calculateRoute(
                 from: currentCoordinate,
                 to: destination,
                 originHeadingDegrees: effectiveStartHeading,
-                preferences: preferences,
+                preferences: startPrefs,
                 strategyLabel: "推薦路線"
-            )
+            ) {
+                route = lockedRoute
+            } else if startPrefs.startLayer != preferences.startLayer {
+                route = await routingClient.calculateRoute(
+                    from: currentCoordinate,
+                    to: destination,
+                    originHeadingDegrees: effectiveStartHeading,
+                    preferences: preferences,
+                    strategyLabel: "推薦路線"
+                )
+            } else {
+                route = nil
+            }
         }
         guard let route else { return }
 
@@ -530,7 +552,32 @@ public final class NavSessionController {
 
         sensorFusion.start()
         tripRecorder.beginTripIfNeeded(modeLabel: "導航行程", vehicle: preferences.vehicle, destinationTitle: title)
-        // Voice Spec Principle #2: Do not emit a separate independent start prompt; INIT_CHECK routes directly into PREVIEW / PRE_MANEUVER!
+        // Bug #71 & Req #25 Fix: Immediately evaluate INIT_CHECK on route start so departure next-maneuver voice fires right away!
+        if themeManager.enableVoiceGuidance,
+           let initialEmission = voiceGuidanceEngine.evaluateWithCurrentSpeed(
+               remainingDistanceToStep: { vStep in
+                   let vIdx = min(max(0, vStep.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
+                   let rawRem: Double = (vIdx < cumulativeRemainingMeters.count)
+                       ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vIdx])
+                       : vStep.distanceFromPrevMeters
+                   let vStopOffset: Double = (vStep.roadFRC <= 1 || vStep.isDestination) ? 0.0 : 14.0
+                   return max(0.0, rawRem - vStopOffset)
+               },
+               currentRouteStepIndex: currentStepIndex,
+               signalContextForStep: { vStep in
+                   self.computeSignalAheadContext(for: vStep, in: route, currentSegIndex: 0)
+               }
+           ) {
+            let pTag: String
+            switch initialEmission.priority {
+            case .p1Arrival: pTag = "P1"
+            case .p2PreManeuver: pTag = "P2"
+            case .p3Preview: pTag = "P3"
+            case .p4PostManeuver: pTag = "P4"
+            }
+            lastVoiceDebugSummary = "[\(pTag) 啟程] \(initialEmission.renderedDefaultText)"
+            audioManager.enqueueNavigationTokens(initialEmission.tokens, priority: initialEmission.priority)
+        }
         let firstStep = route.steps[min(currentStepIndex, max(0, route.steps.count - 1))]
         NavLiveActivityController.shared.startOrUpdate(
             destination: title,
@@ -1111,7 +1158,7 @@ public final class NavSessionController {
             switch cam.category {
             case 2:
                 return themeManager.enableSectionSpeedAlerts
-            case 3, 6:
+            case 3, 6, 7:
                 return themeManager.enableTechEnforcementAlerts
             default:
                 return themeManager.enableFixedCameraAlerts
@@ -1137,7 +1184,21 @@ public final class NavSessionController {
             }
         }
 
-        if driveMode != .idle, themeManager.enableVoiceGuidance {
+        // Bug #63 Fix: On surface streets, cap spoken enforcement lookahead to <= 320m (not 600m!),
+        // never announce cameras located PAST an upcoming turn onto another road, and wait until post-turn
+        // navigation guidance finishes speaking before announcing cameras on the newly entered road!
+        let isHighwayCorridor = isOnElevatedRoad || currentLaneLabel == "快速道路" || !currentRouteNumber.isEmpty
+        let spokenCamMaxDist = isHighwayCorridor ? maxCamDist : min(maxCamDist, 320.0)
+        let upcomingTurnDistanceLimit: Double? = {
+            guard driveMode == .activeNavigation,
+                  let route = activeRoute,
+                  currentStepIndex < route.steps.count else { return nil }
+            let nextSt = route.steps[currentStepIndex]
+            guard Self.isTurningManeuver(nextSt.maneuver) else { return nil }
+            return distanceToNextManeuverMeters + 18.0
+        }()
+
+        if driveMode != .idle, themeManager.enableVoiceGuidance, !audioManager.isSpeakingNavigationPostManeuver {
             let targetCam: NKSpeedCameraAlert?
             if let lockedCam = activeAnnouncedCamera {
                 targetCam = cams.first(where: { $0.id == lockedCam.id })
@@ -1147,13 +1208,20 @@ public final class NavSessionController {
                     if activeSectionSpeedZone != nil && cam.camType == 4 {
                         return false
                     }
-                    return cam.distanceMeters <= maxCamDist &&
-                           Self.shouldSpeakEnforcementAlert(for: cam, snap: effectiveSnap)
+                    let camLimitDist = (cam.camType == 4) ? maxCamDist : spokenCamMaxDist
+                    guard cam.distanceMeters <= camLimitDist else { return false }
+                    // Bug #63: Do not announce enforcement located on a DIFFERENT road after the upcoming turn
+                    if let turnLim = upcomingTurnDistanceLimit,
+                       cam.category != 3 && cam.category != 6 && cam.category != 7,
+                       cam.distanceMeters > turnLim {
+                        return false
+                    }
+                    return Self.shouldSpeakEnforcementAlert(for: cam, snap: effectiveSnap)
                 })
             }
 
             if let nearestCam = targetCam,
-               nearestCam.distanceMeters <= maxCamDist,
+               nearestCam.distanceMeters <= ((nearestCam.camType == 4) ? maxCamDist : spokenCamMaxDist),
                Self.shouldSpeakEnforcementAlert(for: nearestCam, snap: effectiveSnap) {
                 let tol = Double(themeManager.overspeedToleranceKmh)
                 let exceedsWithTol = nearestCam.speedLimitKmh > 0 &&
@@ -1167,6 +1235,7 @@ public final class NavSessionController {
                     spokenCameraStages[nearestCam.id] = shouldAnnounceClose ? 2 : (nearestCam.distanceMeters >= 420.0 ? 1 : 2)
                     activeAnnouncedCamera = nearestCam
                     if nearestCam.camType == 4 {
+                        // Bug #53 Fix: Section Speed Start Gate approaching uses P2 protected so overspeed NEVER suppresses it!
                         let distTok = NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true)
                         var tokens: [NKVoiceToken] = [
                             distTok,
@@ -1176,15 +1245,20 @@ public final class NavSessionController {
                             let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh)
                             tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(nearestCam.speedLimitKmh) 公里", pauseAfter: false))
                         }
-                        audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
+                        audioManager.enqueueSafetyTokens(tokens, priority: .p2PreManeuver, protected: true)
                     } else {
+                        // Bug #60 Fix: Speak exact enforcement type name matching net.camera b12!
                         let camSlot: UInt32
                         if nearestCam.category == 2 {
                             camSlot = 700804 // 有區間測速
                         } else if nearestCam.category == 1 {
                             camSlot = 700801 // 常有員警取締超速
-                        } else if nearestCam.category == 3 || nearestCam.category == 6 || nearestCam.speedLimitKmh == 0 {
-                            camSlot = 700803 // 有闖紅燈／科技執法
+                        } else if nearestCam.category == 7 || nearestCam.camType == 2 {
+                            camSlot = 700805 // 有闖紅燈照相
+                        } else if nearestCam.category == 3 || nearestCam.camType == 3 {
+                            camSlot = 700803 // 有闖紅燈兼測速照相
+                        } else if nearestCam.category == 6 || nearestCam.camType == 6 || nearestCam.speedLimitKmh == 0 {
+                            camSlot = 700806 // 有科技執法
                         } else {
                             camSlot = 700800 // 有固定測速照相
                         }
@@ -1204,7 +1278,7 @@ public final class NavSessionController {
                         }
                         audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
                     }
-                } else if themeManager.enableOverspeedWarning && exceedsWithTol {
+                } else if themeManager.enableOverspeedWarning && exceedsWithTol && nearestCam.camType != 4 {
                     if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
                         lastOverspeedVoiceTimestamp = sample.timestamp
                         audioManager.enqueueSafetyTokens(
@@ -1290,8 +1364,9 @@ public final class NavSessionController {
                 isRerouting = true
                 lastRerouteTimestamp = sample.timestamp
                 consecutiveOffRouteSamples = 0
-                if themeManager.enableVoiceGuidance {
-                    audioManager.enqueuePrompt(slotID: 900013) // Verified: 「偏離行程，重新規劃路線」
+                // Req #26 Fix: Reroute prompt ("偏離行程，重新規劃路線") is OFF by default; only speak if user enabled it!
+                if themeManager.enableVoiceGuidance && themeManager.enableRerouteVoicePrompt {
+                    audioManager.enqueuePrompt(slotID: 900013)
                 }
                 // Bug #23 + #47 Fix: Preserve actual elevated/surface layer on reroute so viaduct stays on viaduct!
                 var reroutePrefs = preferences
@@ -1406,10 +1481,8 @@ public final class NavSessionController {
                 return max(0.0, rawRem - vStopOffset - gpsLagPredictM)
             },
             currentRouteStepIndex: currentStepIndex,
-            trafficLightsAheadCount: { vStep in
-                route.trafficLightVertexIndices.reduce(0) { acc, vIdx in
-                    (vIdx > proj.segmentIndex && vIdx <= vStep.polylineVertexIndex + 1) ? (acc + 1) : acc
-                }
+            signalContextForStep: { vStep in
+                self.computeSignalAheadContext(for: vStep, in: route, currentSegIndex: proj.segmentIndex)
             },
             speedKmh: currentSpeedKmh,
             timestamp: sample.timestamp
@@ -1560,10 +1633,11 @@ public final class NavSessionController {
             let corridorTimeout = sectionTraveledMeters >= Double(zone.zoneLengthMeters) + 500.0
             if crossedEndGate || nearEndGateCam || passedEndGate || corridorTimeout {
                 if (crossedEndGate || nearEndGateCam || passedEndGate) && themeManager.enableVoiceGuidance {
-                    // Bug #54 Fix: Play spoken end-gate announcement ONLY (never play ordinary camera chime at section exit)
+                    // Bug #54 Fix: Protected spoken end-gate announcement ONLY (cannot be eaten by next prompt!)
                     audioManager.enqueueSafetyTokens(
                         [NKVoiceToken(slotID: 800403, text: NKVoiceSlotCatalog.defaultText(for: 800403), pauseAfter: false)],
-                        priority: .p2PreManeuver
+                        priority: .p2PreManeuver,
+                        protected: true
                     )
                 }
                 activeSectionSpeedZone = nil
@@ -1664,7 +1738,7 @@ public final class NavSessionController {
             remainingMeters: Double(zoneLengthMeters),
             coordinate: coordinate
         )
-        // Bug #43 + #53 Fix: Strictly announce entering Section Speed Zone upon crossing Start Gate with clean speech ONLY
+        // Bug #43 + #53 Fix: Protected Section Speed Start Gate announcement so it is NEVER silenced or dropped
         if themeManager.enableVoiceGuidance {
             var tokens: [NKVoiceToken] = [
                 NKVoiceToken(slotID: 800401, text: NKVoiceSlotCatalog.defaultText(for: 800401), pauseAfter: speedLimitKmh > 0)
@@ -1673,7 +1747,7 @@ public final class NavSessionController {
                 let limitSlot = Self.speedLimitVoiceSlot(forKmh: speedLimitKmh)
                 tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(speedLimitKmh) 公里", pauseAfter: false))
             }
-            audioManager.enqueueSafetyTokens(tokens, priority: .p2PreManeuver)
+            audioManager.enqueueSafetyTokens(tokens, priority: .p2PreManeuver, protected: true)
         }
         // Clear pending Start Gate lock so downstream cameras inside the corridor don't stay blocked
         if activeAnnouncedCamera?.id == startCameraID {
@@ -1682,10 +1756,43 @@ public final class NavSessionController {
         }
     }
 
-    /// Bug #38 (2) Fix: Show enforcement visually early on HUD, but defer spoken warning until entering that enforced corridor
-    /// (unless it is intersection / red-light enforcement `category 3 or 6` which applies approaching the intersection).
+    /// Req #22 Helper: Computes exact count, distance to 1st upcoming traffic light, and spacing between last two lights.
+    private func computeSignalAheadContext(
+        for vStep: NKVoiceGuidanceStep,
+        in route: NKCalculatedRoute,
+        currentSegIndex: Int
+    ) -> NKSignalAheadContext {
+        let lights = route.trafficLightVertexIndices.filter { vIdx in
+            vIdx > currentSegIndex && vIdx <= vStep.polylineVertexIndex + 1
+        }
+        guard !lights.isEmpty else {
+            return NKSignalAheadContext(countAhead: 0)
+        }
+        let maxIdx = max(0, cumulativeRemainingMeters.count - 1)
+        let firstVtx = min(lights.first!, maxIdx)
+        let distToFirst: Double = (firstVtx < cumulativeRemainingMeters.count)
+            ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[firstVtx])
+            : 9999.0
+        var spacingLastTwo: Double = 9999.0
+        if lights.count >= 2 {
+            let secondLastVtx = min(lights[lights.count - 2], maxIdx)
+            let lastVtx = min(lights[lights.count - 1], maxIdx)
+            if secondLastVtx < cumulativeRemainingMeters.count && lastVtx < cumulativeRemainingMeters.count {
+                spacingLastTwo = max(0.0, cumulativeRemainingMeters[secondLastVtx] - cumulativeRemainingMeters[lastVtx])
+            }
+        }
+        return NKSignalAheadContext(
+            countAhead: lights.count,
+            distToFirstLightMeters: distToFirst,
+            spacingBetweenLastTwoLightsMeters: spacingLastTwo
+        )
+    }
+
+    /// Bug #38 (2) + #53 Fix: Show enforcement visually early on HUD, but defer spoken warning until entering that
+    /// enforced corridor — while ALWAYS allowing verified Section Speed Start Gates (`camType == 4`) and intersection cameras!
     private static func shouldSpeakEnforcementAlert(for cam: NKSpeedCameraAlert, snap: NKRoadSnapInfo?) -> Bool {
-        if cam.category == 3 || cam.category == 6 || cam.camType == 3 || cam.camType == 6 {
+        if cam.camType == 4 || cam.category == 3 || cam.category == 6 || cam.category == 7 ||
+           cam.camType == 2 || cam.camType == 3 || cam.camType == 6 {
             return true
         }
         guard let snap else { return false }
