@@ -382,6 +382,9 @@ public struct NKSpeedCameraAlert: Identifiable, Sendable {
     public let globalLinkID: UInt32
     public let endCameraID: Int32
     public let roadName: String
+    public let techFlags: UInt64
+    public let techItemCount: UInt8
+    public let techItemsText: String
 
     public init(
         id: Int32,
@@ -395,7 +398,10 @@ public struct NKSpeedCameraAlert: Identifiable, Sendable {
         camType: UInt8 = 0,
         globalLinkID: UInt32 = 0,
         endCameraID: Int32 = 0,
-        roadName: String = ""
+        roadName: String = "",
+        techFlags: UInt64 = 0,
+        techItemCount: UInt8 = 0,
+        techItemsText: String = ""
     ) {
         self.id = id
         self.coordinate = coordinate
@@ -409,6 +415,14 @@ public struct NKSpeedCameraAlert: Identifiable, Sendable {
         self.globalLinkID = globalLinkID
         self.endCameraID = endCameraID
         self.roadName = roadName
+        self.techFlags = techFlags
+        self.techItemCount = techItemCount
+        self.techItemsText = techItemsText
+    }
+
+    public var techItemsList: [String] {
+        guard !techItemsText.isEmpty else { return [] }
+        return techItemsText.split(separator: "、").map(String.init)
     }
 
     public var categoryLabel: String {
@@ -416,7 +430,11 @@ public struct NKSpeedCameraAlert: Identifiable, Sendable {
         case 2: return camType == 5 ? "區間終點" : "區間測速"
         case 3: return "闖紅燈測速"
         case 7: return "闖紅燈照相"
-        case 6: return "科技執法"
+        case 6:
+            if techItemCount == 1 && !techItemsText.isEmpty {
+                return techItemsText
+            }
+            return techItemCount >= 2 ? "多種科技執法" : "科技執法"
         case 1: return "常有取締"
         default: return speedLimitKmh > 0 ? "固定測速" : "科技執法"
         }
@@ -479,10 +497,18 @@ public struct NKEnforcementDetailItem: Identifiable, Sendable, Equatable {
     public let distanceMeters: Double?
     public let latitude: Double
     public let longitude: Double
+    public let techFlags: UInt64
+    public let techItemCount: UInt8
+    public let techItemsText: String
     public let descriptionText: String
 
     public var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    public var techItemsList: [String] {
+        guard !techItemsText.isEmpty else { return [] }
+        return techItemsText.split(separator: "、").map(String.init)
     }
 
     public var title: String {
@@ -490,7 +516,11 @@ public struct NKEnforcementDetailItem: Identifiable, Sendable, Equatable {
         case 2: return camType == 5 ? "區間測速終點門架" : "區間測速起點門架"
         case 3: return "闖紅燈兼測速照相"
         case 7: return "闖紅燈照相"
-        case 6: return Self.inferredTechEnforcementTitle(roadName: roadName)
+        case 6:
+            if techItemCount == 1 && !techItemsText.isEmpty {
+                return "科技執法・\(techItemsText)"
+            }
+            return techItemCount >= 2 ? "多功能科技執法（\(techItemCount) 項取締）" : Self.inferredTechEnforcementTitle(roadName: roadName)
         case 1: return "常有流動測速取締"
         default: return speedLimitKmh > 0 ? "固定式測速照相" : "科技執法監測點"
         }
@@ -498,12 +528,12 @@ public struct NKEnforcementDetailItem: Identifiable, Sendable, Equatable {
 
     private static func inferredTechEnforcementTitle(roadName: String) -> String {
         if roadName.contains("國道") || roadName.contains("快速") || roadName.contains("高架") || roadName.contains("交流道") || roadName.contains("匝道") {
-            return "高快速道路科技執法（跨槽化線／禁行／插隊）"
+            return "高快速道路科技執法"
         }
         if roadName.contains("隧道") || roadName.contains("橋") {
-            return "橋梁／隧道科技執法（跨雙白線／禁行車種）"
+            return "橋梁／隧道科技執法"
         }
-        return "路口多功能科技執法"
+        return "路口科技執法"
     }
 
     public init(
@@ -515,6 +545,9 @@ public struct NKEnforcementDetailItem: Identifiable, Sendable, Equatable {
         roadName: String = "",
         distanceMeters: Double? = nil,
         coordinate: CLLocationCoordinate2D,
+        techFlags: UInt64 = 0,
+        techItemCount: UInt8 = 0,
+        techItemsText: String = "",
         descriptionText: String? = nil
     ) {
         self.id = cameraID != 0 ? cameraID : Int32(clamping: Int((coordinate.latitude * 100_000).rounded()) ^ Int((coordinate.longitude * 100_000).rounded()))
@@ -527,12 +560,16 @@ public struct NKEnforcementDetailItem: Identifiable, Sendable, Equatable {
         self.distanceMeters = distanceMeters
         self.latitude = coordinate.latitude
         self.longitude = coordinate.longitude
+        self.techFlags = techFlags
+        self.techItemCount = techItemCount
+        self.techItemsText = techItemsText
         self.descriptionText = descriptionText ?? Self.defaultDescription(
             category: category,
             camType: camType,
             speedLimitKmh: speedLimitKmh,
             zoneLengthMeters: zoneLengthMeters,
-            roadName: roadName
+            roadName: roadName,
+            techItemsText: techItemsText
         )
     }
 
@@ -541,7 +578,8 @@ public struct NKEnforcementDetailItem: Identifiable, Sendable, Equatable {
         camType: UInt8,
         speedLimitKmh: Int,
         zoneLengthMeters: Int,
-        roadName: String = ""
+        roadName: String = "",
+        techItemsText: String = ""
     ) -> String {
         if category == 2 || camType == 4 || camType == 5 {
             if zoneLengthMeters > 0 {
@@ -558,13 +596,13 @@ public struct NKEnforcementDetailItem: Identifiable, Sendable, Equatable {
                 : "路口闖紅燈、越線停等自動化照相取締點。"
         }
         if category == 6 || camType == 6 || speedLimitKmh == 0 {
+            if !techItemsText.isEmpty {
+                return "本點位 AI 科技執法自動錄影舉發項目：\(techItemsText)。請務必遵守標誌標線與路口停讓規定。"
+            }
             if roadName.contains("國道") || roadName.contains("快速") || roadName.contains("高架") || roadName.contains("交流道") || roadName.contains("匝道") {
-                return "高快速道路／匝道 AI 科技執法：重點取締跨越雙白實線與槽化線、出口插隊、行駛路肩或禁行車種（離線圖資未細分單桿子項）。"
+                return "高快速道路／匝道 AI 科技執法：自動偵測違規跨線、插隊或禁行違規行為。"
             }
-            if roadName.contains("隧道") || roadName.contains("橋") {
-                return "橋梁／隧道 AI 科技執法：重點取締任意變換車道跨越雙白線、違規行駛禁行車道或未開大燈（離線圖資未細分單桿子項）。"
-            }
-            return "市區路口 AI 多功能科技執法：重點取締未禮讓行人、未依標誌標線轉彎、跨越雙白線、佔用停等區或違規停車（離線圖資未細分單桿子項）。"
+            return "市區路口 AI 科技執法監測點，請依標誌標線與號誌行駛並禮讓行人。"
         }
         if category == 1 {
             return "常有警政移動式三腳架或巡邏測速取締熱區，請依速限平穩行駛。"
@@ -1453,7 +1491,10 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
             camType: a.camera.cam_type,
             globalLinkID: a.camera.global_link_id,
             endCameraID: a.camera.end_camera_id,
-            roadName: String(a.camera.road_name)
+            roadName: String(a.camera.road_name),
+            techFlags: a.camera.tech_flags,
+            techItemCount: a.camera.tech_item_count,
+            techItemsText: String(a.camera.tech_items_text)
         )
     }
 
@@ -1470,7 +1511,10 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                 zoneLengthMeters: Int(cam.extra_length_m),
                 roadName: String(cam.road_name),
                 distanceMeters: nil,
-                coordinate: CLLocationCoordinate2D(latitude: cam.wgs84.lat, longitude: cam.wgs84.lon)
+                coordinate: CLLocationCoordinate2D(latitude: cam.wgs84.lat, longitude: cam.wgs84.lon),
+                techFlags: cam.tech_flags,
+                techItemCount: cam.tech_item_count,
+                techItemsText: String(cam.tech_items_text)
             )
         }
     }

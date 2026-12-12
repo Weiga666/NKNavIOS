@@ -82,6 +82,35 @@ public struct EnforcementDetailSheetView: View {
                     .padding(16)
                     .nkLiquidGlass(theme, cornerRadius: 22, prominent: true)
 
+                    // Bug #61 Fix: Exact AI Tech Enforcement violation items decoded from net.camera!
+                    if !item.techItemsList.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("本點位取締項目（共 \(item.techItemsList.count) 項）", systemImage: "checklist")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.orange)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(item.techItemsList, id: \.self) { violation in
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "exclamationmark.circle.fill")
+                                            .font(.caption.bold())
+                                            .foregroundStyle(.orange)
+                                        Text(violation)
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(.primary)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                            }
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .nkLiquidGlass(theme, cornerRadius: 20, prominent: true)
+                    }
+
                     // Enforcement Description
                     VStack(alignment: .leading, spacing: 8) {
                         Label("執法說明", systemImage: "info.circle.fill")

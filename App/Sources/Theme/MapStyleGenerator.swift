@@ -190,7 +190,7 @@ public enum MapStyleGenerator {
                 ]
             ],
 
-            // --- Tier 2: Expressways, Viaducts & Interchanges (rank 1..2) — Req #23: True translucent fill + crisp thin border ---
+            // --- Tier 2: Expressways, Viaducts & Interchanges (rank 1..2) — Item #4: Subtle muted translucent fill + butt caps (no joint circles!) ---
             [
                 "id": "roads-expressway-core",
                 "type": "line",
@@ -198,11 +198,11 @@ public enum MapStyleGenerator {
                 "source-layer": "roads",
                 "minzoom": 6,
                 "filter": ["all", [">=", ["get", "rank"], 1], ["<=", ["get", "rank"], 2]],
-                "layout": ["line-cap": "round", "line-join": "round"],
+                "layout": ["line-cap": "butt", "line-join": "round"],
                 "paint": [
-                    "line-color": roadExpress,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.6, 10, 3.2, 14, 7.0, 17, 12.0],
-                    "line-opacity": 0.46
+                    "line-color": isDark ? "#47739E" : "#E69B5C",
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.5, 10, 3.0, 14, 6.6, 17, 11.4],
+                    "line-opacity": isDark ? 0.22 : 0.24
                 ]
             ],
             [
@@ -212,16 +212,16 @@ public enum MapStyleGenerator {
                 "source-layer": "roads",
                 "minzoom": 6,
                 "filter": ["all", [">=", ["get", "rank"], 1], ["<=", ["get", "rank"], 2]],
-                "layout": ["line-cap": "round", "line-join": "round"],
+                "layout": ["line-cap": "butt", "line-join": "round"],
                 "paint": [
-                    "line-color": isDark ? "#7DD3FC" : "#EA580C",
-                    "line-gap-width": ["interpolate", ["linear"], ["zoom"], 6, 1.6, 10, 3.2, 14, 7.0, 17, 12.0],
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 0.5, 10, 0.8, 14, 1.1, 17, 1.4],
-                    "line-opacity": 0.90
+                    "line-color": isDark ? "#6E9BC2" : "#D98A46",
+                    "line-gap-width": ["interpolate", ["linear"], ["zoom"], 6, 1.5, 10, 3.0, 14, 6.6, 17, 11.4],
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 0.45, 10, 0.65, 14, 0.85, 17, 1.05],
+                    "line-opacity": isDark ? 0.44 : 0.48
                 ]
             ],
 
-            // --- Tier 1: National Freeways (rank == 0) — Req #23: True translucent fill + crisp thin border at every zoom! ---
+            // --- Tier 1: National Freeways (rank == 0) — Item #4: Subtle muted sage-green fill + butt caps (no end/joint circles!) ---
             [
                 "id": "roads-freeway-core",
                 "type": "line",
@@ -229,11 +229,11 @@ public enum MapStyleGenerator {
                 "source-layer": "roads",
                 "minzoom": 5,
                 "filter": ["==", ["get", "rank"], 0],
-                "layout": ["line-cap": "round", "line-join": "round"],
+                "layout": ["line-cap": "butt", "line-join": "round"],
                 "paint": [
-                    "line-color": roadFreeway,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 5, 2.0, 9, 3.8, 13, 7.2, 17, 13.2],
-                    "line-opacity": 0.46
+                    "line-color": isDark ? "#2F7A5E" : "#3AA678",
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 5, 1.9, 9, 3.6, 13, 6.8, 17, 12.6],
+                    "line-opacity": isDark ? 0.24 : 0.25
                 ]
             ],
             [
@@ -243,12 +243,12 @@ public enum MapStyleGenerator {
                 "source-layer": "roads",
                 "minzoom": 5,
                 "filter": ["==", ["get", "rank"], 0],
-                "layout": ["line-cap": "round", "line-join": "round"],
+                "layout": ["line-cap": "butt", "line-join": "round"],
                 "paint": [
-                    "line-color": isDark ? "#6EE7B7" : "#047857",
-                    "line-gap-width": ["interpolate", ["linear"], ["zoom"], 5, 2.0, 9, 3.8, 13, 7.2, 17, 13.2],
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.6, 9, 0.9, 13, 1.2, 17, 1.5],
-                    "line-opacity": 0.92
+                    "line-color": isDark ? "#4EA082" : "#2D8A62",
+                    "line-gap-width": ["interpolate", ["linear"], ["zoom"], 5, 1.9, 9, 3.6, 13, 6.8, 17, 12.6],
+                    "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.5, 9, 0.75, 13, 0.95, 17, 1.15],
+                    "line-opacity": isDark ? 0.48 : 0.50
                 ]
             ],
 

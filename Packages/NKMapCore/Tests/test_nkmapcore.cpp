@@ -1013,6 +1013,40 @@ int main(int argc, char** argv) {
                   << "    - [Req #24] Traced trimmed corridors=" << corridor_cnt << "\n";
     }
 
+    // ------------------------------------------------------------------------
+    // 17. v1.0.18 Regression Suite (Bug #61 AI Tech Enforcement 12-item table + Item #3 Ramp Dedup)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[17] v1.0.18 Regression Suite:\n";
+
+        // Bug #61: Verify net.camera trailing AI_Camera_Item dictionary decoded all 12 official items
+        const auto& ai_items = ctx.roadNetwork().aiCameraTypeItems();
+        CHECK_MSG(ai_items.size() == 12, "Expected 12 official AI_Camera_Item entries from net.camera tail!");
+
+        // Verify Yongyuan Rd x Dehe Rd pole (ci=7823 -> camera_id=7824, TWD97 ~ 302690, 2765919) decodes to 車輛未禮讓行人!
+        bool found_yongyuan_ped = false;
+        size_t tech_with_text = 0;
+        for (const auto& nc : ctx.roadNetwork().netCameras()) {
+            if (nc.cam_type == 6 && !nc.tech_items_text.empty()) {
+                ++tech_with_text;
+                if (nc.x >= 302650 && nc.x <= 302730 && nc.y >= 2765880 && nc.y <= 2765960 &&
+                    nc.tech_flags == 0x08ull &&
+                    nc.tech_items_text == "\xE8\xBB\x8A\xE8\xBC\x9B\xE6\x9C\xAA\xE7\xA6\xAE\xE8\xAE\x93\xE8\xA1\x8C\xE4\xBA\xBA") {
+                    const auto fetched = ctx.getCameraById(nc.camera_id);
+                    CHECK_MSG(fetched.tech_item_count == 1 && fetched.tech_items_text == nc.tech_items_text,
+                              "getCameraById failed to propagate tech_items_text!");
+                    found_yongyuan_ped = true;
+                }
+            }
+        }
+        CHECK_MSG(tech_with_text == 2779, "All 2,779 AI tech-enforcement cameras must decode non-empty tech_items_text!");
+        CHECK_MSG(found_yongyuan_ped, "Yongyuan Rd x Dehe Rd tech camera must decode as 車輛未禮讓行人 (0x08)!");
+
+        std::cout << "    - [Bug #61] AI dict items=" << ai_items.size()
+                  << ", decoded tech cameras=" << tech_with_text
+                  << ", YongyuanxDehe(0x08='車輛未禮讓行人')=" << (found_yongyuan_ped ? "YES" : "NO") << "\n";
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";

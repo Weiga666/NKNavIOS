@@ -1488,10 +1488,15 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     mtype = ManeuverType::EnterRamp;
                 } else {
                     vcode = 500500u; // 離開高速公路
-                    mtype = ManeuverType::Continue;
+                    mtype = ManeuverType::EnterRamp;
+                }
+                // Item #3 Fix: Absorb immediate short ramp-connector link (<= 45m) so highway exit is ONE single maneuver!
+                if (i + 1 < n_links && link_seg_dist[i + 1] <= 45.0 &&
+                    net_.link(state_seq[i + 1] >> 1).isRamp() && !cl.isRamp()) {
+                    consumed_until_idx = std::max(consumed_until_idx, i + 1);
                 }
             } else if (exited_expressway) {
-                // Bug #57 Fix: Exiting an expressway onto a ramp announces "靠左/靠右離開快速道路" instead of "進匝道"!
+                // Bug #57 + Item #3 Fix: Exiting an expressway onto a ramp is ONE clean maneuver ("靠左/靠右離開快速道路")!
                 const double ramp_net_delta = measureRampCurvature(140.0);
                 if (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0) {
                     vcode = 500541u; // 靠左離開快速道路
@@ -1501,13 +1506,16 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     mtype = ManeuverType::EnterRamp;
                 } else {
                     vcode = 500540u; // 離開快速道路
-                    mtype = ManeuverType::Continue;
+                    mtype = ManeuverType::EnterRamp;
+                }
+                if (i + 1 < n_links && link_seg_dist[i + 1] <= 45.0 &&
+                    net_.link(state_seq[i + 1] >> 1).isRamp() && !cl.isRamp()) {
+                    consumed_until_idx = std::max(consumed_until_idx, i + 1);
                 }
             } else if (entered_ramp) {
-                // Bug #51 Fix: Evaluate entered_ramp BEFORE entered_freeway/entered_expressway,
+                // Bug #51 + Item #3 Fix: Evaluate entered_ramp BEFORE entered_freeway/entered_expressway,
+                // keep ALL ramp entries as actionable EnterRamp/Turn maneuvers (never silent Continue),
                 // and ONLY classify as TurnRight/TurnLeft (500526/500525) when IMMEDIATE entry angle |delta| > 52 deg!
-                // Shallow bridge/expressway entry forks (like Xiulang Bridge -> Xindian) that curve further downstream
-                // stay EnterRamp (500511 靠右上匝道) rather than being misclassified as "右轉"!
                 const double ramp_net_delta = measureRampCurvature(160.0);
                 if (delta > 52.0) {
                     mtype = ManeuverType::TurnRight;
@@ -1515,30 +1523,32 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 } else if (delta < -52.0) {
                     mtype = ManeuverType::TurnLeft;
                     vcode = 500525u; // 左轉上匝道
-                } else if (delta > 8.0 || ramp_net_delta > 16.0 || fork_side > 0 || (has_fork && delta > 2.5)) {
-                    mtype = ManeuverType::EnterRamp;
-                    vcode = 500511u; // 靠右上匝道
                 } else if (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0 || (has_fork && delta < -2.5)) {
                     mtype = ManeuverType::EnterRampLeft;
                     vcode = 500522u; // 靠左上匝道
                 } else {
-                    mtype = ManeuverType::Continue;
-                    vcode = 500502u; // 靠右出匝道
+                    mtype = ManeuverType::EnterRamp;
+                    vcode = 500511u; // 靠右上匝道
                 }
             } else if (entered_freeway) {
-                vcode = (delta < -35.0) ? 500533u : ((delta > 35.0) ? 500534u : 500501u); // 請進入高速公路
-                mtype = (delta < -15.0)
-                    ? ManeuverType::EnterRampLeft
-                    : ((!cl.isRamp() && !has_fork && std::abs(delta) <= 15.0)
-                           ? ManeuverType::Continue
-                           : ManeuverType::EnterRamp);
+                // Item #3 Fix: If merging naturally from an on-ramp (prev_cl.isRamp()) with no fork or turn,
+                // do NOT emit a duplicate "進入高速公路" announcement right after "靠右上匝道"!
+                if (prev_cl.isRamp() && !has_fork && fork_side == 0 && !significant_turn) {
+                    mtype = ManeuverType::Continue;
+                    vcode = 900003u;
+                } else {
+                    vcode = (delta < -35.0) ? 500533u : ((delta > 35.0) ? 500534u : 500501u); // 請進入高速公路
+                    mtype = (delta < -15.0) ? ManeuverType::EnterRampLeft : ManeuverType::EnterRamp;
+                }
             } else if (entered_expressway) {
-                vcode = (delta < -35.0) ? 500529u : ((delta > 35.0) ? 500530u : 500503u); // 請進入快速道路
-                mtype = (delta < -15.0)
-                    ? ManeuverType::EnterRampLeft
-                    : ((!cl.isRamp() && !has_fork && std::abs(delta) <= 15.0)
-                           ? ManeuverType::Continue
-                           : ManeuverType::EnterRamp);
+                // Item #3 Fix: Suppress redundant "進入快速道路" right after on-ramp merge when there is no fork!
+                if (prev_cl.isRamp() && !has_fork && fork_side == 0 && !significant_turn) {
+                    mtype = ManeuverType::Continue;
+                    vcode = 900003u;
+                } else {
+                    vcode = (delta < -35.0) ? 500529u : ((delta > 35.0) ? 500530u : 500503u); // 請進入快速道路
+                    mtype = (delta < -15.0) ? ManeuverType::EnterRampLeft : ManeuverType::EnterRamp;
+                }
             } else if (switched_fast_slow) {
                 if (cl.isFastLane()) {
                     mtype = (delta > 15.0) ? ManeuverType::SlightRight : ManeuverType::SlightLeft;

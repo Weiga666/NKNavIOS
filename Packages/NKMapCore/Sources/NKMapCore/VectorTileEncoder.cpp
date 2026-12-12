@@ -1212,7 +1212,23 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                     lbl = "區間終";
                 } else if (cam.cam_type == 6) {
                     cat = 6; // AI Tech Enforcement
-                    lbl = "科技執法";
+                    if (cam.tech_item_count == 1 && !cam.tech_items_text.empty()) {
+                        // Compact label for single-purpose AI tech enforcement poles (e.g. 未禮讓行人 / 噪音 / 跨雙白線)
+                        if (cam.tech_flags == 0x08ull) lbl = "未禮讓行人";
+                        else if (cam.tech_flags == 0x01ull) lbl = "闖紅燈";
+                        else if (cam.tech_flags == 0x10ull) lbl = "跨雙白線";
+                        else if (cam.tech_flags == 0x20ull) lbl = "違規轉彎";
+                        else if (cam.tech_flags == 0x40ull) lbl = "兩段左轉";
+                        else if (cam.tech_flags == 0x100ull) lbl = "佔停等區";
+                        else if (cam.tech_flags == 0x1000ull) lbl = "路口淨空";
+                        else if (cam.tech_flags == 0x8000ull) lbl = "違規迴轉";
+                        else if (cam.tech_flags == 0x20000ull) lbl = "噪音取締";
+                        else if (cam.tech_flags == 0x80000ull) lbl = "跨雙黃線";
+                        else if (cam.tech_flags == 0x1000000ull) lbl = "跨槽化線";
+                        else lbl = "科技執法";
+                    } else {
+                        lbl = "科技執法";
+                    }
                 } else if (cam.cam_type == 3) {
                     cat = 3; // Red-Light + Speed
                     lbl = cam.speed_limit_kmh > 0 ? std::to_string(cam.speed_limit_kmh) : "闖紅燈";

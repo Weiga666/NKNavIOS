@@ -26,6 +26,9 @@ struct SpeedCameraRecord {
     uint32_t global_link_id = 0;    // Link-bound road ID from net.camera (0 if legacy pNavi_sl.cpf)
     int32_t end_camera_id = 0;      // Req #18: Matching Section Speed End Gate camera_id (0 if none)
     std::string road_name;          // Req #20: Street or highway name for detail view
+    uint64_t tech_flags = 0;        // Bug #61: Exact 64-bit AI tech-enforcement bitmask from net.camera tail
+    uint8_t tech_item_count = 0;    // Number of active AI tech-enforcement violation items
+    std::string tech_items_text;    // Joined official UTF-8 violation names (e.g. "車輛未禮讓行人")
 
     double enforcedHeadingDeg() const noexcept {
         return static_cast<double>(dir_code % 60u) * 6.0;

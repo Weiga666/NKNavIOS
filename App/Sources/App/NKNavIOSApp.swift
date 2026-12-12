@@ -545,7 +545,8 @@ public struct RootNavigationShellView: View {
 
     private func presentEnforcementDetail(_ item: NKEnforcementDetailItem) {
         activeSheet = .enforcementDetail(item)
-        if item.cameraID != 0 && (item.roadName.isEmpty || (item.category == 2 && item.zoneLengthMeters == 0)) {
+        let needsTechEnrich = (item.category == 6 || item.camType == 6) && item.techItemsText.isEmpty
+        if item.cameraID != 0 && (item.roadName.isEmpty || (item.category == 2 && item.zoneLengthMeters == 0) || needsTechEnrich) {
             Task {
                 if let enriched = await nav.routingClient.cameraDetails(id: item.cameraID) {
                     let merged = NKEnforcementDetailItem(
@@ -556,7 +557,10 @@ public struct RootNavigationShellView: View {
                         zoneLengthMeters: enriched.zoneLengthMeters > 0 ? enriched.zoneLengthMeters : item.zoneLengthMeters,
                         roadName: !enriched.roadName.isEmpty ? enriched.roadName : item.roadName,
                         distanceMeters: item.distanceMeters,
-                        coordinate: enriched.coordinate
+                        coordinate: enriched.coordinate,
+                        techFlags: enriched.techFlags != 0 ? enriched.techFlags : item.techFlags,
+                        techItemCount: enriched.techItemCount > 0 ? enriched.techItemCount : item.techItemCount,
+                        techItemsText: !enriched.techItemsText.isEmpty ? enriched.techItemsText : item.techItemsText
                     )
                     if case .enforcementDetail(let current) = activeSheet, current.cameraID == item.cameraID {
                         activeSheet = .enforcementDetail(merged)

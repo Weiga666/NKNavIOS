@@ -142,7 +142,9 @@ public final class NavSessionController {
     // Dedup, Cooldown & Spec-Compliant Voice Guidance State Machine (`NavVoiceGuidanceEngine`)
     private static let savedVehicleDefaultsKey = "nknav.prefs.selectedVehicle"
     private var voiceGuidanceEngine = NavVoiceGuidanceEngine()
-    private var spokenCameraStages: [Int32: Int] = [:]
+    /// Item #5 Spec Compliance: Monotonic set of already-announced camera IDs (mapped to pole coordinate so
+    /// each enforcement camera is spoken STRICTLY ONCE; only pruned after traveling > 500m past it).
+    private var announcedCameraCoords: [Int32: CLLocationCoordinate2D] = [:]
     private var activeAnnouncedCamera: NKSpeedCameraAlert?
     private var lastCameraPassedChimeTimestamp: TimeInterval = 0
     private var lastOverspeedVoiceTimestamp: TimeInterval = 0
@@ -437,7 +439,7 @@ public final class NavSessionController {
         pendingSwitchCount = 0
         lastReliableTravelHeadingDeg = nil
         lastDoorplateUpdateTimestamp = 0
-        spokenCameraStages.removeAll()
+        announcedCameraCoords.removeAll()
         activeAnnouncedCamera = nil
         activeSectionSpeedZone = nil
         pendingSectionStartCam = nil
@@ -600,7 +602,8 @@ public final class NavSessionController {
         activePolylineSegmentFraction = 0.0
         activeRouteLinkIndex = 0
         consecutiveOffRouteSamples = 0
-        spokenCameraStages.removeAll()
+        // Item #5 Fix: Do NOT clear `announcedCameraCoords` on reroute so an already-announced camera right ahead
+        // is NEVER spoken a second time! Only release the active lock if needed.
         activeAnnouncedCamera = nil
         loadedJunctionImageName = nil
         dismissedJunctionImageName = nil
@@ -642,7 +645,7 @@ public final class NavSessionController {
         cumulativeRemainingMeters = []
         lastDoorplateUpdateTimestamp = 0
         voiceGuidanceEngine.reset(steps: [])
-        spokenCameraStages.removeAll()
+        announcedCameraCoords.removeAll()
         loadedJunctionImageName = nil
         dismissedJunctionImageName = nil
         activeJunctionImage = nil
@@ -795,7 +798,7 @@ public final class NavSessionController {
             destinationCoordinate: destinationCoordinate
         )
         voiceGuidanceEngine.reset(steps: simVoiceSteps, initialSpeedKmh: 50.0)
-        spokenCameraStages.removeAll()
+        announcedCameraCoords.removeAll()
         activeSectionSpeedZone = nil
         pendingSectionStartCam = nil
         sectionStartTimestamp = 0
@@ -1166,8 +1169,8 @@ public final class NavSessionController {
         }
         approachingCameras = cams
 
-        // Bug #41 + #53 Fix: Wait until passing an announced enforcement camera before announcing the next one,
-        // and play a passing chime for normal cameras (skip chime on camType == 4 Section Speed Start Gate so start speech plays cleanly).
+        // Bug #41 + #53 + Item #5 Fix: Wait until passing an announced enforcement camera before announcing the next one,
+        // play passing chime for normal cameras, and NEVER clear announced ID on brief GPS jitter (prune only > 500m away!).
         if let announced = activeAnnouncedCamera {
             let stillAhead = cams.contains(where: { $0.id == announced.id })
             let distToAnnounced = Self.planarApproxDistanceMeters(currentCoordinate, announced.coordinate)
@@ -1179,23 +1182,45 @@ public final class NavSessionController {
                     lastCameraPassedChimeTimestamp = sample.timestamp
                     audioManager.playCameraPassedChime()
                 }
-                spokenCameraStages.removeValue(forKey: announced.id)
                 activeAnnouncedCamera = nil
             }
         }
+        // Prune announcedCameraCoords ONLY after driving > 500m away from a camera that is no longer ahead
+        if !announcedCameraCoords.isEmpty {
+            let aheadIDs = Set(cams.map(\.id))
+            announcedCameraCoords = announcedCameraCoords.filter { camID, coord in
+                aheadIDs.contains(camID) || Self.planarApproxDistanceMeters(currentCoordinate, coord) <= 500.0
+            }
+        }
 
-        // Bug #63 Fix: On surface streets, cap spoken enforcement lookahead to <= 320m (not 600m!),
-        // never announce cameras located PAST an upcoming turn onto another road, and wait until post-turn
-        // navigation guidance finishes speaking before announcing cameras on the newly entered road!
+        // Bug #63 + Item #5 Strict Enforcement Spec:
+        // 1. Surface roads cap spoken enforcement lookahead to <= 320m (highways use maxCamDist).
+        // 2. STRICT POST-MANEUVER BARRIER: If ANY camera (fixed, mobile, red-light, tech enforcement, or section speed)
+        //    is located PAST the next actionable maneuver (turn / ramp entry / ramp exit / U-turn / roundabout),
+        //    it MUST NOT be announced until that maneuver is completed!
+        // 3. STRICT ONCE-PER-CAMERA-ID: Every camera ID may only be spoken ONCE (`announcedCameraCoords[cam.id] == nil`).
+        // 4. After completing a maneuver, wait until post-maneuver navigation speech finishes before announcing post-turn cameras.
         let isHighwayCorridor = isOnElevatedRoad || currentLaneLabel == "快速道路" || !currentRouteNumber.isEmpty
         let spokenCamMaxDist = isHighwayCorridor ? maxCamDist : min(maxCamDist, 320.0)
-        let upcomingTurnDistanceLimit: Double? = {
+        let upcomingActionRawDistanceLimit: Double? = {
             guard driveMode == .activeNavigation,
                   let route = activeRoute,
                   currentStepIndex < route.steps.count else { return nil }
-            let nextSt = route.steps[currentStepIndex]
-            guard Self.isTurningManeuver(nextSt.maneuver) else { return nil }
-            return distanceToNextManeuverMeters + 18.0
+            for sIdx in currentStepIndex..<route.steps.count {
+                let st = route.steps[sIdx]
+                if Self.isTurningManeuver(st.maneuver) {
+                    let vIdx = min(max(0, st.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
+                    let rawDist: Double
+                    if vIdx < cumulativeRemainingMeters.count {
+                        rawDist = max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vIdx])
+                    } else {
+                        rawDist = distanceToNextManeuverMeters + 14.0
+                    }
+                    // Allow cameras AT the intersection/approach itself (<= rawDist + 12m), strictly block anything AFTER the turn!
+                    return rawDist + 12.0
+                }
+            }
+            return nil
         }()
 
         if driveMode != .idle, themeManager.enableVoiceGuidance, !audioManager.isSpeakingNavigationPostManeuver {
@@ -1210,10 +1235,8 @@ public final class NavSessionController {
                     }
                     let camLimitDist = (cam.camType == 4) ? maxCamDist : spokenCamMaxDist
                     guard cam.distanceMeters <= camLimitDist else { return false }
-                    // Bug #63: Do not announce enforcement located on a DIFFERENT road after the upcoming turn
-                    if let turnLim = upcomingTurnDistanceLimit,
-                       cam.category != 3 && cam.category != 6 && cam.category != 7,
-                       cam.distanceMeters > turnLim {
+                    // Item #5 Strict Post-Turn Barrier: NEVER announce ANY enforcement camera located past the next turn/ramp!
+                    if let turnLim = upcomingActionRawDistanceLimit, cam.distanceMeters > turnLim {
                         return false
                     }
                     return Self.shouldSpeakEnforcementAlert(for: cam, snap: effectiveSnap)
@@ -1227,12 +1250,10 @@ public final class NavSessionController {
                 let exceedsWithTol = nearestCam.speedLimitKmh > 0 &&
                     currentSpeedKmh > (Double(nearestCam.speedLimitKmh) + tol)
 
-                let prevCamStage = spokenCameraStages[nearestCam.id] ?? 0
-                let shouldAnnounceFar = (prevCamStage == 0)
-                let shouldAnnounceClose = (prevCamStage == 1 && nearestCam.distanceMeters <= 230.0 && nearestCam.distanceMeters >= 80.0)
-
-                if shouldAnnounceFar || shouldAnnounceClose {
-                    spokenCameraStages[nearestCam.id] = shouldAnnounceClose ? 2 : (nearestCam.distanceMeters >= 420.0 ? 1 : 2)
+                // Item #5 Strict Rule: Each enforcement camera ID is announced STRICTLY ONCE!
+                let alreadyAnnounced = (announcedCameraCoords[nearestCam.id] != nil)
+                if !alreadyAnnounced {
+                    announcedCameraCoords[nearestCam.id] = nearestCam.coordinate
                     activeAnnouncedCamera = nearestCam
                     if nearestCam.camType == 4 {
                         // Bug #53 Fix: Section Speed Start Gate approaching uses P2 protected so overspeed NEVER suppresses it!
@@ -1246,6 +1267,21 @@ public final class NavSessionController {
                             tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(nearestCam.speedLimitKmh) 公里", pauseAfter: false))
                         }
                         audioManager.enqueueSafetyTokens(tokens, priority: .p2PreManeuver, protected: true)
+                    } else if nearestCam.category == 6 || nearestCam.camType == 6 {
+                        // Bug #61 Fix: Speak exact official AI tech-enforcement violation item decoded from net.camera!
+                        var tokens: [NKVoiceToken] = []
+                        if nearestCam.distanceMeters >= 70.0 {
+                            tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true))
+                        }
+                        if nearestCam.techItemCount == 1 && !nearestCam.techItemsText.isEmpty {
+                            tokens.append(NKVoiceToken(slotID: 700806, text: "有科技執法取締", pauseAfter: true))
+                            tokens.append(NKVoiceToken(slotID: nil, text: nearestCam.techItemsText, pauseAfter: false))
+                        } else if nearestCam.techItemCount >= 2 {
+                            tokens.append(NKVoiceToken(slotID: 700806, text: "有多種科技執法取締", pauseAfter: false))
+                        } else {
+                            tokens.append(NKVoiceToken(slotID: 700806, text: NKVoiceSlotCatalog.defaultText(for: 700806), pauseAfter: false))
+                        }
+                        audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
                     } else {
                         // Bug #60 Fix: Speak exact enforcement type name matching net.camera b12!
                         let camSlot: UInt32
@@ -1257,7 +1293,7 @@ public final class NavSessionController {
                             camSlot = 700805 // 有闖紅燈照相
                         } else if nearestCam.category == 3 || nearestCam.camType == 3 {
                             camSlot = 700803 // 有闖紅燈兼測速照相
-                        } else if nearestCam.category == 6 || nearestCam.camType == 6 || nearestCam.speedLimitKmh == 0 {
+                        } else if nearestCam.speedLimitKmh == 0 {
                             camSlot = 700806 // 有科技執法
                         } else {
                             camSlot = 700800 // 有固定測速照相
@@ -1751,7 +1787,6 @@ public final class NavSessionController {
         }
         // Clear pending Start Gate lock so downstream cameras inside the corridor don't stay blocked
         if activeAnnouncedCamera?.id == startCameraID {
-            spokenCameraStages.removeValue(forKey: startCameraID)
             activeAnnouncedCamera = nil
         }
     }

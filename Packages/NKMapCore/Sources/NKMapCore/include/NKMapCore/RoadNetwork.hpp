@@ -76,11 +76,22 @@ struct NetCameraRecord {
     uint32_t global_link_id = 0;
     uint16_t dist_along_link_m = 0; // Distance from link travel start along link
     uint16_t zone_length_m = 0;     // Traced corridor length for b12==4 Section Speed Start
-    uint8_t cam_type = 0;           // 0=Fixed, 1=Mobile, 2=Highway, 3=RedLight+Speed, 4=SectionStart, 5=SectionEnd, 6=Tech/RedLight
+    uint8_t cam_type = 0;           // 0=Fixed, 1=Mobile, 2=PureRedLight, 3=RedLight+Speed, 4=SectionStart, 5=SectionEnd, 6=AI Tech
     uint8_t speed_limit_kmh = 0;
     bool forward_se = true;         // true: SE (u->v, dir_bit==1), false: ES (v->u, dir_bit==0)
     int32_t end_camera_id = 0;      // Req #18: Matching Section Speed End Gate camera_id (0 if none)
     std::string road_name;          // Req #20: Road name of links_[global_link_id]
+    uint64_t tech_flags = 0;        // Bug #61: Exact 64-bit AI tech-enforcement bitmask from net.camera tail
+    uint8_t tech_item_count = 0;    // Number of active violation items decoded from net.camera AI dictionary
+    std::string tech_items_text;    // Joined official UTF-8 violation names (e.g. "車輛未禮讓行人")
+};
+
+struct AiCameraTypeItem {
+    uint64_t bitmask = 0;
+    uint32_t setting_group_id = 0;
+    uint16_t vehicle_filter_mode = 0;
+    uint16_t vehicle_mask = 0;
+    std::string name;
 };
 
 // Item #11 Enhancement: Traced road-network corridor for a real Section Speed Enforcement zone (b12==4 -> b12==5)
@@ -214,6 +225,7 @@ public:
     const GlobalNode& node(uint32_t node_id) const noexcept { return nodes_[node_id]; }
     const std::vector<DirectedEdge>& adjEdges() const noexcept { return adj_edges_; }
     const std::vector<NetCameraRecord>& netCameras() const noexcept { return net_cameras_; }
+    const std::vector<AiCameraTypeItem>& aiCameraTypeItems() const noexcept { return ai_camera_items_; }
     const std::vector<SectionSpeedCorridor>& sectionCorridors() const noexcept { return section_corridors_; }
 
     std::string roadName(uint32_t rname_idx) const;
@@ -353,6 +365,7 @@ private:
 
     // Bug #16 & #11 Fix: Link-bound net.camera records, directed-state index, 1km spatial grid & traced section corridors
     std::vector<NetCameraRecord> net_cameras_;
+    std::vector<AiCameraTypeItem> ai_camera_items_;
     std::unordered_map<uint32_t, std::vector<uint32_t>> cameras_by_state_;
     std::unordered_map<int64_t, std::vector<uint32_t>> camera_grid_;
     std::vector<SectionSpeedCorridor> section_corridors_;

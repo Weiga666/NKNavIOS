@@ -624,7 +624,68 @@ void RoadNetwork::loadNetCameras() {
     const size_t bit_total = ((static_cast<size_t>(bit_bytes) * 2u) + 3u) & ~size_t(3u);
     const size_t idx_off = 12u + bit_total;
     const size_t rec_base = idx_off + static_cast<size_t>(m_cnt + 1u) * 4u;
-    if (rec_base + static_cast<size_t>(cam_cnt) * 16u > buf.size()) return;
+    const size_t rec_end = rec_base + static_cast<size_t>(cam_cnt) * 16u;
+    if (rec_end > buf.size()) return;
+
+    // Bug #61 Fix: Decode the 83KB net.camera tail table containing per-camera 64-bit AI tech-enforcement bitmasks
+    // AND the trailing self-describing UTF-16LE AI_Camera_Item violation dictionary!
+    ai_camera_items_.clear();
+    const bool has_tail_ptrs = (rec_end + static_cast<size_t>(cam_cnt) * 4u <= buf.size());
+    if (has_tail_ptrs) {
+        size_t max_ex_end = static_cast<size_t>(cam_cnt) * 4u;
+        for (uint32_t ci = 0; ci < cam_cnt; ++ci) {
+            uint32_t ex_off = 0;
+            std::memcpy(&ex_off, buf.data() + rec_end + static_cast<size_t>(ci) * 4u, 4);
+            if (ex_off != 0 && rec_end + static_cast<size_t>(ex_off) + 16u <= buf.size()) {
+                max_ex_end = std::max(max_ex_end, static_cast<size_t>(ex_off) + 16u);
+            }
+        }
+        const size_t dict_off = rec_end + max_ex_end;
+        if (dict_off + 12u <= buf.size()) {
+            uint32_t payload_len = 0, item_cnt = 0;
+            std::memcpy(&payload_len, buf.data() + dict_off + 4u, 4);
+            std::memcpy(&item_cnt, buf.data() + dict_off + 8u, 4);
+            if (item_cnt > 0 && item_cnt <= 64u && dict_off + 8u + payload_len <= buf.size()) {
+                auto decodeUtf16Le = [](const uint8_t* p, size_t byte_len) -> std::string {
+                    std::string out;
+                    out.reserve(byte_len);
+                    for (size_t i = 0; i + 1 < byte_len; i += 2) {
+                        uint16_t u = static_cast<uint16_t>(p[i] | (static_cast<uint16_t>(p[i + 1]) << 8));
+                        if (u == 0) break;
+                        if (u < 0x80u) {
+                            out.push_back(static_cast<char>(u));
+                        } else if (u < 0x800u) {
+                            out.push_back(static_cast<char>(0xC0u | (u >> 6)));
+                            out.push_back(static_cast<char>(0x80u | (u & 0x3Fu)));
+                        } else {
+                            out.push_back(static_cast<char>(0xE0u | (u >> 12)));
+                            out.push_back(static_cast<char>(0x80u | ((u >> 6) & 0x3Fu)));
+                            out.push_back(static_cast<char>(0x80u | (u & 0x3Fu)));
+                        }
+                    }
+                    return out;
+                };
+                size_t pos = dict_off + 12u;
+                const size_t dict_end = dict_off + 8u + payload_len;
+                for (uint32_t k = 0; k < item_cnt && pos + 18u <= dict_end; ++k) {
+                    AiCameraTypeItem item{};
+                    std::memcpy(&item.bitmask, buf.data() + pos + 0u, 8);
+                    std::memcpy(&item.setting_group_id, buf.data() + pos + 8u, 4);
+                    std::memcpy(&item.vehicle_filter_mode, buf.data() + pos + 12u, 2);
+                    std::memcpy(&item.vehicle_mask, buf.data() + pos + 14u, 2);
+                    uint16_t str_bytes = 0;
+                    std::memcpy(&str_bytes, buf.data() + pos + 16u, 2);
+                    pos += 18u;
+                    if (pos + str_bytes > dict_end) break;
+                    item.name = decodeUtf16Le(buf.data() + pos, str_bytes);
+                    pos += str_bytes;
+                    if (item.bitmask != 0 && !item.name.empty()) {
+                        ai_camera_items_.push_back(std::move(item));
+                    }
+                }
+            }
+        }
+    }
 
     net_cameras_.reserve(cam_cnt);
     cameras_by_state_.reserve(cam_cnt);
@@ -664,6 +725,28 @@ void RoadNetwork::loadNetCameras() {
             rec.speed_limit_kmh = spd;
             rec.forward_se = fwd_se;
             rec.road_name = roadName(links_[gl].rname_idx);
+
+            // Populate exact AI tech-enforcement violation bitmask & human-readable item list for b12 == 6!
+            if (b12 == 6 && has_tail_ptrs) {
+                uint32_t ex_off = 0;
+                std::memcpy(&ex_off, buf.data() + rec_end + static_cast<size_t>(ci) * 4u, 4);
+                if (ex_off != 0 && rec_end + static_cast<size_t>(ex_off) + 8u <= buf.size()) {
+                    uint64_t mask = 0;
+                    std::memcpy(&mask, buf.data() + rec_end + static_cast<size_t>(ex_off), 8);
+                    rec.tech_flags = mask;
+                    uint8_t cnt = 0;
+                    std::string joined;
+                    for (const auto& item : ai_camera_items_) {
+                        if ((mask & item.bitmask) != 0) {
+                            if (!joined.empty()) joined += "\xE3\x80\x81"; // "、"
+                            joined += item.name;
+                            ++cnt;
+                        }
+                    }
+                    rec.tech_item_count = cnt;
+                    rec.tech_items_text = std::move(joined);
+                }
+            }
 
             net_cameras_.push_back(rec);
             const uint32_t st = (gl << 1) | (fwd_se ? 0u : 1u);

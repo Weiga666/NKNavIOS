@@ -283,8 +283,10 @@ public struct NavVoiceGuidanceEngine: Sendable {
         let dCloseVal = Self.dClose(speedMps: v)
         let dPreVal = Self.dPre(speedMps: v)
         let dPreviewVal = Self.dPreview(speedMps: v)
-        // Bug #73 Fix: Keep consecutive-maneuver chaining threshold stable (>= 65m) even when stopped at a signal
-        let dChainCloseVal = max(65.0, min(140.0, dCloseVal))
+        // Item #2 Fix: Keep consecutive-maneuver chaining threshold generous (>= 110m in city, up to 180m on highway)
+        // so consecutive urban turns (typically 50m–105m apart) ALWAYS chain with 「然後...」 even when slowing down!
+        let dChainCloseVal = max(110.0, min(180.0, dCloseVal))
+        let dPostCloseVal = max(75.0, dCloseVal)
 
         // 1. Check if the vehicle has physically completed the active maneuver step (index advancement)
         if state != .postManeuver && state != .arrived {
@@ -457,7 +459,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 }
 
                 // Branch 2: Next maneuver close (P2 pre-announcement directly, skip independent PRE_MANEUVER!)
-                if !step.isDestination && rem < dCloseVal {
+                if !step.isDestination && rem < dPostCloseVal {
                     steps[activeIndex].previewAnnounced = true
                     steps[activeIndex].preAnnounced = true
                     state = .waitComplete
@@ -489,13 +491,14 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
     // MARK: - Section 5 Phrase Builders (Tokenized for TTS-First + Custom Voice Pack Override)
 
-    /// Bug #73 Fix: Guard against chaining bogus turns onto U-turns, roundabouts, or zero-length overlaps.
+    /// Bug #73 & Item #2 Fix: Guard against chaining bogus turns onto U-turns, roundabouts, or zero-length overlaps,
+    /// while reliably chaining consecutive turns from 5m up to `dCloseMeters` (>= 110m in city driving)!
     private static func canChainNextStep(from step: NKVoiceGuidanceStep, to next: NKVoiceGuidanceStep?, dCloseMeters: Double) -> Bool {
         guard let next else { return false }
         if step.actionSlotID == 400300 { return false } // Never chain after U-turn (Bug #66)
         if step.actionSlotID == 200009 || next.isRoundaboutExit { return false } // Roundabout speaks exit number directly (Bug #69)
         guard next.polylineVertexIndex > step.polylineVertexIndex else { return false }
-        return next.distanceFromPrevMeters >= 12.0 && next.distanceFromPrevMeters < dCloseMeters
+        return next.distanceFromPrevMeters >= 5.0 && next.distanceFromPrevMeters < dCloseMeters
     }
 
     /// Bug #69 Helper: Appends roundabout exit number / fast-slow lane wording for roundabout steps.

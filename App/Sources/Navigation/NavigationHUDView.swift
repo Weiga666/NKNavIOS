@@ -506,7 +506,10 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
                 zoneLengthMeters: cam.extraZoneLengthMeters,
                 roadName: cam.roadName,
                 distanceMeters: cam.distanceMeters,
-                coordinate: cam.coordinate
+                coordinate: cam.coordinate,
+                techFlags: cam.techFlags,
+                techItemCount: cam.techItemCount,
+                techItemsText: cam.techItemsText
             )
             onInspectEnforcement?(item)
         } label: {
@@ -525,6 +528,7 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
                         .font(.subheadline.weight(.heavy))
                         .foregroundStyle(isCamOverspeed ? Color.white : Color.primary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.72)
                     Text("\(max(10, Int((cam.distanceMeters / 10.0).rounded() * 10)))m")
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(isCamOverspeed ? Color.yellow : theme.routeGlowColor)

@@ -284,6 +284,9 @@ std::vector<ApproachingCameraAlert> convertNetCamerasToAlerts(
         rec.global_link_id = m.camera.global_link_id;
         rec.end_camera_id = m.camera.end_camera_id;
         rec.road_name = m.camera.road_name;
+        rec.tech_flags = m.camera.tech_flags;
+        rec.tech_item_count = m.camera.tech_item_count;
+        rec.tech_items_text = m.camera.tech_items_text;
         // Bug #60 Fix: Map net.camera cam_type (b12) cleanly to unified NKNav camera categories:
         //   b12==4,5 -> category 2 (True Section Speed Start/End 區間測速起訖)
         //   b12==3   -> category 3 (Red-Light + Speed 闖紅燈兼測速)
@@ -349,6 +352,9 @@ SpeedCameraRecord NKMapContext::getCameraById(int32_t camera_id) const {
         out.global_link_id = net_cam->global_link_id;
         out.end_camera_id = net_cam->end_camera_id;
         out.road_name = net_cam->road_name;
+        out.tech_flags = net_cam->tech_flags;
+        out.tech_item_count = net_cam->tech_item_count;
+        out.tech_items_text = net_cam->tech_items_text;
         switch (net_cam->cam_type) {
             case 4:
             case 5:

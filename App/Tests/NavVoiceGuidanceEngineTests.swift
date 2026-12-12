@@ -324,5 +324,18 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         )
         XCTAssertEqual(em?.priority, .p3Preview)
         XCTAssertEqual(em?.renderedDefaultText, "在紅綠燈右轉")
+
+        // Item #2: Consecutive urban turns 85m apart while slowing to 25 km/h MUST still chain with 「然後」!
+        let c1 = makeStep(routeIdx: 1, distFromPrev: 300, atSignal: true, actionSlot: 900001, actionText: "右轉")
+        let c2 = makeStep(routeIdx: 2, distFromPrev: 85, atSignal: false, actionSlot: 900002, actionText: "左轉")
+        var eng2 = NavVoiceGuidanceEngine()
+        eng2.reset(steps: [c1, c2], initialSpeedKmh: 25.0)
+        let emChain = eng2.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { _ in 55.0 },
+            currentRouteStepIndex: 1,
+            trafficLightsAheadCount: { _ in 1 }
+        )
+        XCTAssertEqual(emChain?.priority, .p2PreManeuver)
+        XCTAssertEqual(emChain?.renderedDefaultText, "在紅綠燈右轉，然後前方路口左轉")
     }
 }
