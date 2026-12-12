@@ -30,8 +30,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.nknav.app
-        MARKETING_VERSION: 1.0.18
-        CURRENT_PROJECT_VERSION: 20
+        MARKETING_VERSION: 1.0.19
+        CURRENT_PROJECT_VERSION: 21
         # CRITICAL: Point directly to handwritten Info.plist (do NOT use `info: path:`, which overwrites it with an empty plist!)
         INFOPLIST_FILE: App/Resources/Info.plist
         GENERATE_INFOPLIST_FILE: NO
@@ -70,8 +70,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.nknav.app.liveactivity
-        MARKETING_VERSION: 1.0.18
-        CURRENT_PROJECT_VERSION: 20
+        MARKETING_VERSION: 1.0.19
+        CURRENT_PROJECT_VERSION: 21
         INFOPLIST_FILE: App/LiveActivityExtension/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         LD_RUNPATH_SEARCH_PATHS:
@@ -96,8 +96,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.nknav.app.share
-        MARKETING_VERSION: 1.0.18
-        CURRENT_PROJECT_VERSION: 20
+        MARKETING_VERSION: 1.0.19
+        CURRENT_PROJECT_VERSION: 21
         INFOPLIST_FILE: App/ShareExtension/Info.plist
         GENERATE_INFOPLIST_FILE: NO
         LD_RUNPATH_SEARCH_PATHS:

@@ -40,6 +40,10 @@ public struct NKMapLibreView: View {
     public let destinationCoordinate: CLLocationCoordinate2D?
     public let destinationTitle: String?
     public let approachingCameras: [NKSpeedCameraAlert]
+    public let isRoutePreviewMode: Bool
+    public let alternativeRoutePolylines: [[CLLocationCoordinate2D]]
+    public let previewFitBoundsTrigger: Int
+    public let previewFocusCoordinate: CLLocationCoordinate2D?
     public let theme: ThemeManager
     public let performanceMode: NKPerformanceMode
     public var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
@@ -61,6 +65,10 @@ public struct NKMapLibreView: View {
         destinationCoordinate: CLLocationCoordinate2D? = nil,
         destinationTitle: String? = nil,
         approachingCameras: [NKSpeedCameraAlert] = [],
+        isRoutePreviewMode: Bool = false,
+        alternativeRoutePolylines: [[CLLocationCoordinate2D]] = [],
+        previewFitBoundsTrigger: Int = 0,
+        previewFocusCoordinate: CLLocationCoordinate2D? = nil,
         theme: ThemeManager,
         performanceMode: NKPerformanceMode = .balanced,
         onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)? = nil,
@@ -81,6 +89,10 @@ public struct NKMapLibreView: View {
         self.destinationCoordinate = destinationCoordinate
         self.destinationTitle = destinationTitle
         self.approachingCameras = approachingCameras
+        self.isRoutePreviewMode = isRoutePreviewMode
+        self.alternativeRoutePolylines = alternativeRoutePolylines
+        self.previewFitBoundsTrigger = previewFitBoundsTrigger
+        self.previewFocusCoordinate = previewFocusCoordinate
         self.theme = theme
         self.performanceMode = performanceMode
         self.onLongPressCoordinate = onLongPressCoordinate
@@ -105,6 +117,10 @@ public struct NKMapLibreView: View {
             destinationCoordinate: destinationCoordinate,
             destinationTitle: destinationTitle,
             approachingCameras: approachingCameras,
+            isRoutePreviewMode: isRoutePreviewMode,
+            alternativeRoutePolylines: alternativeRoutePolylines,
+            previewFitBoundsTrigger: previewFitBoundsTrigger,
+            previewFocusCoordinate: previewFocusCoordinate,
             isDarkMap: theme.effectiveDarkMapMode,
             routeGlowHex: theme.effectiveRouteHex,
             highContrast: theme.isSunlightHighContrast,
@@ -174,6 +190,10 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
     let destinationCoordinate: CLLocationCoordinate2D?
     let destinationTitle: String?
     let approachingCameras: [NKSpeedCameraAlert]
+    let isRoutePreviewMode: Bool
+    let alternativeRoutePolylines: [[CLLocationCoordinate2D]]
+    let previewFitBoundsTrigger: Int
+    let previewFocusCoordinate: CLLocationCoordinate2D?
     let isDarkMap: Bool
     let routeGlowHex: String
     let highContrast: Bool
@@ -276,10 +296,11 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             heading: userHeading,
             speedKmh: speedKmh,
             maneuverDistanceMeters: distanceToNextManeuverMeters,
-            isFollowing: isFollowingUser,
+            isFollowing: isFollowingUser && !isRoutePreviewMode,
             isNorthUp: isNorthUp,
             on: mapView
         )
+        context.coordinator.updatePreviewCameraIfNeeded(on: mapView)
     }
 
     static func dismantleUIView(_ uiView: MLNMapView, coordinator: Coordinator) {
@@ -320,6 +341,12 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         private var renderedDestinationLat: Double?
         private var renderedDestinationLon: Double?
         private var renderedCameraIDs: [Int32] = []
+        private var renderedAltRouteSignature: Int = -1
+        private var renderedWasPreviewMode: Bool = false
+        private var lastAppliedPreviewFitTrigger: Int = -1
+        private var lastAppliedPreviewFocusLat: Double?
+        private var lastAppliedPreviewFocusLon: Double?
+        private var lastRippleFrameTime: CFTimeInterval = 0
         private var recenterTask: Task<Void, Never>?
         private var observers: [NSObjectProtocol] = []
 
@@ -349,6 +376,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             renderedDestinationLat = nil
             renderedDestinationLon = nil
             renderedCameraIDs = []
+            renderedAltRouteSignature = -1
+            renderedWasPreviewMode = false
         }
 
         // Mod 7m1 Fix: Shifts camera look-at target forward along travel heading so the user's puck
@@ -625,7 +654,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 smoothedPitch += max(-maxPitchStep, min(maxPitchStep, pitchDiff))
             }
 
-            if parent.isFollowingUser && mapView.bounds.width > 10 && now >= recenterAnimationUntil {
+            if parent.isFollowingUser && !parent.isRoutePreviewMode && mapView.bounds.width > 10 && now >= recenterAnimationUntil {
                 applyFollowingCamera(
                     on: mapView,
                     coordinate: displayedCoordinate,
@@ -637,8 +666,97 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 )
             }
 
-            if t >= 1.0 && !isZoomSettling {
+            // Item #1 (v1.0.19): Animate concentric water-ripple rings around approaching speed cameras / tech enforcement!
+            let hasActiveRipples = !parent.approachingCameras.isEmpty
+            if hasActiveRipples && (now - lastRippleFrameTime) >= 0.032 {
+                lastRippleFrameTime = now
+                updateCameraRippleAnimation(on: mapView, now: now)
+            }
+
+            if t >= 1.0 && !isZoomSettling && !hasActiveRipples {
                 displayLink?.isPaused = true
+            }
+        }
+
+        private func updateCameraRippleAnimation(on mapView: MLNMapView, now: CFTimeInterval) {
+            guard let style = mapView.style else { return }
+            let p1 = (now * 0.65).truncatingRemainder(dividingBy: 1.0)
+            let p2 = (p1 + 0.5).truncatingRemainder(dividingBy: 1.0)
+
+            func applyWave(_ layerID: String, phase p: Double) {
+                guard let layer = style.layer(withIdentifier: layerID) as? MLNCircleStyleLayer else { return }
+                let easeOut = 1.0 - pow(1.0 - p, 2.0)
+                let radius = 13.5 + 24.5 * easeOut
+                let strokeW = max(1.1, 3.2 - 1.9 * p)
+                let strokeOp = pow(max(0.0, 1.0 - p), 1.75) * 0.88
+                layer.circleRadius = NSExpression(forConstantValue: radius)
+                layer.circleStrokeWidth = NSExpression(forConstantValue: strokeW)
+                layer.circleStrokeOpacity = NSExpression(forConstantValue: strokeOp)
+            }
+
+            applyWave("nk-cam-ripple-inner", phase: p1)
+            applyWave("nk-cam-ripple-outer", phase: p2)
+        }
+
+        func updatePreviewCameraIfNeeded(on mapView: MLNMapView) {
+            guard parent.isRoutePreviewMode, mapView.bounds.width > 10 else {
+                lastAppliedPreviewFocusLat = nil
+                lastAppliedPreviewFocusLon = nil
+                return
+            }
+            if let focus = parent.previewFocusCoordinate, CLLocationCoordinate2DIsValid(focus) {
+                if lastAppliedPreviewFocusLat != focus.latitude || lastAppliedPreviewFocusLon != focus.longitude {
+                    lastAppliedPreviewFocusLat = focus.latitude
+                    lastAppliedPreviewFocusLon = focus.longitude
+                    let cam = MLNMapCamera(lookingAtCenter: focus, acrossDistance: 240.0, pitch: 30.0, heading: 0.0)
+                    mapView.setCamera(cam, withDuration: 0.5, animationTimingFunction: CAMediaTimingFunction(name: .easeInEaseOut))
+                }
+                return
+            }
+            lastAppliedPreviewFocusLat = nil
+            lastAppliedPreviewFocusLon = nil
+
+            if lastAppliedPreviewFitTrigger != parent.previewFitBoundsTrigger {
+                var allPts = parent.activeRouteCoordinates
+                for alt in parent.alternativeRoutePolylines {
+                    allPts.append(contentsOf: alt)
+                }
+                if CLLocationCoordinate2DIsValid(parent.userCoordinate) {
+                    allPts.append(parent.userCoordinate)
+                }
+                if let d = parent.destinationCoordinate, CLLocationCoordinate2DIsValid(d) {
+                    allPts.append(d)
+                }
+                guard allPts.count >= 2 else { return }
+                lastAppliedPreviewFitTrigger = parent.previewFitBoundsTrigger
+
+                var minLat = Double.greatestFiniteMagnitude
+                var maxLat = -Double.greatestFiniteMagnitude
+                var minLon = Double.greatestFiniteMagnitude
+                var maxLon = -Double.greatestFiniteMagnitude
+                for c in allPts where CLLocationCoordinate2DIsValid(c) {
+                    minLat = min(minLat, c.latitude)
+                    maxLat = max(maxLat, c.latitude)
+                    minLon = min(minLon, c.longitude)
+                    maxLon = max(maxLon, c.longitude)
+                }
+                guard minLat <= maxLat, minLon <= maxLon else { return }
+                if (maxLat - minLat) < 0.0025 {
+                    let mid = (minLat + maxLat) / 2.0
+                    minLat = mid - 0.0015
+                    maxLat = mid + 0.0015
+                }
+                if (maxLon - minLon) < 0.0025 {
+                    let mid = (minLon + maxLon) / 2.0
+                    minLon = mid - 0.0015
+                    maxLon = mid + 0.0015
+                }
+                let bounds = MLNCoordinateBounds(
+                    sw: CLLocationCoordinate2D(latitude: minLat, longitude: minLon),
+                    ne: CLLocationCoordinate2D(latitude: maxLat, longitude: maxLon)
+                )
+                let insets = UIEdgeInsets(top: 175, left: 48, bottom: 325, right: 48)
+                mapView.setVisibleCoordinateBounds(bounds, edgePadding: insets, animated: true, completionHandler: nil)
             }
         }
 
@@ -923,7 +1041,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                     parent.isFollowingUser = false
                 }
                 recenterTask?.cancel()
-                if parent.autoRecenterAfterPan {
+                if parent.autoRecenterAfterPan && !parent.isRoutePreviewMode {
                     recenterTask = Task { @MainActor [weak self] in
                         try? await Task.sleep(for: .seconds(8))
                         guard !Task.isCancelled else { return }
@@ -937,52 +1055,96 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         // throttled to >= 6m intervals to avoid rebuilding & uploading GeoJSON to Metal every frame!
         func updateRouteOverlay(on mapView: MLNMapView, puckCoordinate: CLLocationCoordinate2D, force: Bool) {
             guard let style = mapView.style else { return }
-            let routeChanged = (renderedRouteID != parent.activeRouteID)
+            let routeChanged = (renderedRouteID != parent.activeRouteID) || (renderedWasPreviewMode != parent.isRoutePreviewMode)
             let segChanged = (lastTrimmedSegmentIndex != parent.activeRouteSegmentIndex)
             let movedEnough = !CLLocationCoordinate2DIsValid(lastTrimmedRouteCoord) ||
                 Self.planarDistanceMeters(lastTrimmedRouteCoord, puckCoordinate) >= 6.0
 
-            guard force || routeChanged || (parent.activeRouteID != nil && (segChanged || movedEnough)) else {
+            // Render Google Maps-style muted alternative routes during Route Preview Mode!
+            let altSig = parent.alternativeRoutePolylines.reduce(parent.isRoutePreviewMode ? 1 : 0) { acc, pts in
+                acc &* 31 &+ pts.count &+ Int((pts.first?.latitude ?? 0) * 10000) &+ Int((pts.last?.longitude ?? 0) * 10000)
+            }
+            if force || altSig != renderedAltRouteSignature {
+                renderedAltRouteSignature = altSig
+                let altShapes: [MLNPolylineFeature] = parent.isRoutePreviewMode
+                    ? parent.alternativeRoutePolylines.compactMap { coords in
+                        guard coords.count >= 2 else { return nil }
+                        var copy = coords
+                        return MLNPolylineFeature(coordinates: &copy, count: UInt(copy.count))
+                    }
+                    : []
+                let altCollection = MLNShapeCollectionFeature(shapes: altShapes)
+                if let existingAlt = style.source(withIdentifier: "nk-alt-routes-src") as? MLNShapeSource {
+                    existingAlt.shape = altCollection
+                } else if !altShapes.isEmpty {
+                    let altSrc = MLNShapeSource(identifier: "nk-alt-routes-src", shape: altCollection, options: nil)
+                    style.addSource(altSrc)
+
+                    let altCasing = MLNLineStyleLayer(identifier: "nk-alt-routes-casing", source: altSrc)
+                    altCasing.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: "#334155")).withAlphaComponent(0.55))
+                    altCasing.lineWidth = NSExpression(forConstantValue: 9.0)
+                    altCasing.lineCap = NSExpression(forConstantValue: "round")
+                    altCasing.lineJoin = NSExpression(forConstantValue: "round")
+                    style.addLayer(altCasing)
+
+                    let altCore = MLNLineStyleLayer(identifier: "nk-alt-routes-core", source: altSrc)
+                    altCore.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: "#94A3B8")).withAlphaComponent(0.75))
+                    altCore.lineWidth = NSExpression(forConstantValue: 5.5)
+                    altCore.lineCap = NSExpression(forConstantValue: "round")
+                    altCore.lineJoin = NSExpression(forConstantValue: "round")
+                    style.addLayer(altCore)
+                    enforceOverlayZOrder(in: style)
+                }
+            }
+
+            guard force || routeChanged || (!parent.isRoutePreviewMode && parent.activeRouteID != nil && (segChanged || movedEnough)) else {
                 return
             }
 
             renderedRouteID = parent.activeRouteID
+            renderedWasPreviewMode = parent.isRoutePreviewMode
             lastTrimmedSegmentIndex = parent.activeRouteSegmentIndex
             lastTrimmedRouteCoord = puckCoordinate
 
             let polyShape: MLNShape?
             let fullCoords = parent.activeRouteCoordinates
             if fullCoords.count >= 2 {
-                let segIdx = min(max(0, parent.activeRouteSegmentIndex), fullCoords.count - 2)
-                let tailStart = segIdx + 1
-                var remaining: [CLLocationCoordinate2D] = []
-                remaining.reserveCapacity(fullCoords.count - tailStart + 1)
-                if CLLocationCoordinate2DIsValid(puckCoordinate) && parent.activeRouteSegmentIndex < fullCoords.count - 1 {
-                    // Bug #27 Fix: Project `puckCoordinate` orthogonally onto segment [segIdx, segIdx+1]
-                    // so CADisplayLink lag near U-turn apexes never draws a flickering chord across the opposite leg!
-                    let a = fullCoords[segIdx]
-                    let b = fullCoords[segIdx + 1]
-                    let cosLat = cos(a.latitude * .pi / 180.0)
-                    let vx = (b.longitude - a.longitude) * cosLat
-                    let vy = (b.latitude - a.latitude)
-                    let len2 = vx * vx + vy * vy
-                    let px = (puckCoordinate.longitude - a.longitude) * cosLat
-                    let py = (puckCoordinate.latitude - a.latitude)
-                    let rawT = (len2 > 1e-12) ? ((px * vx + py * vy) / len2) : 0.0
-                    let t = min(1.0, max(0.0, rawT))
-                    let anchorCoord = CLLocationCoordinate2D(
-                        latitude: a.latitude + (b.latitude - a.latitude) * t,
-                        longitude: a.longitude + (b.longitude - a.longitude) * t
-                    )
-                    remaining.append(anchorCoord)
-                    remaining.append(contentsOf: fullCoords[tailStart...])
+                if parent.isRoutePreviewMode {
+                    // Route Preview Mode: ALWAYS render the FULL untrimmed route polyline from origin to destination!
+                    var copy = fullCoords
+                    polyShape = MLNPolylineFeature(coordinates: &copy, count: UInt(copy.count))
                 } else {
-                    remaining = Array(fullCoords[max(0, fullCoords.count - 2)...])
-                }
-                if remaining.count >= 2 {
-                    polyShape = MLNPolylineFeature(coordinates: &remaining, count: UInt(remaining.count))
-                } else {
-                    polyShape = nil
+                    let segIdx = min(max(0, parent.activeRouteSegmentIndex), fullCoords.count - 2)
+                    let tailStart = segIdx + 1
+                    var remaining: [CLLocationCoordinate2D] = []
+                    remaining.reserveCapacity(fullCoords.count - tailStart + 1)
+                    if CLLocationCoordinate2DIsValid(puckCoordinate) && parent.activeRouteSegmentIndex < fullCoords.count - 1 {
+                        // Bug #27 Fix: Project `puckCoordinate` orthogonally onto segment [segIdx, segIdx+1]
+                        // so CADisplayLink lag near U-turn apexes never draws a flickering chord across the opposite leg!
+                        let a = fullCoords[segIdx]
+                        let b = fullCoords[segIdx + 1]
+                        let cosLat = cos(a.latitude * .pi / 180.0)
+                        let vx = (b.longitude - a.longitude) * cosLat
+                        let vy = (b.latitude - a.latitude)
+                        let len2 = vx * vx + vy * vy
+                        let px = (puckCoordinate.longitude - a.longitude) * cosLat
+                        let py = (puckCoordinate.latitude - a.latitude)
+                        let rawT = (len2 > 1e-12) ? ((px * vx + py * vy) / len2) : 0.0
+                        let t = min(1.0, max(0.0, rawT))
+                        let anchorCoord = CLLocationCoordinate2D(
+                            latitude: a.latitude + (b.latitude - a.latitude) * t,
+                            longitude: a.longitude + (b.longitude - a.longitude) * t
+                        )
+                        remaining.append(anchorCoord)
+                        remaining.append(contentsOf: fullCoords[tailStart...])
+                    } else {
+                        remaining = Array(fullCoords[max(0, fullCoords.count - 2)...])
+                    }
+                    if remaining.count >= 2 {
+                        polyShape = MLNPolylineFeature(coordinates: &remaining, count: UInt(remaining.count))
+                    } else {
+                        polyShape = nil
+                    }
                 }
             } else {
                 polyShape = nil
@@ -1082,15 +1244,22 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             let sectionOrLabelAnchor: String? = ["section-zones-road-color", "road-labels", "traffic-lights-symbol"]
                 .first(where: { style.layer(withIdentifier: $0) != nil })
             if let anchor = sectionOrLabelAnchor {
+                moveLayer("nk-alt-routes-casing", below: anchor)
+                moveLayer("nk-alt-routes-core", below: anchor)
                 moveLayer("nk-route-glow", below: anchor)
                 moveLayer("nk-route-core", below: anchor)
             }
 
-            // Active cameras & destination pin sit ABOVE speed-cameras-symbol / traffic-lights-symbol
+            // Item #1 (v1.0.19): Water-ripple rings radiate AROUND & BELOW speed-cameras-symbol so the camera icon stays crisp!
+            if style.layer(withIdentifier: "speed-cameras-symbol") != nil {
+                moveLayer("nk-cam-ripple-outer", below: "speed-cameras-symbol")
+                moveLayer("nk-cam-ripple-inner", below: "speed-cameras-symbol")
+            }
+
+            // Destination pin sits ABOVE speed-cameras-symbol / traffic-lights-symbol
             let enforcementTopAnchor: String? = ["speed-cameras-symbol", "traffic-lights-symbol", "road-labels"]
                 .first(where: { style.layer(withIdentifier: $0) != nil })
             if let anchor = enforcementTopAnchor {
-                moveLayer("nk-cam-layer", above: anchor)
                 moveLayer("nk-dest-layer", above: anchor)
             }
 
@@ -1148,7 +1317,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 }
             }
 
-            // 2. Approaching Speed Camera Map Markers
+            // 2. Item #1 (v1.0.19): Concentric Water-Ripple Rings around Approaching Speed Cameras & Tech Enforcement!
             let camIDs = parent.approachingCameras.map(\.id)
             if force || camIDs != renderedCameraIDs {
                 renderedCameraIDs = camIDs
@@ -1165,19 +1334,49 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                     ]
                     return f
                 }
+                let rippleColor: UIColor = {
+                    guard let first = parent.approachingCameras.first else { return .systemRed }
+                    switch first.category {
+                    case 2: return .systemPurple
+                    case 3, 6, 7: return .systemOrange
+                    default: return .systemRed
+                    }
+                }()
                 let collection = MLNShapeCollectionFeature(shapes: features)
                 if let camSrc = style.source(withIdentifier: "nk-cam-src") as? MLNShapeSource {
                     camSrc.shape = collection
+                    if let inner = style.layer(withIdentifier: "nk-cam-ripple-inner") as? MLNCircleStyleLayer {
+                        inner.circleStrokeColor = NSExpression(forConstantValue: rippleColor)
+                    }
+                    if let outer = style.layer(withIdentifier: "nk-cam-ripple-outer") as? MLNCircleStyleLayer {
+                        outer.circleStrokeColor = NSExpression(forConstantValue: rippleColor)
+                    }
                 } else {
                     let camSrc = MLNShapeSource(identifier: "nk-cam-src", shape: collection, options: nil)
                     style.addSource(camSrc)
-                    let circle = MLNCircleStyleLayer(identifier: "nk-cam-layer", source: camSrc)
-                    circle.circleRadius = NSExpression(forConstantValue: 8)
-                    circle.circleColor = NSExpression(forConstantValue: UIColor.systemRed)
-                    circle.circleStrokeWidth = NSExpression(forConstantValue: 2.5)
-                    circle.circleStrokeColor = NSExpression(forConstantValue: UIColor.white)
-                    style.addLayer(circle)
+
+                    let outer = MLNCircleStyleLayer(identifier: "nk-cam-ripple-outer", source: camSrc)
+                    outer.circleRadius = NSExpression(forConstantValue: 26.0)
+                    outer.circleColor = NSExpression(forConstantValue: UIColor.clear)
+                    outer.circleOpacity = NSExpression(forConstantValue: 0.0)
+                    outer.circleStrokeWidth = NSExpression(forConstantValue: 2.0)
+                    outer.circleStrokeColor = NSExpression(forConstantValue: rippleColor)
+                    outer.circleStrokeOpacity = NSExpression(forConstantValue: 0.45)
+                    style.addLayer(outer)
+
+                    let inner = MLNCircleStyleLayer(identifier: "nk-cam-ripple-inner", source: camSrc)
+                    inner.circleRadius = NSExpression(forConstantValue: 16.0)
+                    inner.circleColor = NSExpression(forConstantValue: UIColor.clear)
+                    inner.circleOpacity = NSExpression(forConstantValue: 0.0)
+                    inner.circleStrokeWidth = NSExpression(forConstantValue: 3.0)
+                    inner.circleStrokeColor = NSExpression(forConstantValue: rippleColor)
+                    inner.circleStrokeOpacity = NSExpression(forConstantValue: 0.85)
+                    style.addLayer(inner)
+
                     enforceOverlayZOrder(in: style)
+                }
+                if !parent.approachingCameras.isEmpty {
+                    ensureDisplayLinkRunning()
                 }
             }
 
@@ -1201,7 +1400,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             let hitRect = CGRect(x: pt.x - 16, y: pt.y - 16, width: 32, height: 32)
             let features = mapView.visibleFeatures(
                 in: hitRect,
-                styleLayerIdentifiers: Set(["nk-cam-layer", "speed-cameras-symbol"])
+                styleLayerIdentifiers: Set(["nk-cam-ripple-inner", "speed-cameras-symbol"])
             )
             if let feature = features.first {
                 let attrs = feature.attributes
@@ -1223,7 +1422,10 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                     zoneLengthMeters: matchedAlert?.extraZoneLengthMeters ?? zoneLen,
                     roadName: !(matchedAlert?.roadName.isEmpty ?? true) ? (matchedAlert?.roadName ?? road) : road,
                     distanceMeters: matchedAlert?.distanceMeters,
-                    coordinate: matchedAlert?.coordinate ?? coord
+                    coordinate: matchedAlert?.coordinate ?? coord,
+                    techFlags: matchedAlert?.techFlags ?? 0,
+                    techItemCount: matchedAlert?.techItemCount ?? 0,
+                    techItemsText: matchedAlert?.techItemsText ?? ""
                 )
                 callback(item)
                 return
@@ -1241,7 +1443,10 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                         zoneLengthMeters: alert.extraZoneLengthMeters,
                         roadName: alert.roadName,
                         distanceMeters: alert.distanceMeters,
-                        coordinate: alert.coordinate
+                        coordinate: alert.coordinate,
+                        techFlags: alert.techFlags,
+                        techItemCount: alert.techItemCount,
+                        techItemsText: alert.techItemsText
                     )
                     callback(item)
                     return

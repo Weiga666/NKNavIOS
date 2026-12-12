@@ -7,6 +7,7 @@ import NKMapCoreSwift
 public enum NKNavigationDriveMode: String, Sendable, Equatable {
     case idle = "瀏覽地圖"
     case cruiseRadar = "純巡航測速"
+    case routePreview = "路線預覽"
     case activeNavigation = "導航中"
 }
 
@@ -89,6 +90,13 @@ public final class NavSessionController {
     public private(set) var destinationName: String = ""
     public private(set) var destinationCoordinate: CLLocationCoordinate2D?
     public private(set) var activeRoute: NKCalculatedRoute?
+    // Req #31 (v1.0.19): Google Maps-style Route Preview state
+    public private(set) var previewRoutes: [NKCalculatedRoute] = []
+    public private(set) var selectedPreviewRouteID: UUID?
+    public private(set) var previewDestinationAddress: String = ""
+    public private(set) var previewFocusCoordinate: CLLocationCoordinate2D?
+    public private(set) var previewFitBoundsTrigger: Int = 0
+    public private(set) var isRecalculatingPreview: Bool = false
     public private(set) var currentStepIndex: Int = 0
     public private(set) var activePolylineSegmentIndex: Int = 0
     public private(set) var activePolylineSegmentFraction: Double = 0.0
@@ -230,7 +238,173 @@ public final class NavSessionController {
         themeManager.onVehicleModeChanged(mode)
         if driveMode == .activeNavigation, let dest = destinationCoordinate {
             Task { await startNavigation(to: dest, title: destinationName) }
+        } else if driveMode == .routePreview {
+            Task { await recalculatePreviewRoutes() }
         }
+    }
+
+    // MARK: - Google Maps-Style Route Preview Mode (Req #31)
+
+    /// Alternative preview routes (all computed preview routes other than the currently selected one).
+    public var alternativePreviewRoutePolylines: [[CLLocationCoordinate2D]] {
+        guard driveMode == .routePreview else { return [] }
+        return previewRoutes
+            .filter { $0.id != selectedPreviewRouteID }
+            .map(\.coordinates)
+    }
+
+    public func enterRoutePreview(
+        destination: CLLocationCoordinate2D,
+        title: String,
+        address: String = "",
+        routes: [NKCalculatedRoute] = [],
+        selectedRouteID: UUID? = nil,
+        weather: NKDestinationWeatherSummary? = nil
+    ) {
+        stopSimulation(restoreRealLocation: false, playEndPrompt: false)
+        audioManager.stopAllPlayback()
+        driveMode = .routePreview
+        destinationCoordinate = destination
+        destinationName = title
+        previewDestinationAddress = address
+        destinationEtaWeather = weather
+        previewFocusCoordinate = nil
+        previewRoutes = routes
+        if let chosen = routes.first(where: { $0.id == selectedRouteID }) ?? routes.first {
+            selectedPreviewRouteID = chosen.id
+            activeRoute = chosen
+            remainingDistanceMeters = chosen.totalDistanceMeters
+            remainingDurationSeconds = chosen.expectedTravelTimeSeconds
+        } else {
+            selectedPreviewRouteID = nil
+            activeRoute = nil
+        }
+        previewFitBoundsTrigger &+= 1
+        refreshIdleTimerAndPerformanceMode()
+
+        if routes.isEmpty {
+            Task { await recalculatePreviewRoutes() }
+        } else if weather == nil {
+            let etaSec = activeRoute?.expectedTravelTimeSeconds ?? 900
+            Task {
+                let etaDate = Date().addingTimeInterval(etaSec)
+                if let w = await liveClient.fetchEtaWeather(at: destination, arrivalTime: etaDate),
+                   driveMode == .routePreview {
+                    destinationEtaWeather = w
+                }
+            }
+        }
+    }
+
+    public func selectPreviewRoute(_ routeID: UUID) {
+        guard driveMode == .routePreview,
+              let chosen = previewRoutes.first(where: { $0.id == routeID }) else { return }
+        selectedPreviewRouteID = chosen.id
+        activeRoute = chosen
+        remainingDistanceMeters = chosen.totalDistanceMeters
+        remainingDurationSeconds = chosen.expectedTravelTimeSeconds
+        previewFocusCoordinate = nil
+    }
+
+    public func focusPreviewStep(_ coordinate: CLLocationCoordinate2D) {
+        guard driveMode == .routePreview else { return }
+        previewFocusCoordinate = coordinate
+    }
+
+    public func fitEntirePreviewRoute() {
+        guard driveMode == .routePreview else { return }
+        previewFocusCoordinate = nil
+        previewFitBoundsTrigger &+= 1
+    }
+
+    public func recalculatePreviewRoutes() async {
+        guard driveMode == .routePreview, let dest = destinationCoordinate else { return }
+        isRecalculatingPreview = true
+        defer { isRecalculatingPreview = false }
+
+        let hdgHint: Double? = (currentSpeedKmh >= 4.0 || isDeveloperDebugMode) ? currentHeading : nil
+        var startPrefs = preferences
+        if startPrefs.startLayer == .automatic, let snap = lastCommittedSnap {
+            if snap.isElevated {
+                startPrefs.startLayer = .elevatedOnly
+            } else if snap.laneLabel == "快車道" {
+                startPrefs.startLayer = .fastLaneOnly
+            }
+        }
+
+        var variants: [(String, NKRoutePreferences)] = [
+            ("推薦路線", startPrefs)
+        ]
+        var fewerLights = startPrefs
+        fewerLights.fewerTrafficLights = !startPrefs.fewerTrafficLights
+        variants.append((fewerLights.fewerTrafficLights ? "少紅綠燈優先" : "標準幹道", fewerLights))
+        if startPrefs.vehicle == .car && !startPrefs.avoidTolls {
+            var noTolls = startPrefs
+            noTolls.avoidTolls = true
+            variants.append(("避開收費國道", noTolls))
+        }
+
+        var computed: [NKCalculatedRoute] = []
+        for (label, pref) in variants {
+            if let r = await routingClient.calculateRoute(
+                from: currentCoordinate,
+                to: dest,
+                originHeadingDegrees: hdgHint,
+                preferences: pref,
+                strategyLabel: label
+            ) {
+                let isDup = computed.contains { existing in
+                    Swift.abs(existing.totalDistanceMeters - r.totalDistanceMeters) < 40.0 &&
+                    existing.trafficLightCount == r.trafficLightCount
+                }
+                if !isDup {
+                    computed.append(r)
+                }
+            }
+        }
+        guard driveMode == .routePreview else { return }
+        previewRoutes = computed
+        if let first = computed.first {
+            selectedPreviewRouteID = first.id
+            activeRoute = first
+            remainingDistanceMeters = first.totalDistanceMeters
+            remainingDurationSeconds = first.expectedTravelTimeSeconds
+        } else {
+            selectedPreviewRouteID = nil
+            activeRoute = nil
+        }
+        previewFocusCoordinate = nil
+        previewFitBoundsTrigger &+= 1
+    }
+
+    public func startNavigationFromPreview() async {
+        guard let dest = destinationCoordinate else { return }
+        let selected = previewRoutes.first(where: { $0.id == selectedPreviewRouteID }) ?? activeRoute
+        let title = destinationName
+        previewRoutes = []
+        selectedPreviewRouteID = nil
+        previewFocusCoordinate = nil
+        await startNavigation(to: dest, title: title, precomputedRoute: selected)
+    }
+
+    public func startSimulationFromPreview() async {
+        await startNavigationFromPreview()
+        if driveMode == .activeNavigation {
+            startSimulation()
+        }
+    }
+
+    public func exitRoutePreview() {
+        previewRoutes = []
+        selectedPreviewRouteID = nil
+        previewDestinationAddress = ""
+        previewFocusCoordinate = nil
+        activeRoute = nil
+        destinationCoordinate = nil
+        destinationName = ""
+        destinationEtaWeather = nil
+        driveMode = .cruiseRadar
+        refreshIdleTimerAndPerformanceMode()
     }
 
     // MARK: - Start / Stop Modes
@@ -1223,7 +1397,7 @@ public final class NavSessionController {
             return nil
         }()
 
-        if driveMode != .idle, themeManager.enableVoiceGuidance, !audioManager.isSpeakingNavigationPostManeuver {
+        if driveMode != .idle && driveMode != .routePreview, themeManager.enableVoiceGuidance, !audioManager.isSpeakingNavigationPostManeuver {
             let targetCam: NKSpeedCameraAlert?
             if let lockedCam = activeAnnouncedCamera {
                 targetCam = cams.first(where: { $0.id == lockedCam.id })

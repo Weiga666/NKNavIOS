@@ -813,20 +813,44 @@ public struct DualSearchSheetView: View {
                                         .foregroundStyle(.orange)
                                 }
                                 Spacer()
-                                Button {
-                                    Task {
-                                        await nav.startNavigation(to: destination, title: title, precomputedRoute: route)
-                                        dismiss()
+                                HStack(spacing: 8) {
+                                    // Req #32 (v1.0.19): Left = Hollow 「開始導航」, Right = Solid 「預覽路線」!
+                                    Button {
+                                        Task {
+                                            await nav.startNavigation(to: destination, title: title, precomputedRoute: route)
+                                            dismiss()
+                                        }
+                                    } label: {
+                                        Text("開始導航")
+                                            .font(.subheadline.bold())
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 8)
+                                            .foregroundStyle(Color.green)
+                                            .background(Color.green.opacity(0.06), in: Capsule())
+                                            .overlay(Capsule().strokeBorder(Color.green, lineWidth: 1.8))
                                     }
-                                } label: {
-                                    Text("開始導航")
-                                        .font(.subheadline.bold())
-                                        .padding(.horizontal, 18)
-                                        .padding(.vertical, 9)
-                                        .background(Color.green, in: Capsule())
-                                        .foregroundStyle(.white)
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        nav.enterRoutePreview(
+                                            destination: destination,
+                                            title: title,
+                                            address: address,
+                                            routes: routeAlternatives,
+                                            selectedRouteID: route.id,
+                                            weather: previewWeather
+                                        )
+                                        dismiss()
+                                    } label: {
+                                        Text("預覽路線")
+                                            .font(.subheadline.bold())
+                                            .padding(.horizontal, 15)
+                                            .padding(.vertical, 9)
+                                            .background(theme.routeGlowColor, in: Capsule())
+                                            .foregroundStyle(.white)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                         .padding(14)

@@ -283,19 +283,24 @@ public struct RootNavigationShellView: View {
                 destinationCoordinate: nav.destinationCoordinate,
                 destinationTitle: nav.destinationName,
                 approachingCameras: nav.approachingCameras,
+                isRoutePreviewMode: nav.driveMode == .routePreview,
+                alternativeRoutePolylines: nav.alternativePreviewRoutePolylines,
+                previewFitBoundsTrigger: nav.previewFitBoundsTrigger,
+                previewFocusCoordinate: nav.previewFocusCoordinate,
                 theme: theme,
                 performanceMode: theme.performanceMode,
                 onLongPressCoordinate: { coord in
                     Task {
-                        isFollowingMapCamera = true
                         if nav.isDeveloperDebugMode && nav.isPickingDebugOriginOnMap {
+                            isFollowingMapCamera = true
                             let label = String(format: "自訂起點 (%.4f, %.4f)", coord.latitude, coord.longitude)
                             await nav.setDeveloperVirtualOrigin(coord, label: label)
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             showTransientToast("已設定虛擬起點：\(nav.currentRoadName.isEmpty ? label : nav.currentRoadName)")
                         } else {
-                            await nav.startNavigation(
-                                to: coord,
+                            isFollowingMapCamera = false
+                            nav.enterRoutePreview(
+                                destination: coord,
                                 title: String(format: "自選座標 (%.4f, %.4f)", coord.latitude, coord.longitude)
                             )
                         }
@@ -306,33 +311,53 @@ public struct RootNavigationShellView: View {
                 }
             )
 
-            NavigationHUDView(
-                nav: nav,
-                theme: theme,
-                isFollowingMapCamera: $isFollowingMapCamera,
-                isNorthUpCamera: $isNorthUpCamera,
-                onOpenSearch: { activeSheet = .search },
-                onOpenCctvNearMe: { activeSheet = .cctvNearMe },
-                onOpenSettings: { activeSheet = .settings },
-                onLongPressSettings: {
-                    if nav.isDeveloperDebugMode {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        nav.exitDeveloperDebugMode()
+            if nav.driveMode == .routePreview {
+                RoutePreviewOverlayView(
+                    nav: nav,
+                    theme: theme,
+                    onExitPreview: {
+                        nav.exitRoutePreview()
                         isFollowingMapCamera = true
-                        showTransientToast("已退出開發者調試，回到真實定位點")
-                    } else {
-                        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-                        nav.enterDeveloperDebugMode()
-                        activeSheet = .developerDebug
+                    },
+                    onStartNavigation: {
+                        isFollowingMapCamera = true
+                        Task { await nav.startNavigationFromPreview() }
+                    },
+                    onStartSimulation: {
+                        isFollowingMapCamera = true
+                        Task { await nav.startSimulationFromPreview() }
                     }
-                },
-                onOpenDeveloperDebug: {
-                    activeSheet = .developerDebug
-                },
-                onInspectEnforcement: { item in
-                    presentEnforcementDetail(item)
-                }
-            )
+                )
+                .transition(.opacity)
+            } else {
+                NavigationHUDView(
+                    nav: nav,
+                    theme: theme,
+                    isFollowingMapCamera: $isFollowingMapCamera,
+                    isNorthUpCamera: $isNorthUpCamera,
+                    onOpenSearch: { activeSheet = .search },
+                    onOpenCctvNearMe: { activeSheet = .cctvNearMe },
+                    onOpenSettings: { activeSheet = .settings },
+                    onLongPressSettings: {
+                        if nav.isDeveloperDebugMode {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            nav.exitDeveloperDebugMode()
+                            isFollowingMapCamera = true
+                            showTransientToast("已退出開發者調試，回到真實定位點")
+                        } else {
+                            UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                            nav.enterDeveloperDebugMode()
+                            activeSheet = .developerDebug
+                        }
+                    },
+                    onOpenDeveloperDebug: {
+                        activeSheet = .developerDebug
+                    },
+                    onInspectEnforcement: { item in
+                        presentEnforcementDetail(item)
+                    }
+                )
+            }
 
             if let toast = transientToastMessage {
                 VStack {
