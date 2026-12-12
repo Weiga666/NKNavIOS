@@ -133,6 +133,7 @@ private struct NKMapCanvasContainerView: View {
             activeRouteSegmentFraction: nav.activePolylineSegmentFraction,
             destinationCoordinate: nav.destinationCoordinate,
             destinationTitle: nav.destinationName,
+            waypointCoordinates: nav.waypoints.map(\.coordinate),
             approachingCameras: nav.approachingCameras,
             isRoutePreviewMode: nav.driveMode == .routePreview,
             alternativeRoutePolylines: nav.alternativePreviewRoutePolylines,
@@ -166,6 +167,7 @@ public struct RootNavigationShellView: View {
         case cctvNearMe
         case settings
         case developerDebug
+        case waypoints
         case enforcementDetail(NKEnforcementDetailItem)
 
         var id: String {
@@ -175,6 +177,7 @@ public struct RootNavigationShellView: View {
             case .cctvNearMe: return "cctvNearMe"
             case .settings: return "settings"
             case .developerDebug: return "developerDebug"
+            case .waypoints: return "waypoints"
             case .enforcementDetail(let item): return "enforcement-\(item.id)"
             }
         }
@@ -294,6 +297,8 @@ public struct RootNavigationShellView: View {
                             showTransientToast("已退出開發者調試，回到真實定位點")
                         }
                     )
+                case .waypoints:
+                    WaypointManagerSheetView(nav: nav, theme: theme)
                 case .enforcementDetail(let item):
                     EnforcementDetailSheetView(
                         item: item,
@@ -379,6 +384,9 @@ public struct RootNavigationShellView: View {
                     },
                     onOpenDeveloperDebug: {
                         activeSheet = .developerDebug
+                    },
+                    onOpenWaypoints: {
+                        activeSheet = .waypoints
                     },
                     onInspectEnforcement: { item in
                         presentEnforcementDetail(item)

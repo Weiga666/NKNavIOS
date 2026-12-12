@@ -23,6 +23,7 @@ public struct NavigationHUDView: View {
     public var onOpenSettings: () -> Void
     public var onLongPressSettings: () -> Void
     public var onOpenDeveloperDebug: () -> Void
+    public var onOpenWaypoints: () -> Void
     public var onInspectEnforcement: ((NKEnforcementDetailItem) -> Void)?
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -39,6 +40,7 @@ public struct NavigationHUDView: View {
         onOpenSettings: @escaping () -> Void,
         onLongPressSettings: @escaping () -> Void = {},
         onOpenDeveloperDebug: @escaping () -> Void = {},
+        onOpenWaypoints: @escaping () -> Void = {},
         onInspectEnforcement: ((NKEnforcementDetailItem) -> Void)? = nil
     ) {
         self.nav = nav
@@ -50,6 +52,7 @@ public struct NavigationHUDView: View {
         self.onOpenSettings = onOpenSettings
         self.onLongPressSettings = onLongPressSettings
         self.onOpenDeveloperDebug = onOpenDeveloperDebug
+        self.onOpenWaypoints = onOpenWaypoints
         self.onInspectEnforcement = onInspectEnforcement
     }
 
@@ -128,7 +131,7 @@ public struct NavigationHUDView: View {
             }
 
             if nav.driveMode == .activeNavigation {
-                BottomNavigationControlBarView(nav: nav, theme: theme)
+                BottomNavigationControlBarView(nav: nav, theme: theme, onOpenWaypoints: onOpenWaypoints)
             }
 
             // Item #5 Refinement: Tappable bottom road strip -> strict existence check + Wheel Picker!
@@ -181,7 +184,7 @@ public struct NavigationHUDView: View {
                             RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
                         }
                         if nav.driveMode == .activeNavigation {
-                            BottomNavigationControlBarView(nav: nav, theme: theme)
+                            BottomNavigationControlBarView(nav: nav, theme: theme, onOpenWaypoints: onOpenWaypoints)
                         }
                     }
                 }
@@ -821,6 +824,15 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
                 Text("餘 \(NavigationHUDView.formatDistance(zone.remainingMeters))")
                     .font(.caption.weight(.bold).monospacedDigit())
                     .foregroundStyle(theme.routeGlowColor)
+                if let targetKmh = zone.recommendedTargetSpeedKmh {
+                    Text("降速≤\(targetKmh)")
+                        .font(.caption2.weight(.black).monospacedDigit())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.red.opacity(0.88), in: Capsule())
+                        .foregroundStyle(.white)
+                        .fixedSize()
+                }
             }
             .lineLimit(1)
             .contentShape(Rectangle())
@@ -1172,44 +1184,84 @@ private struct EdgeActionIconRailView: View {
 private struct BottomNavigationControlBarView: View {
     let nav: NavSessionController
     let theme: ThemeManager
+    let onOpenWaypoints: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 let mins = max(1, Int(nav.remainingDurationSeconds / 60))
                 Text("預計 \(mins) 分鐘 • 剩餘 \(NavigationHUDView.formatDistance(nav.remainingDistanceMeters))")
                     .font(.subheadline.bold().monospacedDigit())
-                Text(nav.destinationName)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                HStack(spacing: 4) {
+                    if !nav.waypoints.isEmpty {
+                        Text("含 \(nav.waypoints.count) 中途點 •")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.orange)
+                    }
+                    Text(nav.destinationName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
-            Spacer()
-            if nav.isSimulating {
-                Button(nav.simulationSpeedMultiplier >= 1.8 ? "2x" : "1x") {
-                    let nextMul: Double = (nav.simulationSpeedMultiplier >= 1.8) ? 1.0 : 2.0
-                    nav.setSimulationSpeedMultiplier(nextMul)
+            Spacer(minLength: 4)
+            if nav.isDeveloperDebugMode {
+                Button(action: onOpenWaypoints) {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(.orange)
+                        .padding(7)
+                        .background(Color.orange.opacity(0.18), in: Circle())
                 }
-                .font(.caption.bold().monospacedDigit())
-                .padding(.horizontal, 9)
-                .padding(.vertical, 8)
-                .background(theme.routeGlowColor.opacity(0.28), in: Capsule())
+                .buttonStyle(.plain)
+                .accessibilityLabel("加入中途點")
 
-                Button("停止模擬") {
-                    nav.stopSimulation(restoreRealLocation: true, playEndPrompt: true)
+                if nav.isSimulating {
+                    Button(nav.simulationSpeedMultiplier >= 1.8 ? "2x" : "1x") {
+                        let nextMul: Double = (nav.simulationSpeedMultiplier >= 1.8) ? 1.0 : 2.0
+                        nav.setSimulationSpeedMultiplier(nextMul)
+                    }
+                    .font(.caption.bold().monospacedDigit())
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 8)
+                    .background(theme.routeGlowColor.opacity(0.28), in: Capsule())
+
+                    Button("停止模擬") {
+                        nav.stopSimulation(restoreRealLocation: true, playEndPrompt: true)
+                    }
+                    .font(.caption.bold())
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.16), in: Capsule())
+                } else {
+                    Button("模擬 1x") {
+                        nav.startSimulation(multiplier: 1.0)
+                    }
+                    .font(.caption.bold())
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.16), in: Capsule())
                 }
-                .font(.caption.bold())
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(Color.white.opacity(0.16), in: Capsule())
             } else {
-                Button("模擬 1x") {
-                    nav.startSimulation(multiplier: 1.0)
+                // Req #50 (v1.0.24): Normal mode replaces Simulation with "加入中途點" button!
+                Button(action: onOpenWaypoints) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.caption.bold())
+                            .foregroundStyle(.orange)
+                        Text(nav.waypoints.isEmpty ? "加入中途點" : "中途點 (\(nav.waypoints.count))")
+                            .font(.caption.bold())
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.20), in: Capsule())
+                    .overlay(
+                        Capsule().strokeBorder(Color.orange.opacity(0.55), lineWidth: 1.0)
+                    )
                 }
-                .font(.caption.bold())
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(Color.white.opacity(0.16), in: Capsule())
+                .buttonStyle(.plain)
             }
 
             Button("結束") { nav.stopSession() }
@@ -1219,7 +1271,7 @@ private struct BottomNavigationControlBarView: View {
                 .background(Color.red.opacity(0.85), in: Capsule())
                 .foregroundStyle(.white)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .nkLiquidGlass(theme, cornerRadius: 24)
     }

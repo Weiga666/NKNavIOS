@@ -1319,6 +1319,67 @@ int main(int argc, char** argv) {
                   << ", TurnRight on Xianmin=" << (saw_right_on_xianmin ? "YES" : "NO") << "\n";
     }
 
+    // ------------------------------------------------------------------------
+    // 21. v1.0.24 Regression Suite (Bug #88 Keelung Viaduct S Fork + Bug #89 Banqiao Off-Ramp Signal)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[21] v1.0.24 Regression Suite:\n";
+
+        // Bug #88: Keelung Rd Viaduct Southbound -> Shuiyuan Expy (LEFT) vs Fuhe Bridge (RIGHT)
+        RouteOptions k_opts{};
+        k_opts.vehicle = VehicleType::Car;
+        k_opts.start_layer = RoadLayerFilter::ElevatedOnly;
+        k_opts.has_origin_heading = true;
+        k_opts.origin_heading_deg = 225.0;
+
+        const auto r_shuiyuan = ctx.calculateRoute({121.5465, 25.0195}, {121.5335, 25.0020}, k_opts);
+        CHECK_MSG(r_shuiyuan.success, "Keelung Viaduct S -> Shuiyuan Expy route failed!");
+        bool sy_keep_left = false;
+        for (const auto& st : r_shuiyuan.steps) {
+            if (st.voice_semantic_code == 500541u || st.voice_semantic_code == 400201u ||
+                st.maneuver == ManeuverType::EnterRampLeft || st.maneuver == ManeuverType::SlightLeft) {
+                sy_keep_left = true;
+            }
+        }
+        CHECK_MSG(sy_keep_left, "Keelung Viaduct S -> Shuiyuan Expy must emit Keep Left / Left Exit prompt!");
+
+        const auto r_fuhe = ctx.calculateRoute({121.5465, 25.0195}, {121.5220, 25.0040}, k_opts);
+        CHECK_MSG(r_fuhe.success, "Keelung Viaduct S -> Fuhe Bridge route failed!");
+        bool fh_keep_right = false;
+        bool fh_bogus_left_exit = false;
+        for (const auto& st : r_fuhe.steps) {
+            if (st.voice_semantic_code == 400101u && st.maneuver == ManeuverType::SlightRight) {
+                fh_keep_right = true;
+            }
+            if (st.road_name == "\xE7\xA6\x8F\xE5\x92\x8C\xE6\xA9\x8B" && st.voice_semantic_code == 500541u) {
+                fh_bogus_left_exit = true;
+            }
+        }
+        CHECK_MSG(fh_keep_right, "Keelung Viaduct S -> Fuhe Bridge must emit Keep Right (400101) at split!");
+        CHECK_MSG(!fh_bogus_left_exit, "Keelung Viaduct S -> Fuhe Bridge must NOT emit bogus 500541 on straight bridge deck!");
+
+        // Bug #89: Banqiao Hwy 64 W off-ramp -> U-turn onto Minsheng Rd Sec 2 MUST report has_traffic_light == true!
+        RouteOptions bq_opts{};
+        bq_opts.vehicle = VehicleType::BigBike;
+        bq_opts.start_layer = RoadLayerFilter::ElevatedOnly;
+        bq_opts.has_origin_heading = true;
+        bq_opts.origin_heading_deg = 280.0;
+        const auto r_bq_tl = ctx.calculateRoute({121.4885, 25.0020}, {121.4565, 25.0105}, bq_opts);
+        CHECK_MSG(r_bq_tl.success, "Banqiao off-ramp signal test route failed!");
+        bool bq_uturn_has_tl = false;
+        for (const auto& st : r_bq_tl.steps) {
+            if (st.maneuver == ManeuverType::UTurn && st.has_traffic_light) {
+                bq_uturn_has_tl = true;
+            }
+        }
+        CHECK_MSG(bq_uturn_has_tl, "Banqiao Hwy 64 off-ramp U-turn must set has_traffic_light=true!");
+
+        std::cout << "    - [Bug #88] Keelung->Shuiyuan Left=" << (sy_keep_left ? "YES" : "NO")
+                  << ", Keelung->Fuhe Right(400101)=" << (fh_keep_right ? "YES" : "NO")
+                  << ", FuheBogusLeft=" << (fh_bogus_left_exit ? "YES" : "NO") << "\n"
+                  << "    - [Bug #89] Banqiao Off-Ramp UTurn has_traffic_light=" << (bq_uturn_has_tl ? "YES" : "NO") << "\n";
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";

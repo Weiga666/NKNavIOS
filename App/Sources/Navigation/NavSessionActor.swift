@@ -11,6 +11,32 @@ public enum NKNavigationDriveMode: String, Sendable, Equatable {
     case activeNavigation = "導航中"
 }
 
+/// Req #50 (v1.0.24): Intermediate stop along an active multi-leg navigation route.
+public struct NKRouteWaypoint: Identifiable, Sendable, Equatable, Codable {
+    public let id: UUID
+    public let name: String
+    public let address: String
+    public let latitude: Double
+    public let longitude: Double
+
+    public var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        address: String = "",
+        coordinate: CLLocationCoordinate2D
+    ) {
+        self.id = id
+        self.name = name
+        self.address = address
+        self.latitude = coordinate.latitude
+        self.longitude = coordinate.longitude
+    }
+}
+
 /// Central navigation & cruise-mode state machine coordinating `NKMapRoutingClient`, `NKTelemetryProviding`,
 /// `AudioPromptManager`, `TripRecorder`, `ThemeManager`, and `NavLiveActivityController`.
 ///
@@ -99,6 +125,8 @@ public final class NavSessionController {
     // Active Route & Turn-by-Turn Guidance
     public private(set) var destinationName: String = ""
     public private(set) var destinationCoordinate: CLLocationCoordinate2D?
+    /// Req #50 (v1.0.24): Active ordered intermediate stops (`中途點`) visited before final destination.
+    public private(set) var waypoints: [NKRouteWaypoint] = []
     public private(set) var activeRoute: NKCalculatedRoute?
     // Req #31 (v1.0.19): Google Maps-style Route Preview state
     public private(set) var previewRoutes: [NKCalculatedRoute] = []
@@ -130,6 +158,9 @@ public final class NavSessionController {
     private var sectionLastCoord: CLLocationCoordinate2D?
     private var sawSectionEndGateAhead: Bool = false
     private var announcedSectionEndApproaching: Bool = false
+    // Req #53 (v1.0.24): Section speed overspeed recovery target speed cadence state
+    private var lastSectionOverspeedVoiceTimestamp: TimeInterval = 0
+    private var lastSectionTargetSpeedKmh: Int?
 
     // Off-route debounce & reroute guard (DEF-06)
     private var consecutiveOffRouteSamples: Int = 0
@@ -691,6 +722,7 @@ public final class NavSessionController {
         precomputedRoute: NKCalculatedRoute? = nil
     ) async {
         stopSimulation()
+        waypoints = []
         destinationName = title
         destinationCoordinate = destination
 
@@ -814,6 +846,214 @@ public final class NavSessionController {
         }
     }
 
+    // MARK: - Req #50 (v1.0.24): Multi-Stop Waypoints (`中途點`) Management & Leg Chaining
+
+    public func addWaypoint(title: String, address: String = "", coordinate: CLLocationCoordinate2D) async {
+        guard driveMode == .activeNavigation, destinationCoordinate != nil else { return }
+        waypoints.append(NKRouteWaypoint(name: title, address: address, coordinate: coordinate))
+        await recalculateActiveRouteWithWaypoints()
+    }
+
+    public func removeWaypoint(id: UUID) async {
+        guard let idx = waypoints.firstIndex(where: { $0.id == id }) else { return }
+        waypoints.remove(at: idx)
+        await recalculateActiveRouteWithWaypoints()
+    }
+
+    public func moveWaypoint(from source: IndexSet, to destination: Int) async {
+        guard !waypoints.isEmpty else { return }
+        var reordered = waypoints
+        let moving = source.sorted().map { reordered[$0] }
+        for idx in source.sorted(by: >) {
+            reordered.remove(at: idx)
+        }
+        let target = min(reordered.count, max(0, destination - source.filter { $0 < destination }.count))
+        reordered.insert(contentsOf: moving, at: target)
+        waypoints = reordered
+        await recalculateActiveRouteWithWaypoints()
+    }
+
+    public func clearWaypoints() async {
+        guard !waypoints.isEmpty else { return }
+        waypoints = []
+        await recalculateActiveRouteWithWaypoints()
+    }
+
+    private func recalculateActiveRouteWithWaypoints() async {
+        guard driveMode == .activeNavigation, let dest = destinationCoordinate else { return }
+        let wasSimulating = isSimulating
+        let simMul = simulationSpeedMultiplier
+        if wasSimulating {
+            stopSimulation(restoreRealLocation: false, playEndPrompt: false)
+        }
+        let hdgHint: Double? = (currentSpeedKmh >= 4.5 || isDeveloperDebugMode) ? currentHeading : lastReliableTravelHeadingDeg
+        var legPrefs = preferences
+        if legPrefs.startLayer == .automatic, let snap = lastCommittedSnap {
+            if snap.isElevated { legPrefs.startLayer = .elevatedOnly }
+            else if snap.laneLabel == "快車道" { legPrefs.startLayer = .fastLaneOnly }
+        }
+        if let merged = await computeMultiLegRoute(
+            from: currentCoordinate,
+            waypoints: waypoints,
+            to: dest,
+            originHeadingDegrees: hdgHint,
+            preferences: legPrefs,
+            strategyLabel: waypoints.isEmpty ? "推薦路線" : "含中途點路線",
+            isReroute: false,
+            rerouteBufferMeters: 0.0
+        ) {
+            applyNewActiveRoute(merged)
+            if wasSimulating {
+                startSimulation(multiplier: simMul)
+            }
+        }
+    }
+
+    private func computeMultiLegRoute(
+        from origin: CLLocationCoordinate2D,
+        waypoints wps: [NKRouteWaypoint],
+        to destination: CLLocationCoordinate2D,
+        originHeadingDegrees: Double?,
+        preferences legPrefs: NKRoutePreferences,
+        strategyLabel: String,
+        isReroute: Bool,
+        rerouteBufferMeters: Double
+    ) async -> NKCalculatedRoute? {
+        guard !wps.isEmpty else {
+            return await routingClient.calculateRoute(
+                from: origin,
+                to: destination,
+                originHeadingDegrees: originHeadingDegrees,
+                preferences: legPrefs,
+                strategyLabel: strategyLabel,
+                isReroute: isReroute,
+                rerouteBufferMeters: rerouteBufferMeters
+            )
+        }
+
+        let stopCoords: [CLLocationCoordinate2D] = wps.map(\.coordinate) + [destination]
+        var legOrigin = origin
+        var legHeading = originHeadingDegrees
+        var totalDist = 0.0
+        var totalDur = 0.0
+        var totalLights: UInt32 = 0
+        var totalHooks: UInt32 = 0
+        var totalMs = 0.0
+        var mergedLinks: [UInt32] = []
+        var mergedCoords: [CLLocationCoordinate2D] = []
+        var mergedSteps: [NKRouteStep] = []
+        var mergedTLIndices: [Int] = []
+
+        for (legIdx, stopCoord) in stopCoords.enumerated() {
+            var curPrefs = legPrefs
+            if legIdx > 0 { curPrefs.startLayer = .automatic }
+            guard let leg = await routingClient.calculateRoute(
+                from: legOrigin,
+                to: stopCoord,
+                originHeadingDegrees: legHeading,
+                preferences: curPrefs,
+                strategyLabel: strategyLabel,
+                isReroute: (legIdx == 0) ? isReroute : false,
+                rerouteBufferMeters: (legIdx == 0) ? rerouteBufferMeters : 0.0
+            ) else {
+                return nil
+            }
+
+            let vtxOffset: Int
+            if mergedCoords.isEmpty {
+                vtxOffset = 0
+                mergedCoords.append(contentsOf: leg.coordinates)
+            } else {
+                vtxOffset = max(0, mergedCoords.count - 1)
+                if leg.coordinates.count > 1 {
+                    mergedCoords.append(contentsOf: leg.coordinates.dropFirst())
+                }
+            }
+
+            mergedLinks.append(contentsOf: leg.linkIDs)
+            for tlIdx in leg.trafficLightVertexIndices {
+                mergedTLIndices.append(tlIdx + vtxOffset)
+            }
+
+            let isIntermediateLeg = (legIdx < wps.count)
+            for st in leg.steps {
+                if legIdx > 0 && st.maneuver == .depart { continue }
+                if isIntermediateLeg && st.maneuver == .arrive {
+                    let wp = wps[legIdx]
+                    mergedSteps.append(NKRouteStep(
+                        maneuver: .straight,
+                        roadName: "中途點：\(wp.name)",
+                        junctionImageName: nil,
+                        distanceMeters: st.distanceMeters,
+                        durationSeconds: st.durationSeconds,
+                        coordinate: wp.coordinate,
+                        polylineVertexIndex: st.polylineVertexIndex + vtxOffset,
+                        voiceSemanticCode: 900018, // 已到達中途點
+                        isElevated: st.isElevated,
+                        isTunnel: st.isTunnel,
+                        junctionEndVertexIndex: st.junctionEndVertexIndex + vtxOffset,
+                        hasTrafficLight: false,
+                        roadFRC: st.roadFRC
+                    ))
+                } else {
+                    mergedSteps.append(NKRouteStep(
+                        maneuver: st.maneuver,
+                        roadName: st.roadName,
+                        junctionImageName: st.junctionImageName,
+                        distanceMeters: st.distanceMeters,
+                        durationSeconds: st.durationSeconds,
+                        coordinate: st.coordinate,
+                        polylineVertexIndex: st.polylineVertexIndex + vtxOffset,
+                        voiceSemanticCode: st.voiceSemanticCode,
+                        isElevated: st.isElevated,
+                        isTunnel: st.isTunnel,
+                        junctionEndVertexIndex: st.junctionEndVertexIndex + vtxOffset,
+                        hasTrafficLight: st.hasTrafficLight,
+                        roadFRC: st.roadFRC,
+                        laneCount: st.laneCount,
+                        recommendedLaneMask: st.recommendedLaneMask,
+                        entersFastLane: st.entersFastLane,
+                        entersSlowLane: st.entersSlowLane,
+                        isFirstIntersectionAfterSignal: st.isFirstIntersectionAfterSignal,
+                        roundaboutExitNumber: st.roundaboutExitNumber,
+                        isRoundaboutExit: st.isRoundaboutExit,
+                        signpostText: st.signpostText,
+                        signpostBoardStyle: st.signpostBoardStyle,
+                        realImageDay: st.realImageDay,
+                        realImageNight: st.realImageNight,
+                        laneArrowMasks: st.laneArrowMasks
+                    ))
+                }
+            }
+
+            totalDist += leg.totalDistanceMeters
+            totalDur += leg.expectedTravelTimeSeconds
+            totalLights += leg.trafficLightCount
+            totalHooks += leg.twoStageLeftTurnCount
+            totalMs += leg.computeTimeMs
+            legOrigin = stopCoord
+            if leg.coordinates.count >= 2 {
+                legHeading = Self.bearingDegrees(from: leg.coordinates[leg.coordinates.count - 2], to: leg.coordinates[leg.coordinates.count - 1])
+            } else {
+                legHeading = nil
+            }
+        }
+
+        return NKCalculatedRoute(
+            strategyLabel: strategyLabel,
+            vehicle: legPrefs.vehicle,
+            totalDistanceMeters: totalDist,
+            expectedTravelTimeSeconds: totalDur,
+            trafficLightCount: totalLights,
+            twoStageLeftTurnCount: totalHooks,
+            linkIDs: mergedLinks,
+            coordinates: mergedCoords,
+            steps: mergedSteps,
+            computeTimeMs: totalMs,
+            trafficLightVertexIndices: mergedTLIndices
+        )
+    }
+
     public func stopSession() {
         stopSimulation(restoreRealLocation: false, playEndPrompt: false)
         audioManager.stopAllPlayback()
@@ -824,6 +1064,7 @@ public final class NavSessionController {
         driveMode = .cruiseRadar
         refreshIdleTimerAndPerformanceMode()
         activeRoute = nil
+        waypoints = []
         destinationCoordinate = nil
         destinationName = ""
         activePolylineSegmentIndex = 0
@@ -844,6 +1085,8 @@ public final class NavSessionController {
         sectionLastCoord = nil
         sawSectionEndGateAhead = false
         announcedSectionEndApproaching = false
+        lastSectionOverspeedVoiceTimestamp = 0
+        lastSectionTargetSpeedKmh = nil
         destinationEtaWeather = nil
         showParallelLayerSwitchButton = false
         preferences.startLayer = .automatic
@@ -1342,12 +1585,32 @@ public final class NavSessionController {
             }
         }
 
-        // 2. Bug #16 + Req #33 + v1.0.21 Earlier Speed-Formula Camera Alerts!
+        // 2. Bug #16 + Req #33 + v1.0.21 Earlier Speed-Formula Camera Alerts + Req #51 Predictive Scheduler!
         // Formula: D_cam(v) = clamp(v_mps * 28, 350m, 900m); Section Speed Start Gate = min(1000m, max(500m, D_cam(v) + 100m)).
         let camSpeedMps = max(0.0, currentSpeedKmh / 3.6)
         let dynamicCamDist = min(900.0, max(350.0, camSpeedMps * 28.0))
         let sectionStartCamDist = min(1000.0, max(500.0, dynamicCamDist + 100.0))
-        let queryLookaheadDist = sectionStartCamDist
+        // Req #51 Predictive Lookahead: Estimate Time-To-Trigger for the next P2 turn so camera alerts NEVER
+        // collide with or get cut off mid-sentence by an imminent P2 navigation prompt!
+        let predictedSecondsToNextP2: Double? = {
+            guard driveMode == .activeNavigation, activeRoute != nil, camSpeedMps >= 2.5 else { return nil }
+            let dPreNow = NavVoiceGuidanceEngine.dPre(speedMps: max(camSpeedMps, voiceGuidanceEngine.smoothedSpeedMps))
+            let distUntilP2 = distanceToNextManeuverMeters - dPreNow
+            return distUntilP2 / camSpeedMps
+        }()
+        // Early Lead-In: If a P2 turn will trigger in 3.5..8.0s, pull camera announcement up to +120m earlier
+        // so the camera finishes speaking cleanly BEFORE P2 arrives!
+        let earlyCameraLeadInBoost: Double = {
+            guard let ttt = predictedSecondsToNextP2, ttt >= 3.5, ttt <= 8.0 else { return 0.0 }
+            return 120.0
+        }()
+        // Collision Deferral: If a P2 turn is imminent within 0.0..3.5s, defer starting a new P3 camera prompt
+        // until P2 finishes instead of starting a doomed sentence that will be preempted 1.5s later!
+        let deferCameraForImminentP2: Bool = {
+            guard let ttt = predictedSecondsToNextP2 else { return false }
+            return ttt > 0.0 && ttt <= 3.5
+        }()
+        let queryLookaheadDist = sectionStartCamDist + earlyCameraLeadInBoost
         let rawCams: [NKSpeedCameraAlert]
         if let snap = effectiveSnap {
             if driveMode == .activeNavigation, let route = activeRoute, !route.linkIDs.isEmpty {
@@ -1400,7 +1663,7 @@ public final class NavSessionController {
 
         let cams = rawCams.filter { cam in
             // Bug #43/#44: camType == 5 (Section Speed END gate) is tracked internally by updateSectionSpeedZoneMonitor
-            let camDistCap = (cam.camType == 4) ? sectionStartCamDist : dynamicCamDist
+            let camDistCap = ((cam.camType == 4) ? sectionStartCamDist : dynamicCamDist) + earlyCameraLeadInBoost
             guard cam.camType != 5, cam.distanceMeters <= camDistCap else { return false }
             switch cam.category {
             case 2:
@@ -1486,7 +1749,7 @@ public final class NavSessionController {
             }
 
             if let nearestCam = targetCam,
-               nearestCam.distanceMeters <= ((nearestCam.camType == 4) ? sectionStartCamDist : dynamicCamDist),
+               nearestCam.distanceMeters <= (((nearestCam.camType == 4) ? sectionStartCamDist : dynamicCamDist) + earlyCameraLeadInBoost),
                Self.shouldSpeakEnforcementAlert(for: nearestCam, snap: effectiveSnap) {
                 let tol = Double(themeManager.overspeedToleranceKmh)
                 let exceedsWithTol = nearestCam.speedLimitKmh > 0 &&
@@ -1494,7 +1757,7 @@ public final class NavSessionController {
 
                 // Item #5 Strict Rule: Each enforcement camera ID is announced STRICTLY ONCE!
                 let alreadyAnnounced = (announcedCameraCoords[nearestCam.id] != nil)
-                if !alreadyAnnounced {
+                if !alreadyAnnounced && (!deferCameraForImminentP2 || nearestCam.camType == 4) {
                     announcedCameraCoords[nearestCam.id] = nearestCam.coordinate
                     activeAnnouncedCamera = nearestCam
                     if nearestCam.camType == 4 {
@@ -1590,6 +1853,34 @@ public final class NavSessionController {
             snap: effectiveSnap,
             timestamp: sample.timestamp
         )
+
+        // Req #52 & #53 (v1.0.24): Highest-Priority `P0` Continuous Overspeed Beep
+        // Sounds continuously whenever:
+        //  (A) Approaching a speed-enforced camera (`camType != 4`, `speedLimitKmh > 0`) above `limit + tolerance`, OR
+        //  (B) Approaching the end of an active Section Speed zone (`remainingMeters <= max(350m, v * 12s)`) while
+        //      average speed still exceeds `limit + tolerance`!
+        let overspeedTol = Double(themeManager.overspeedToleranceKmh)
+        let fixedCamOverspeedBeep: Bool = driveMode != .idle && driveMode != .routePreview &&
+            themeManager.enableOverspeedWarning &&
+            (approachingCameras.first.map { cam in
+                cam.speedLimitKmh > 0 && cam.camType != 4 &&
+                cam.distanceMeters <= dynamicCamDist &&
+                currentSpeedKmh > (Double(cam.speedLimitKmh) + overspeedTol)
+            } ?? false)
+        let sectionEndOverspeedBeep: Bool = {
+            guard driveMode != .idle && driveMode != .routePreview,
+                  themeManager.enableOverspeedWarning,
+                  let zone = activeSectionSpeedZone,
+                  zone.speedLimitKmh > 0,
+                  zone.traveledMeters >= 120.0,
+                  zone.averageSpeedKmh > (Double(zone.speedLimitKmh) + overspeedTol) else {
+                return false
+            }
+            let endWarnDist = max(350.0, camSpeedMps * 12.0)
+            return zone.remainingMeters <= endWarnDist
+        }()
+        audioManager.setContinuousOverspeedAlarm(active: fixedCamOverspeedBeep || sectionEndOverspeedBeep)
+
         previousSample = sample
 
         // Update Dynamic Island & Lock Screen Live Activity in Cruise Radar mode only when moving or alerting!
@@ -1660,8 +1951,9 @@ public final class NavSessionController {
                     }
                 }
                 let rerouteBufferM = max(45.0, (currentSpeedKmh / 3.6) * 3.0)
-                if let rerouted = await routingClient.calculateRoute(
+                if let rerouted = await computeMultiLegRoute(
                     from: currentCoordinate,
+                    waypoints: waypoints,
                     to: dest,
                     originHeadingDegrees: currentHeading,
                     preferences: reroutePrefs,
@@ -1687,6 +1979,19 @@ public final class NavSessionController {
             let totalDist = max(1.0, route.totalDistanceMeters)
             let progressRatio = updatedRemDist / totalDist
             remainingDurationSeconds = max(0.0, route.expectedTravelTimeSeconds * progressRatio)
+        }
+
+        // Req #50 (v1.0.24): Auto-advance completed intermediate waypoint when arriving within 45m
+        if let nextWP = waypoints.first,
+           Self.planarApproxDistanceMeters(currentCoordinate, nextWP.coordinate) <= 45.0 {
+            waypoints.removeFirst()
+            if themeManager.enableVoiceGuidance {
+                audioManager.enqueueNavigationTokens(
+                    [NKVoiceToken(slotID: 900018, text: NKVoiceSlotCatalog.defaultText(for: 900018), pauseAfter: false)],
+                    priority: .p1Arrival,
+                    allowSoftYield: false
+                )
+            }
         }
 
         guard !route.steps.isEmpty else { return }
@@ -1784,7 +2089,13 @@ public final class NavSessionController {
                 if voiceGuidanceEngine.activeIndex < voiceGuidanceEngine.steps.count {
                     lastSpokenRouteStepIndex = voiceGuidanceEngine.steps[voiceGuidanceEngine.activeIndex].routeStepIndex
                 }
-                audioManager.enqueueNavigationTokens(voiceEmission.tokens, priority: voiceEmission.priority)
+                // Req #51: Allow soft clause-boundary yielding unless arrival or critically close (< 40m) to turn!
+                let allowSoftYield = (voiceEmission.priority != .p1Arrival) && (distToStopLine > 40.0)
+                audioManager.enqueueNavigationTokens(
+                    voiceEmission.tokens,
+                    priority: voiceEmission.priority,
+                    allowSoftYield: allowSoftYield
+                )
             }
         }
 
@@ -1964,6 +2275,48 @@ public final class NavSessionController {
             } else {
                 zone.remainingMeters = max(0.0, Double(zone.zoneLengthMeters) - sectionTraveledMeters)
             }
+
+            // Req #53 (v1.0.24): Section Speed Overspeed Target Recovery Speed Calculation & Adaptive Voice Reminder
+            // When averageSpeedKmh > speedLimit + tolerance (after >=120m & >=5s to avoid gate entry noise),
+            // compute exact remaining-corridor max speed so final average returns <= speedLimit, strictly floored
+            // to a multiple of 10 km/h ("可報低不可報高")!
+            let tol = Double(themeManager.overspeedToleranceKmh)
+            let isAvgOverGrace = themeManager.enableOverspeedWarning &&
+                zone.speedLimitKmh > 0 &&
+                zone.traveledMeters >= 120.0 &&
+                elapsed >= 5.0 &&
+                zone.averageSpeedKmh > (Double(zone.speedLimitKmh) + tol)
+
+            if isAvgOverGrace {
+                let remM = max(1.0, zone.remainingMeters)
+                let totalEffM = zone.traveledMeters + remM
+                let minLegalTimeSec = totalEffM / (Double(zone.speedLimitKmh) / 3.6)
+                let remTimeBudgetSec = minLegalTimeSec - elapsed
+                let rawTargetKmh = (remTimeBudgetSec > 1.0) ? ((remM / remTimeBudgetSec) * 3.6) : 10.0
+                let floored10 = max(10, Int(floor(rawTargetKmh / 10.0)) * 10)
+                let targetKmh = min(max(10, zone.speedLimitKmh - 10), floored10)
+                zone.recommendedTargetSpeedKmh = targetKmh
+
+                // Adaptive cadence: repeat every 20s while overspeeding, or earlier after 10s if target drops another >=10 km/h
+                let sinceLast = timestamp - lastSectionOverspeedVoiceTimestamp
+                let tierDropped = lastSectionTargetSpeedKmh.map { targetKmh <= ($0 - 10) } ?? false
+                let shouldSpeakNow = (lastSectionOverspeedVoiceTimestamp == 0) ||
+                    (sinceLast >= 20.0) ||
+                    (tierDropped && sinceLast >= 10.0)
+                if shouldSpeakNow && themeManager.enableVoiceGuidance {
+                    lastSectionOverspeedVoiceTimestamp = timestamp
+                    lastSectionTargetSpeedKmh = targetKmh
+                    let msg = "區間均速超速，接下來請降速至 \(targetKmh) 公里以下"
+                    audioManager.enqueueSafetyTokens(
+                        [NKVoiceToken(slotID: nil, text: msg, pauseAfter: false)],
+                        priority: .p2PreManeuver,
+                        protected: true
+                    )
+                }
+            } else {
+                zone.recommendedTargetSpeedKmh = nil
+            }
+
             activeSectionSpeedZone = zone
             return
         }
@@ -2028,6 +2381,8 @@ public final class NavSessionController {
         sectionLastCoord = currentCoordinate
         sawSectionEndGateAhead = false
         announcedSectionEndApproaching = false
+        lastSectionOverspeedVoiceTimestamp = 0
+        lastSectionTargetSpeedKmh = nil
         activeSectionSpeedZone = NKSectionSpeedZoneState(
             startCameraID: startCameraID,
             endCameraID: endCameraID,

@@ -1372,11 +1372,14 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                                       opts.vehicle, opts.unlock_bigbike_freeway)
             : 0;
 
-        // Bug #56 + Item #7 (v1.0.20) Fix: Determine whether this maneuver intersection is signalized (TrafficLight.dat).
-        // Strictly check ACTUAL incoming link `prev_cl` surface eligibility (`!prev_cl.isElevated() && prev_cl.frc >= 2`),
-        // plus incident links at transition_node, lookthrough intersection box links, and any route TL within 32m!
+        // Bug #56 + Item #7 (v1.0.20) + Bug #89 (v1.0.24) Fix: Determine whether this maneuver intersection is signalized.
+        // Include elevated off-ramps (`prev_cl.isRamp()`) descending directly onto a surface road (`!cl.isElevated() && cl.frc >= 2`),
+        // e.g. 台64板橋交流道下萬板路迴轉 (`tlSE=1`), so ramp-end traffic lights ALWAYS announce "在紅綠燈" instead of "前方路口"!
         bool approach_has_tl = false;
-        if (prev_exists && !prev_cl.isElevated() && prev_cl.frc >= 2) {
+        const bool is_surface_intersection =
+            (!prev_cl.isElevated() && prev_cl.frc >= 2) ||
+            (prev_cl.isRamp() && !cl.isElevated() && cl.frc >= 2);
+        if (prev_exists && is_surface_intersection) {
             approach_has_tl = prev_forward_se ? prev_cl.hasTrafficLightSE() : prev_cl.hasTrafficLightES();
             if (!approach_has_tl && prev_cl.length_m <= 65 && i >= 2) {
                 const uint32_t prev2_st = state_seq[i - 2];
@@ -1617,9 +1620,15 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     consumed_until_idx = std::max(consumed_until_idx, i + 1);
                 }
             } else if (exited_expressway) {
-                // Bug #57 + Item #3 Fix: Exiting an expressway onto a ramp is ONE clean maneuver ("靠左/靠右離開快速道路")!
+                // Bug #57 + Item #3 + Bug #88 Fix:
+                // If an expressway deck directly continues straight onto an elevated bridge (e.g. 基隆路高架道路 -> 福和橋)
+                // with no ramp, no fork, and <15 deg bend, do NOT emit a spurious "靠左離開快速道路" right after "靠右行駛"!
                 const double ramp_net_delta = measureRampCurvature(140.0);
-                if (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0) {
+                if (!cl.isRamp() && cl.isElevated() && !has_fork && fork_side == 0 &&
+                    std::abs(delta) < 15.0 && std::abs(ramp_net_delta) < 18.0) {
+                    mtype = ManeuverType::Continue;
+                    vcode = 900003u;
+                } else if (delta < -8.0 || ramp_net_delta < -16.0 || fork_side < 0) {
                     vcode = 500541u; // 靠左離開快速道路
                     mtype = ManeuverType::EnterRampLeft;
                 } else if (delta > 8.0 || ramp_net_delta > 16.0 || cl.isRamp() || has_fork || fork_side > 0) {
@@ -1629,7 +1638,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     vcode = 500540u; // 離開快速道路
                     mtype = ManeuverType::EnterRamp;
                 }
-                if (i + 1 < n_links && link_seg_dist[i + 1] <= 45.0 &&
+                if (vcode != 900003u && i + 1 < n_links && link_seg_dist[i + 1] <= 45.0 &&
                     net_.link(state_seq[i + 1] >> 1).isRamp() && !cl.isRamp()) {
                     consumed_until_idx = std::max(consumed_until_idx, i + 1);
                 }
@@ -1810,6 +1819,27 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             if (!display_rname.empty()) cur_rname = display_rname;
             const auto [step_lanes, step_lane_mask] = computeStepLaneGuidance(
                 net_, state_seq, i, mtype, is_hook, has_fork, !junc_img.empty(), vcode, opts.vehicle);
+            // Bug #88 (v1.0.24) Fix: On major shallow elevated/highway Y-forks (e.g. 基隆路高架往南 -> 靠左往水源快速道路 /
+            // 靠右往福和橋, where the two decks diverge by only ~1.7 deg at the gore), Entryinfo.dat (`!junc_img.empty()`)
+            // + LaneCon.dbz one-sided lane restriction (`lc=2, lm=2` right-only or `lm=1` left-only) unambiguously identifies
+            // a Keep Left (400201) / Keep Right (400101) fork even when the mainline keeps the same road name!
+            if (vcode == 900003u && !junc_img.empty() &&
+                (cl.frc <= 1 || prev_cl.frc <= 1 || cl.isElevated() || prev_cl.isElevated()) &&
+                step_lanes >= 2u && step_lane_mask != 0u) {
+                const uint8_t left_bit = 0x01u;
+                const uint8_t right_bit = static_cast<uint8_t>(1u << (step_lanes - 1u));
+                const bool left_only = (step_lane_mask & left_bit) != 0u && (step_lane_mask & right_bit) == 0u;
+                const bool right_only = (step_lane_mask & right_bit) != 0u && (step_lane_mask & left_bit) == 0u;
+                if (left_only) {
+                    mtype = ManeuverType::SlightLeft;
+                    vcode = 400201u; // 靠左行駛
+                    last_turn_vtx_idx = step_vtx_idx;
+                } else if (right_only) {
+                    mtype = ManeuverType::SlightRight;
+                    vcode = 400101u; // 靠右行駛
+                    last_turn_vtx_idx = step_vtx_idx;
+                }
+            }
             // v1.0.22: Attach NET/SignpostInfo.dat overhead direction signpost, NET/RealImage.dat Day/Night photo,
             // and NET/LaneT.dat per-lane directional arrow bitmasks to every route step!
             std::string sp_text;

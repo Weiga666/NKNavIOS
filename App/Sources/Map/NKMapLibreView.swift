@@ -39,6 +39,7 @@ public struct NKMapLibreView: View {
     public let activeRouteSegmentFraction: Double
     public let destinationCoordinate: CLLocationCoordinate2D?
     public let destinationTitle: String?
+    public let waypointCoordinates: [CLLocationCoordinate2D]
     public let approachingCameras: [NKSpeedCameraAlert]
     public let isRoutePreviewMode: Bool
     public let alternativeRoutePolylines: [[CLLocationCoordinate2D]]
@@ -64,6 +65,7 @@ public struct NKMapLibreView: View {
         activeRouteSegmentFraction: Double = 0.0,
         destinationCoordinate: CLLocationCoordinate2D? = nil,
         destinationTitle: String? = nil,
+        waypointCoordinates: [CLLocationCoordinate2D] = [],
         approachingCameras: [NKSpeedCameraAlert] = [],
         isRoutePreviewMode: Bool = false,
         alternativeRoutePolylines: [[CLLocationCoordinate2D]] = [],
@@ -88,6 +90,7 @@ public struct NKMapLibreView: View {
         self.activeRouteSegmentFraction = activeRouteSegmentFraction
         self.destinationCoordinate = destinationCoordinate
         self.destinationTitle = destinationTitle
+        self.waypointCoordinates = waypointCoordinates
         self.approachingCameras = approachingCameras
         self.isRoutePreviewMode = isRoutePreviewMode
         self.alternativeRoutePolylines = alternativeRoutePolylines
@@ -116,6 +119,7 @@ public struct NKMapLibreView: View {
             activeRouteSegmentFraction: activeRouteSegmentFraction,
             destinationCoordinate: destinationCoordinate,
             destinationTitle: destinationTitle,
+            waypointCoordinates: waypointCoordinates,
             approachingCameras: approachingCameras,
             isRoutePreviewMode: isRoutePreviewMode,
             alternativeRoutePolylines: alternativeRoutePolylines,
@@ -189,6 +193,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
     let activeRouteSegmentFraction: Double
     let destinationCoordinate: CLLocationCoordinate2D?
     let destinationTitle: String?
+    let waypointCoordinates: [CLLocationCoordinate2D]
     let approachingCameras: [NKSpeedCameraAlert]
     let isRoutePreviewMode: Bool
     let alternativeRoutePolylines: [[CLLocationCoordinate2D]]
@@ -340,6 +345,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         private var lastTrimmedRouteCoord = kCLLocationCoordinate2DInvalid
         private var renderedDestinationLat: Double?
         private var renderedDestinationLon: Double?
+        private var renderedWaypointSignature: Int = -1
         private var renderedCameraIDs: [Int32] = []
         private var renderedAltRouteSignature: Int = -1
         private var renderedWasPreviewMode: Bool = false
@@ -382,6 +388,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             lastTrimmedRouteCoord = kCLLocationCoordinate2DInvalid
             renderedDestinationLat = nil
             renderedDestinationLon = nil
+            renderedWaypointSignature = -1
             renderedCameraIDs = []
             renderedAltRouteSignature = -1
             renderedWasPreviewMode = false
@@ -972,6 +979,9 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemPurple, glyph: "gauge.with.dots.needle.67percent"), forName: "nk-icon-camera-section")
             style.setImage(Self.makeCameraBadgeIcon(ringColor: .systemOrange, glyph: "exclamationmark.triangle.fill"), forName: "nk-icon-camera-redlight")
             style.setImage(Self.makeDestinationPinIcon(), forName: "nk-icon-destination")
+            for idx in 1...9 {
+                style.setImage(Self.makeWaypointPinIcon(number: idx), forName: "nk-icon-waypoint-\(idx)")
+            }
             style.setImage(Self.makeDirectionalPuckIcon(accentColor: UIColor(Color(hex: parent.routeGlowHex))), forName: "nk-icon-user-puck")
         }
 
@@ -1050,6 +1060,43 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                     let fs = flag.size
                     flag.draw(in: CGRect(x: cx - fs.width / 2, y: cy - fs.height / 2, width: fs.width, height: fs.height))
                 }
+            }
+        }
+
+        /// Req #50 (v1.0.24): Numbered orange waypoint teardrop pin (1..9) distinct from red destination flag!
+        private static func makeWaypointPinIcon(number: Int) -> UIImage {
+            let size = CGSize(width: 38, height: 48)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            return renderer.image { _ in
+                let shadowRect = CGRect(x: 11, y: 41, width: 16, height: 5)
+                UIColor.black.withAlphaComponent(0.30).setFill()
+                UIBezierPath(ovalIn: shadowRect).fill()
+
+                let pin = UIBezierPath()
+                let cx: CGFloat = 19
+                let cy: CGFloat = 17
+                let r: CGFloat = 14.5
+                pin.addArc(withCenter: CGPoint(x: cx, y: cy), radius: r, startAngle: .pi * 0.80, endAngle: .pi * 0.20, clockwise: true)
+                pin.addLine(to: CGPoint(x: cx, y: 44))
+                pin.close()
+
+                UIColor.systemOrange.setFill()
+                pin.fill()
+                UIColor.white.setStroke()
+                pin.lineWidth = 2.6
+                pin.stroke()
+
+                let inner = UIBezierPath(ovalIn: CGRect(x: cx - 9, y: cy - 9, width: 18, height: 18))
+                UIColor.white.setFill()
+                inner.fill()
+
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 12, weight: .black),
+                    .foregroundColor: UIColor(red: 0.85, green: 0.35, blue: 0.0, alpha: 1.0)
+                ]
+                let str = "\(number)" as NSString
+                let sz = str.size(withAttributes: attrs)
+                str.draw(at: CGPoint(x: cx - sz.width / 2, y: cy - sz.height / 2), withAttributes: attrs)
             }
         }
 
@@ -1330,7 +1377,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 moveLayer("nk-cam-ripple-1", above: "nk-cam-ripple-2")
                 moveLayer("nk-cam-ripple-0", above: "nk-cam-ripple-1")
                 moveLayer("nk-cam-active-icon", above: "nk-cam-ripple-0")
-                moveLayer("nk-dest-layer", above: "nk-cam-active-icon")
+                moveLayer("nk-waypoints-layer", above: "nk-cam-active-icon")
+                moveLayer("nk-dest-layer", above: "nk-waypoints-layer")
             }
 
             // Vehicle location puck ALWAYS renders topmost on the map!
@@ -1383,6 +1431,35 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                     destLayer.iconAllowsOverlap = NSExpression(forConstantValue: true)
                     destLayer.iconIgnoresPlacement = NSExpression(forConstantValue: true)
                     style.addLayer(destLayer)
+                    enforceOverlayZOrder(in: style)
+                }
+            }
+
+            // 1c. Req #50 (v1.0.24): Numbered Waypoint Pin Icons on MapLibre
+            let wpSig = parent.waypointCoordinates.reduce(parent.waypointCoordinates.count) { acc, c in
+                acc &* 31 &+ Int(c.latitude * 100_000) &+ Int(c.longitude * 100_000)
+            }
+            if force || wpSig != renderedWaypointSignature {
+                renderedWaypointSignature = wpSig
+                let wpFeatures: [MLNPointFeature] = parent.waypointCoordinates.enumerated().map { idx, coord in
+                    let f = MLNPointFeature()
+                    f.coordinate = coord
+                    f.attributes = ["icon_name": "nk-icon-waypoint-\(min(9, idx + 1))"]
+                    return f
+                }
+                let wpCollection = MLNShapeCollectionFeature(shapes: wpFeatures)
+                if let existingWpSrc = style.source(withIdentifier: "nk-waypoints-src") as? MLNShapeSource {
+                    existingWpSrc.shape = wpCollection
+                } else if !wpFeatures.isEmpty {
+                    let wpSrc = MLNShapeSource(identifier: "nk-waypoints-src", shape: wpCollection, options: nil)
+                    style.addSource(wpSrc)
+
+                    let wpLayer = MLNSymbolStyleLayer(identifier: "nk-waypoints-layer", source: wpSrc)
+                    wpLayer.iconImageName = NSExpression(forKeyPath: "icon_name")
+                    wpLayer.iconAnchor = NSExpression(forConstantValue: "bottom")
+                    wpLayer.iconAllowsOverlap = NSExpression(forConstantValue: true)
+                    wpLayer.iconIgnoresPlacement = NSExpression(forConstantValue: true)
+                    style.addLayer(wpLayer)
                     enforceOverlayZOrder(in: style)
                 }
             }

@@ -469,12 +469,20 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     return NKVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
                 }
 
-                // Branch 3: Unified P4 ("直行 {L} 後{動作}"), then route by L vs D_preview + D_buffer
-                if rem >= dPreviewVal + Self.defaultBufferMeters {
+                // Branch 3 + Req #51 (v1.0.24) Predictive Lookahead:
+                // If the vehicle will cross into `D_preview(v)` within < 5.0 seconds (`v * 5.0`), skip redundant P4
+                // ("繼續行駛 X 後...") and transition cleanly to `.preview` (or emit P3 immediately if already inside)
+                // so P4 is NEVER abruptly interrupted by P3 seconds later!
+                let dynamicBuffer = max(Self.defaultBufferMeters, v * 5.0)
+                if rem <= dPreviewVal {
                     state = .preview
+                    continue
+                } else if rem < dPreviewVal + dynamicBuffer {
+                    // Close to preview threshold: wait cleanly for P3 instead of speaking a doomed P4
+                    state = .preview
+                    return nil
                 } else {
-                    steps[activeIndex].previewAnnounced = true
-                    state = .preManeuver
+                    state = .preview
                 }
                 let tokens = Self.buildPostDistanceAnnouncement(step: step, remainingMeters: rem)
                 return NKVoiceGuidanceEmission(priority: .p4PostManeuver, tokens: tokens)
