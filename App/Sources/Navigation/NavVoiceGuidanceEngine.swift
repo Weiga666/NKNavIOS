@@ -791,7 +791,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
     public static func laneTokenInfo(laneCount: UInt8, mask: UInt8) -> (UInt32, String)? {
         guard laneCount >= 2, mask != 0 else { return nil }
-        let total = Int(min(laneCount, 6))
+        let total = Int(min(laneCount, 8))
         var active: [Int] = []
         for idx in 0..<total {
             if (mask & UInt8(1 << idx)) != 0 {

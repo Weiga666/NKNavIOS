@@ -1800,7 +1800,12 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             const bool enters_slow = rb_exit_enters_slow || (is_real_turn_for_lane && dest_cl.frc > 1 && dest_cl.isSlowLane() && !prev_cl.isSlowLane());
 
             if (vcode != 900003u) {
-                last_turn_vtx_idx = step_vtx_idx;
+                // Bug #86 Fix: When a multi-link U-turn / cutout consumed intermediate links up to `consumed_until_idx`,
+                // advance `last_turn_vtx_idx` to the start of `consumed_until_idx` so the link right after it NEVER
+                // walks backward across the perpendicular cutout (e.g. 萬板路) and invents a phantom follow-up TurnLeft!
+                last_turn_vtx_idx = (consumed_until_idx > i && consumed_until_idx < link_start_vtx.size())
+                                        ? link_start_vtx[consumed_until_idx]
+                                        : step_vtx_idx;
             }
             if (!display_rname.empty()) cur_rname = display_rname;
             const auto [step_lanes, step_lane_mask] = computeStepLaneGuidance(

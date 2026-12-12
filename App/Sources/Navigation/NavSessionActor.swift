@@ -160,6 +160,7 @@ public final class NavSessionController {
     // Dedup, Cooldown & Spec-Compliant Voice Guidance State Machine (`NavVoiceGuidanceEngine`)
     private static let savedVehicleDefaultsKey = "nknav.prefs.selectedVehicle"
     private var voiceGuidanceEngine = NavVoiceGuidanceEngine()
+    private var lastSpokenRouteStepIndex: Int?
     /// Item #5 Spec Compliance: Monotonic set of already-announced camera IDs (mapped to pole coordinate so
     /// each enforcement camera is spoken STRICTLY ONCE; only pruned after traveling > 500m past it).
     private var announcedCameraCoords: [Int32: CLLocationCoordinate2D] = [:]
@@ -799,6 +800,7 @@ public final class NavSessionController {
             destinationCoordinate: destinationCoordinate
         )
         voiceGuidanceEngine.reset(steps: effectiveVoiceSteps, initialSpeedKmh: currentSpeedKmh)
+        lastSpokenRouteStepIndex = nil
         remainingDistanceMeters = route.totalDistanceMeters
         remainingDurationSeconds = route.expectedTravelTimeSeconds
         if currentStepIndex < route.steps.count {
@@ -829,6 +831,7 @@ public final class NavSessionController {
         cumulativeRemainingMeters = []
         lastDoorplateUpdateTimestamp = 0
         voiceGuidanceEngine.reset(steps: [])
+        lastSpokenRouteStepIndex = nil
         announcedCameraCoords.removeAll()
         loadedJunctionImageName = nil
         dismissedJunctionImageName = nil
@@ -1014,6 +1017,7 @@ public final class NavSessionController {
             destinationCoordinate: destinationCoordinate
         )
         voiceGuidanceEngine.reset(steps: simVoiceSteps, initialSpeedKmh: 50.0)
+        lastSpokenRouteStepIndex = nil
         announcedCameraCoords.removeAll()
         activeSectionSpeedZone = nil
         pendingSectionStartCam = nil
@@ -1716,10 +1720,17 @@ public final class NavSessionController {
                 passedStep = passedAlongPolyline || allowRadialShortcut
             }
             if passedStep {
+                let completedIdx = currentStepIndex
                 currentStepIndex += 1
                 loadedJunctionImageName = nil
                 dismissedJunctionImageName = nil
                 activeJunctionImage = nil
+                // Bug #86 Defense-in-Depth: If a delayed P2/P3 prompt for the just-completed turn is still speaking
+                // (e.g. "左轉") after the HUD already flipped to the next maneuver (e.g. "右轉"), cancel it immediately!
+                if let spokenIdx = lastSpokenRouteStepIndex, spokenIdx <= completedIdx {
+                    audioManager.cancelStaleNavigationPrompt()
+                    lastSpokenRouteStepIndex = nil
+                }
             } else {
                 break
             }
@@ -1770,6 +1781,9 @@ public final class NavSessionController {
                 case .p4PostManeuver: pTag = "P4"
                 }
                 lastVoiceDebugSummary = "[\(pTag)] \(voiceEmission.renderedDefaultText)"
+                if voiceGuidanceEngine.activeIndex < voiceGuidanceEngine.steps.count {
+                    lastSpokenRouteStepIndex = voiceGuidanceEngine.steps[voiceGuidanceEngine.activeIndex].routeStepIndex
+                }
                 audioManager.enqueueNavigationTokens(voiceEmission.tokens, priority: voiceEmission.priority)
             }
         }
@@ -2166,7 +2180,7 @@ public final class NavSessionController {
     /// New Req #11: Generates authentic Naviking lane-guidance phrases (verified against `libKwEngine.so`).
     public static func laneGuidanceText(laneCount: UInt8, mask: UInt8) -> String? {
         guard laneCount >= 2, mask != 0 else { return nil }
-        let total = Int(min(laneCount, 6))
+        let total = Int(min(laneCount, 8))
         var activeIndices: [Int] = []
         for idx in 0..<total {
             if (mask & UInt8(1 << idx)) != 0 {

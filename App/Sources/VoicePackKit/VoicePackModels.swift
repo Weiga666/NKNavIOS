@@ -493,6 +493,17 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         scheduleDeactivateAudioSessionIfIdle()
     }
 
+    /// Bug #86 Defense-in-Depth: Immediately cancels a stale non-arrival, non-safety navigation prompt
+    /// if the vehicle has already completed that maneuver step and advanced to a new turn!
+    public func cancelStaleNavigationPrompt() {
+        guard !activeIsSafetyAlert && !activeIsProtected,
+              let curP = activePriority, curP != .p1Arrival else { return }
+        if isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil || !promptQueue.isEmpty {
+            interruptCurrentPlaybackOnly()
+            scheduleDeactivateAudioSessionIfIdle()
+        }
+    }
+
     private func interruptCurrentPlaybackOnly() {
         playbackEpoch &+= 1
         queueRunnerTask?.cancel()

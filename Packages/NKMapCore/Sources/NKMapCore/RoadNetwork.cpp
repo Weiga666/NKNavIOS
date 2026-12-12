@@ -2535,8 +2535,10 @@ void RoadNetwork::loadSignposts(const std::filesystem::path& path) {
     if (scnt == 0 || pool_base > mf.size()) return;
     const size_t pool_len = mf.size() - pool_base;
 
-    auto decodeStr = [&](uint32_t idx) -> std::string {
-        if (idx >= scnt) return {};
+    // v1.0.23 Fix (Bug #87): SignpostInfo.dat string indices are strictly 1-based (0 = none, 1..scnt -> pool[idx-1])!
+    auto decodeStr = [&](uint32_t idx1) -> std::string {
+        if (idx1 == 0 || idx1 > scnt) return {};
+        const uint32_t idx = idx1 - 1u;
         uint32_t a = 0, b = static_cast<uint32_t>(pool_len);
         std::memcpy(&a, p + offs_base + static_cast<size_t>(idx) * 4u, 4);
         if (idx + 1u < scnt) {
@@ -2548,10 +2550,14 @@ void RoadNetwork::loadSignposts(const std::filesystem::path& path) {
         size_t lead = 0;
         while (lead < s.size() && s[lead] == ' ') ++lead;
         if (lead > 0) s.erase(0, lead);
-        // Replace Naviking multi-line '&' separator with clean Taiwan signboard middle dot "・"
-        for (size_t pos = 0; (pos = s.find('&', pos)) != std::string::npos; ) {
-            s.replace(pos, 1, "\xE3\x83\xBB");
-            pos += 3;
+        // Replace Naviking multi-line '&' and '|' separators with clean Taiwan signboard middle dot "・"
+        for (size_t pos = 0; pos < s.size(); ) {
+            if (s[pos] == '&' || s[pos] == '|') {
+                s.replace(pos, 1, "\xE3\x83\xBB");
+                pos += 3;
+            } else {
+                ++pos;
+            }
         }
         return s;
     };

@@ -448,6 +448,9 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
                    let route = nav.activeRoute,
                    nav.currentStepIndex < route.steps.count {
                     let step = route.steps[nav.currentStepIndex]
+                    let maxLaneDisplayMeters: Double = (step.roadFRC <= 1) ? 800.0 : 400.0
+                    let showLaneGuidance = (step.maneuver != .depart && step.maneuver != .arrive &&
+                        nav.distanceToNextManeuverMeters <= maxLaneDisplayMeters)
 
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: compact ? 8 : 10) {
@@ -483,39 +486,40 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
                                     .lineLimit(2)
                                     .minimumScaleFactor(0.78)
                                     .allowsTightening(true)
-
-                                // v1.0.22: Official Overhead Highway Signpost Pill (NET/SignpostInfo.dat + IMAGE/icont.uib font)
-                                if let spText = step.signpostText, !spText.isEmpty {
-                                    overheadSignpostPill(text: spText, style: step.signpostBoardStyle)
-                                }
-
-                                let maxLaneDisplayMeters: Double = (step.roadFRC <= 1) ? 800.0 : 400.0
-                                if step.maneuver != .depart && step.maneuver != .arrive,
-                                   nav.distanceToNextManeuverMeters <= maxLaneDisplayMeters {
-                                    if !step.laneArrowMasks.isEmpty {
-                                        laneArrowGuidanceBar(
-                                            masks: step.laneArrowMasks,
-                                            recommendedMask: step.recommendedLaneMask,
-                                            hint: NavSessionController.laneGuidanceText(
-                                                laneCount: step.laneCount,
-                                                mask: step.recommendedLaneMask
-                                            )
-                                        )
-                                    } else if let laneHint = NavSessionController.laneGuidanceText(
-                                        laneCount: step.laneCount,
-                                        mask: step.recommendedLaneMask
-                                    ) {
-                                        Label(laneHint, systemImage: "road.lanes")
-                                            .font(.caption2.weight(.bold))
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 2)
-                                            .background(theme.routeGlowColor.opacity(0.24), in: Capsule())
-                                            .foregroundStyle(theme.routeGlowColor)
-                                            .lineLimit(1)
-                                    }
-                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        // Req #48 (v1.0.23): Extend overhead highway signpost across the FULL left column
+                        // (directly underneath the big maneuver arrow) so long Taiwan signposts display completely!
+                        if let spText = step.signpostText, !spText.isEmpty {
+                            overheadSignpostPill(text: spText, style: step.signpostBoardStyle)
+                        }
+
+                        // Req #48 & #49 (v1.0.23): Extend per-lane directional arrow strip under the maneuver arrow
+                        // using crisp SF Symbols instead of system Unicode arrows!
+                        if showLaneGuidance {
+                            if !step.laneArrowMasks.isEmpty {
+                                laneArrowGuidanceBar(
+                                    masks: step.laneArrowMasks,
+                                    recommendedMask: step.recommendedLaneMask,
+                                    hint: NavSessionController.laneGuidanceText(
+                                        laneCount: step.laneCount,
+                                        mask: step.recommendedLaneMask
+                                    )
+                                )
+                            } else if let laneHint = NavSessionController.laneGuidanceText(
+                                laneCount: step.laneCount,
+                                mask: step.recommendedLaneMask
+                            ) {
+                                Label(laneHint, systemImage: "road.lanes")
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(theme.routeGlowColor.opacity(0.24), in: Capsule())
+                                    .foregroundStyle(theme.routeGlowColor)
+                                    .lineLimit(1)
+                            }
                         }
 
                         // Req 21m1: Below remaining meters & turn guidance, show Timer + Remaining Distance when in Section Speed!
@@ -525,9 +529,10 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
+                    let hasExtraLeftRow = (step.signpostText?.isEmpty == false) || (showLaneGuidance && (!step.laneArrowMasks.isEmpty || step.recommendedLaneMask != 0))
                     Rectangle()
                         .fill(Color.white.opacity(0.24))
-                        .frame(width: 1, height: (activeSectionZone != nil ? (compact ? 74 : 90) : (compact ? 50 : 62)))
+                        .frame(width: 1, height: (activeSectionZone != nil ? (compact ? 82 : 98) : (hasExtraLeftRow ? (compact ? 68 : 80) : (compact ? 50 : 62))))
                 } else if camOrSectionLeftVisible(activeCam: activeCam, sectionZone: activeSectionZone) {
                     VStack(alignment: .leading, spacing: 6) {
                         if let cam = activeCam {
@@ -663,8 +668,8 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
         activeCam != nil || sectionZone != nil
     }
 
-    /// v1.0.22: Authentic Taiwan Overhead Highway Signpost Pill (`NET/SignpostInfo.dat`) styled with
-    /// the dynamically registered `MAP/IMAGE/icont.uib` (`DFPLiHei-Md`) TrueType font when available.
+    /// v1.0.22 & Req #48: Authentic Taiwan Overhead Highway Signpost Pill (`NET/SignpostInfo.dat`)
+    /// extending across the full left column beneath the maneuver arrow so full destination text stays legible.
     @ViewBuilder
     private func overheadSignpostPill(text: String, style: UInt8) -> some View {
         let boardColor: Color = (style == 1)
@@ -678,44 +683,46 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
             return .system(size: fontSize, weight: .bold)
         }()
 
-        HStack(spacing: 4) {
+        HStack(spacing: 5) {
             Image(systemName: "signpost.right.fill")
-                .font(.system(size: 10, weight: .bold))
+                .font(.system(size: 10.5, weight: .bold))
                 .foregroundStyle(.white.opacity(0.92))
             Text(text)
                 .font(customFont)
                 .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+                .lineLimit(2)
+                .minimumScaleFactor(0.82)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(boardColor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(boardColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.0)
         )
     }
 
-    /// v1.0.22: Per-Lane Directional Arrow Strip (`NET/LaneT.dat` + `LaneCon.dbz`).
+    /// v1.0.22 & Req #49: Per-Lane Directional Arrow Strip (`NET/LaneT.dat` + `LaneCon.dbz`) rendered with
+    /// crisp SF Symbols matching the primary navigation maneuver icon instead of thin Unicode glyphs.
     @ViewBuilder
     private func laneArrowGuidanceBar(masks: [UInt16], recommendedMask: UInt8, hint: String?) -> some View {
         HStack(spacing: 6) {
             HStack(spacing: 3) {
                 ForEach(Array(masks.enumerated()), id: \.offset) { idx, mask in
                     let isRec = (recommendedMask & UInt8(1 << min(idx, 7))) != 0
-                    Text(Self.laneArrowGlyph(for: mask))
-                        .font(.system(size: 11, weight: .black))
-                        .foregroundStyle(isRec ? theme.routeGlowColor : Color.white.opacity(0.36))
-                        .frame(minWidth: 16, minHeight: 18)
+                    let tint: Color = isRec ? theme.routeGlowColor : Color.white.opacity(0.38)
+                    laneArrowSymbolView(for: mask, tint: tint)
+                        .frame(minWidth: 20, minHeight: 20)
                         .padding(.horizontal, 2)
                         .background(
                             isRec ? theme.routeGlowColor.opacity(0.22) : Color.white.opacity(0.08),
-                            in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(isRec ? theme.routeGlowColor.opacity(0.75) : Color.clear, lineWidth: 0.8)
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(isRec ? theme.routeGlowColor.opacity(0.80) : Color.white.opacity(0.12), lineWidth: 0.9)
                         )
                 }
             }
@@ -724,23 +731,60 @@ private struct TopUnifiedNavAndSpeedBannerCard: View {
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(theme.routeGlowColor)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.78)
+                    .minimumScaleFactor(0.75)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private static func laneArrowGlyph(for mask: UInt16) -> String {
+    @ViewBuilder
+    private func laneArrowSymbolView(for mask: UInt16, tint: Color) -> some View {
         let hasStraight = (mask & 0x02) != 0 || (mask & 0x40) != 0
         let hasRight = (mask & 0x08) != 0
         let hasLeft = (mask & 0x20) != 0
         let hasUTurn = (mask & 0x80) != 0
-        if hasUTurn { return "↶" }
-        if hasLeft && hasStraight { return "↰↑" }
-        if hasStraight && hasRight { return "↑↱" }
-        if hasLeft && hasRight { return "↰↱" }
-        if hasLeft { return "↰" }
-        if hasRight { return "↱" }
-        return "↑"
+
+        if hasUTurn {
+            Image(systemName: "arrow.uturn.down")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(tint)
+        } else if hasLeft && hasStraight {
+            HStack(spacing: -2) {
+                Image(systemName: "arrow.turn.up.left")
+                    .font(.system(size: 9.5, weight: .bold))
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 9.5, weight: .bold))
+            }
+            .foregroundStyle(tint)
+        } else if hasStraight && hasRight {
+            HStack(spacing: -2) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 9.5, weight: .bold))
+                Image(systemName: "arrow.turn.up.right")
+                    .font(.system(size: 9.5, weight: .bold))
+            }
+            .foregroundStyle(tint)
+        } else if hasLeft && hasRight {
+            HStack(spacing: -2) {
+                Image(systemName: "arrow.turn.up.left")
+                    .font(.system(size: 9.5, weight: .bold))
+                Image(systemName: "arrow.turn.up.right")
+                    .font(.system(size: 9.5, weight: .bold))
+            }
+            .foregroundStyle(tint)
+        } else if hasLeft {
+            Image(systemName: "arrow.turn.up.left")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(tint)
+        } else if hasRight {
+            Image(systemName: "arrow.turn.up.right")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(tint)
+        } else {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(tint)
+        }
     }
 
     /// Req 21m1: Left side below turn info — Timer icon (`timer`) + elapsed time + remaining distance to End Gate.

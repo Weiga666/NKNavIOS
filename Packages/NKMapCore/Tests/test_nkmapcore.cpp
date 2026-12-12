@@ -1272,6 +1272,53 @@ int main(int argc, char** argv) {
                   << "' | NextHwyFac='" << sample_hw_fac << "'\n";
     }
 
+    // ------------------------------------------------------------------------
+    // 20. v1.0.23 Regression Suite (Bug #86 Phantom Post-UTurn TurnLeft + Bug #87 1-Based SignpostInfo)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[20] v1.0.23 Regression Suite:\n";
+        RouteOptions bq_opts{};
+        bq_opts.vehicle = VehicleType::BigBike;
+        bq_opts.start_layer = RoadLayerFilter::ElevatedOnly;
+        bq_opts.has_origin_heading = true;
+        bq_opts.origin_heading_deg = 280.0;
+        const auto r_bq = ctx.calculateRoute({121.4885, 25.0020}, {121.4565, 25.0105}, bq_opts);
+        CHECK_MSG(r_bq.success, "Banqiao Hwy 64 -> Xianmin Blvd route failed!");
+
+        bool saw_correct_banqiao_signpost = false;
+        bool saw_wrong_tanzi_signpost = false;
+        bool saw_phantom_left_on_minsheng = false;
+        bool saw_right_on_xianmin = false;
+        std::string bq_sp_text;
+
+        for (const auto& st : r_bq.steps) {
+            if (st.road_name.find("\xE6\x9D\xBF\xE6\xA9\x8B\xE4\xBA\xA4\xE6\xB5\x81\xE9\x81\x93") != std::string::npos) {
+                bq_sp_text = st.signpost_text;
+                if (st.signpost_text.find("20 \xE6\x9D\xBF\xE6\xA9\x8B") != std::string::npos) {
+                    saw_correct_banqiao_signpost = true;
+                }
+                if (st.signpost_text.find("\xE6\xBD\xAD\xE5\xAD\x90") != std::string::npos) {
+                    saw_wrong_tanzi_signpost = true;
+                }
+            }
+            if (st.road_name.find("\xE6\xB0\x91\xE7\x94\x9F\xE8\xB7\xAF\xE4\xBA\x8C\xE6\xAE\xB5") != std::string::npos &&
+                st.maneuver == ManeuverType::TurnLeft) {
+                saw_phantom_left_on_minsheng = true;
+            }
+            if (st.road_name.find("\xE7\xB8\xA3\xE6\xB0\x91\xE5\xA4\xA7\xE9\x81\x93\xE4\xBA\x8C\xE6\xAE\xB5") != std::string::npos &&
+                st.maneuver == ManeuverType::TurnRight && st.voice_semantic_code == 900001u) {
+                saw_right_on_xianmin = true;
+            }
+        }
+        CHECK_MSG(saw_correct_banqiao_signpost, "Banqiao Interchange signpost must decode 1-based '20 板橋'!");
+        CHECK_MSG(!saw_wrong_tanzi_signpost, "Banqiao Interchange signpost must NOT decode shifted '潭子系統'!");
+        CHECK_MSG(!saw_phantom_left_on_minsheng, "Banqiao U-turn onto Minsheng Rd Sec 2 must NOT emit phantom TurnLeft!");
+        CHECK_MSG(saw_right_on_xianmin, "Minsheng Rd Sec 2 -> Xianmin Blvd Sec 2 must emit TurnRight (900001)!");
+        std::cout << "    - [Bug #87] Banqiao signpost='" << bq_sp_text << "' (no Tanzi shift)\n"
+                  << "    - [Bug #86] Phantom TurnLeft on Minsheng=" << (saw_phantom_left_on_minsheng ? "YES" : "NO")
+                  << ", TurnRight on Xianmin=" << (saw_right_on_xianmin ? "YES" : "NO") << "\n";
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";
