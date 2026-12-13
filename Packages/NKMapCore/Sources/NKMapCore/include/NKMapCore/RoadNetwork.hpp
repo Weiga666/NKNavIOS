@@ -170,6 +170,25 @@ struct HighwayFacilityMatch {
     double distance_m = 0.0;
 };
 
+// v1.0.29 (Req #67): Offline Traffic Database (MAP/NET/LocationTb.dat + net.roadid + net.extra + TPEG_GetLOS)
+struct TrafficLinkStatus {
+    uint8_t speed_kmh = 0;     // Estimated / time-domain traffic speed (km/h)
+    uint8_t freeflow_kmh = 0;  // Reference posted / free-flow speed (km/h)
+    uint8_t los = 0;           // 0=unknown, 1=Smooth, 3=Moderate, 4=Slow, 5=Congested (exact libKwEngine TPEG_GetLOS)
+    bool is_monitored = false; // True if link belongs to one of the 6,874 LocationTb.dat TMC/VD corridors
+};
+
+struct TimeDomainSpeedOverride {
+    uint32_t global_link_id = 0;
+    bool forward_se = true;
+    uint8_t speed_kmh = 0;
+    uint16_t start_mmdd = 101;
+    uint16_t end_mmdd = 1231;
+    uint16_t start_hhmm = 0;
+    uint16_t end_hhmm = 2400;
+    uint16_t weekday_mask = 0x7Fu;
+};
+
 // Compact 28-byte in-memory road edge for sub-40ms full-Taiwan Bidirectional A*
 struct CompactLink {
     uint32_t u_node = 0;          // Unified global start node ID
@@ -293,6 +312,9 @@ public:
     size_t routeNumberNameCount() const noexcept { return rno_names_.size(); }
     size_t ipcBitsetBytes() const noexcept { return ipc_bits_se_.size() + ipc_bits_es_.size(); }
     size_t linkGroupCount() const noexcept { return link_groups_.size(); }
+    size_t trafficCorridorCount() const noexcept { return traffic_corridor_count_; }
+    size_t trafficMonitoredLinkCount() const noexcept { return traffic_monitored_links_; }
+    size_t extraTdSpeedCount() const noexcept { return extra_td_speeds_.size(); }
     const RpcostConfig& rpcost() const noexcept { return rpcost_; }
 
     const CompactLink& link(uint32_t global_link_id) const noexcept { return links_[global_link_id]; }
@@ -355,6 +377,12 @@ public:
     std::string linkRouteNumberBadge(uint32_t global_link_id) const;
     uint8_t linkGroupId(uint32_t global_link_id) const noexcept;
     bool hasIpcFlag(uint32_t global_link_id, bool forward_se) const noexcept;
+
+    // v1.0.29 (Req #67): Offline Traffic Database queries (LocationTb.dat + net.roadid + net.extra + TPEG_GetLOS)
+    static uint8_t classifyTrafficLOS(uint8_t speed_kmh, uint8_t max_speed_kmh, uint8_t frc) noexcept;
+    TrafficLinkStatus queryOfflineTraffic(uint32_t global_link_id, bool forward_se,
+                                          uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const noexcept;
+    std::vector<uint32_t> collectTrafficLinksInTwd97Box(const Twd97Box& box, int zoom) const;
 
     // Bug #16 Fix: Strictly road-link & direction-bound approaching cameras along an active route
     std::vector<NetCameraMatch> findCamerasAlongRoute(
@@ -442,6 +470,7 @@ private:
     void loadRouteNumbers(uint32_t total_links);
     void loadNetExtra();
     void loadIpcAndGroup(uint32_t total_links);
+    void loadOfflineTrafficDb(const std::filesystem::path& location_tb_path, uint32_t total_links);
 
     FourKzVfs net_vfs_;
     FourKzVfs lanecon_vfs_{64};
@@ -567,6 +596,14 @@ private:
     std::vector<uint8_t> ipc_bits_se_;
     std::vector<uint8_t> ipc_bits_es_;
     std::vector<uint8_t> link_groups_;
+
+    // v1.0.29 (Req #67): Compact Offline Traffic Database (LocationTb.dat + net.roadid + net.extra btype==4)
+    // Per-link byte: bit0=SE monitored, bit1=ES monitored, bits2..3=metro congestion tier (0..3), bits4..7=corridor hash (0..15)
+    std::vector<uint8_t> traffic_corridor_meta_;
+    std::vector<TimeDomainSpeedOverride> extra_td_speeds_;
+    std::unordered_map<int64_t, std::vector<uint32_t>> traffic_grid_;
+    size_t traffic_corridor_count_ = 0;
+    size_t traffic_monitored_links_ = 0;
 
     bool loaded_ = false;
 };

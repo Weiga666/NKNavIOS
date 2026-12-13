@@ -8,6 +8,8 @@ import NKMapCoreSwift
 struct CurrentRoadFooterStripView: View {
     let nav: NavSessionController
     let theme: ThemeManager
+    var onLongPressEmergencyCard: (() -> Void)? = nil
+    var onTripleTapParkedFinder: (() -> Void)? = nil
 
     @State private var showingWheelPicker: Bool = false
     @State private var pickerSelection: NKRoadLayerLock = .automatic
@@ -211,6 +213,16 @@ struct CurrentRoadFooterStripView: View {
                 .nkLiquidGlass(theme, cornerRadius: 18)
             }
             .buttonStyle(.plain)
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.65).onEnded { _ in
+                    onLongPressEmergencyCard?()
+                }
+            )
+            .simultaneousGesture(
+                TapGesture(count: 3).onEnded {
+                    onTripleTapParkedFinder?()
+                }
+            )
         }
     }
 

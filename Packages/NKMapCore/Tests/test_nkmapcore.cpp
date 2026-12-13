@@ -1504,6 +1504,69 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ------------------------------------------------------------------------
+    // 25. v1.0.29 Offline Traffic DB (LocationTb.dat + net.roadid + net.extra + TPEG_GetLOS + Routing & MVT)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[25] v1.0.29 Offline Traffic DB & Routing/MVT Integration:\n";
+        const auto& net = ctx.roadNetwork();
+        CHECK_MSG(net.trafficCorridorCount() == 6874, "Expected 6,874 TMC/VD corridors from LocationTb.dat!");
+        CHECK_MSG(net.trafficMonitoredLinkCount() > 200000, "Expected >200,000 monitored links matched via net.roadid!");
+        CHECK_MSG(net.extraTdSpeedCount() >= 49, "Expected >=49 time-domain speed overrides from net.extra btype==4!");
+
+        // Verify exact reverse-engineered TPEG_GetLOS classification thresholds
+        CHECK_MSG(RoadNetwork::classifyTrafficLOS(85, 100, 0) == 1u, "Freeway 85/100 must be LOS 1 (Smooth)!");
+        CHECK_MSG(RoadNetwork::classifyTrafficLOS(65, 100, 0) == 3u, "Freeway 65/100 must be LOS 3 (Moderate)!");
+        CHECK_MSG(RoadNetwork::classifyTrafficLOS(35, 100, 0) == 4u, "Freeway 35/100 must be LOS 4 (Slow)!");
+        CHECK_MSG(RoadNetwork::classifyTrafficLOS(20, 100, 0) == 5u, "Freeway 20/100 must be LOS 5 (Congested)!");
+        CHECK_MSG(RoadNetwork::classifyTrafficLOS(42, 60, 2) == 1u, "FRC 2 >=40 must be LOS 1!");
+        CHECK_MSG(RoadNetwork::classifyTrafficLOS(25, 60, 2) == 4u, "FRC 2 20..29 must be LOS 4!");
+        CHECK_MSG(RoadNetwork::classifyTrafficLOS(22, 50, 4) == 3u, "Arterial 22/50 (44%) must be LOS 3!");
+        CHECK_MSG(RoadNetwork::classifyTrafficLOS(8, 50, 4) == 5u, "Arterial 8/50 (16%) must be LOS 5!");
+
+        // Compare Weekday Evening Rush Hour (Wed 18:15) vs Late Night (Wed 03:00) on Taipei cross-city corridor
+        RouteOptions rush_opts{};
+        rush_opts.vehicle = VehicleType::Car;
+        rush_opts.use_offline_traffic = true;
+        rush_opts.has_eval_time = true;
+        rush_opts.eval_mmdd = 1216;
+        rush_opts.eval_hhmm = 1815;
+        rush_opts.eval_weekday_bit = 0x08u; // Wednesday
+
+        RouteOptions night_opts = rush_opts;
+        night_opts.eval_hhmm = 300; // 03:00 AM free-flow
+
+        const auto r_rush = ctx.calculateRoute({121.5645, 25.0339}, {121.5170, 25.0478}, rush_opts);
+        const auto r_night = ctx.calculateRoute({121.5645, 25.0339}, {121.5170, 25.0478}, night_opts);
+        CHECK_MSG(r_rush.success && r_night.success, "Taipei 101 -> Taipei Main Station rush/night routing failed!");
+        CHECK_MSG(r_rush.used_offline_traffic && r_night.used_offline_traffic, "used_offline_traffic flag must be true!");
+        CHECK_MSG(r_rush.traffic_delay_sec > 30.0, "Weekday 18:15 rush hour route must accumulate measurable offline traffic delay!");
+        CHECK_MSG(r_night.traffic_delay_sec < 5.0, "Late night 03:00 route must be free-flowing (~0s delay)!");
+        CHECK_MSG(r_rush.total_duration_sec > r_night.total_duration_sec + 25.0,
+                  "Rush hour ETA must exceed late-night ETA when offline traffic DB is enabled!");
+
+        // Verify MVT traffic layer emits congested/moderate ribbons at rush hour and stays clean (0 features) at 03:00 AM
+        VectorTileStats rush_tile_stats{}, night_tile_stats{};
+        const auto rush_mvt = ctx.tileEncoder().encodeTile(
+            14, 13723, 7014, &rush_tile_stats, 4096, &ctx.speedCameras(), &ctx.roadNetwork(),
+            true, true, 1216, 1815, 0x08u);
+        const auto night_mvt = ctx.tileEncoder().encodeTile(
+            14, 13723, 7014, &night_tile_stats, 4096, &ctx.speedCameras(), &ctx.roadNetwork(),
+            true, true, 1216, 300, 0x08u);
+        CHECK_MSG(!rush_mvt.empty() && !night_mvt.empty(), "Taipei z=14 MVT tile encoding failed!");
+        CHECK_MSG(rush_tile_stats.traffic_features > 0, "Rush hour z=14 Taipei MVT tile must emit offline traffic features!");
+        CHECK_MSG(night_tile_stats.traffic_features == 0, "Late night 03:00 z=14 Taipei MVT tile must stay clean (0 congestion ribbons)!");
+
+        std::cout << "    - [Req #67] LocationTb corridors=" << net.trafficCorridorCount()
+                  << ", monitored_links=" << net.trafficMonitoredLinkCount()
+                  << ", extra_td_speeds=" << net.extraTdSpeedCount() << "\n"
+                  << "    - [Req #67] 101->TMS ETA: rush(18:15)=" << static_cast<int>(r_rush.total_duration_sec)
+                  << "s (delay +" << static_cast<int>(r_rush.traffic_delay_sec) << "s) vs night(03:00)="
+                  << static_cast<int>(r_night.total_duration_sec) << "s\n"
+                  << "    - [Req #67] MVT z=14 traffic_features: rush=" << rush_tile_stats.traffic_features
+                  << ", night=" << night_tile_stats.traffic_features << "\n";
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";

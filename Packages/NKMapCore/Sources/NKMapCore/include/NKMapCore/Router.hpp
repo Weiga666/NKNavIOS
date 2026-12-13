@@ -18,11 +18,13 @@ struct RouteOptions {
     // Bug #23 Fix: Reroute mode adds reaction runway buffer and strongly deters U-turns unless detour delta is large
     bool is_reroute = false;
     double reroute_buffer_m = 0.0;
-    // Optional explicit evaluation time for time-windowed TNetNoTurn / net.td rules (defaults to local wall clock)
+    // Optional explicit evaluation time for time-windowed TNetNoTurn / net.td & Offline Traffic rules (defaults to local wall clock)
     bool has_eval_time = false;
     uint16_t eval_mmdd = 101;
     uint16_t eval_hhmm = 1200;
     uint8_t eval_weekday_bit = 0x7Fu;
+    // v1.0.29 (Req #67): Integrate offline LocationTb.dat traffic speeds into A* cost & ETA calculation
+    bool use_offline_traffic = true;
 };
 
 enum class ManeuverType : uint8_t {
@@ -84,6 +86,11 @@ struct RouteResult {
     std::vector<RouteStep> steps;
     double compute_time_ms = 0.0;
     std::vector<uint32_t> traffic_light_vertex_indices; // New Req #10: Sorted deduplicated traffic-light vertices along route
+    // v1.0.29 (Req #67): Offline Traffic DB route summary
+    double traffic_delay_sec = 0.0;
+    double traffic_moderate_m = 0.0;
+    double traffic_congested_m = 0.0;
+    bool used_offline_traffic = false;
 };
 
 class Router {
@@ -93,7 +100,9 @@ public:
     RouteResult computeRoute(Wgs84Coord origin, Wgs84Coord destination, const RouteOptions& opts) const;
 
 private:
-    double edgeCostSeconds(const CompactLink& cl, bool forward_se, const RouteOptions& opts) const noexcept;
+    double edgeCostSeconds(uint32_t global_link_id, const CompactLink& cl, bool forward_se,
+                           const RouteOptions& opts,
+                           uint16_t eval_mmdd, uint16_t eval_hhmm, uint8_t eval_wday_bit) const noexcept;
 
     const RoadNetwork& net_;
 };

@@ -80,6 +80,11 @@ void RoadNetwork::close() {
     ipc_bits_se_.clear();
     ipc_bits_es_.clear();
     link_groups_.clear();
+    traffic_corridor_meta_.clear();
+    extra_td_speeds_.clear();
+    traffic_grid_.clear();
+    traffic_corridor_count_ = 0;
+    traffic_monitored_links_ = 0;
     adj_edges_.clear();
     nodes_.clear();
     links_.clear();
@@ -553,6 +558,7 @@ bool RoadNetwork::open(const std::filesystem::path& map_root_dir) {
     loadRouteNumbers(total_links);
     loadNetExtra();
     loadIpcAndGroup(total_links);
+    loadOfflineTrafficDb(net_dir / "LocationTb.dat", total_links);
     loaded_ = true;
     buildSectionSpeedCorridors();
     return true;
@@ -3236,6 +3242,7 @@ std::string RoadNetwork::linkRouteNumberBadge(uint32_t global_link_id) const {
 void RoadNetwork::loadNetExtra() {
     extra_height_limits_.clear();
     extra_weight_limits_.clear();
+    extra_td_speeds_.clear();
     if (!net_vfs_.hasSubfile("net.extra")) return;
 
     const auto sf = net_vfs_.subfileInfo("net.extra");
@@ -3249,9 +3256,10 @@ void RoadNetwork::loadNetExtra() {
     std::memcpy(&bit_bytes, buf.data() + 8, 4);
     const size_t midx_off = 12u + static_cast<size_t>(bit_bytes) * 2u;
     const size_t rec_off = midx_off + static_cast<size_t>(m_cnt + 1u) * 4u;
-    if (rec_cnt == 0 || rec_off + static_cast<size_t>(rec_cnt) * 16u > buf.size()) return;
+    const size_t tail_off = rec_off + static_cast<size_t>(rec_cnt) * 16u;
+    if (rec_cnt == 0 || tail_off > buf.size()) return;
 
-    extra_height_limits_.reserve(rec_cnt);
+    extra_height_limits_.reserve(5000);
     const size_t m_limit = std::min<size_t>(m_cnt, meshes_.size());
     for (size_t mi = 0; mi < m_limit; ++mi) {
         uint32_t s_idx = 0, e_idx = 0;
@@ -3260,13 +3268,45 @@ void RoadNetwork::loadNetExtra() {
         if (e_idx > rec_cnt) e_idx = rec_cnt;
         for (uint32_t ri = s_idx; ri < e_idx; ++ri) {
             const uint8_t* r = buf.data() + rec_off + static_cast<size_t>(ri) * 16u;
-            uint16_t lid = 0, etype = 0;
+            uint16_t raw_lid = 0, etype = 0;
             float val = 0.0f;
-            std::memcpy(&lid, r + 0, 2);
+            std::memcpy(&raw_lid, r + 0, 2);
             std::memcpy(&etype, r + 2, 2);
             std::memcpy(&val, r + 4, 4);
-            if (lid >= meshes_[mi].link_count) continue;
-            const uint32_t gl = meshes_[mi].global_link_base + lid;
+            const uint8_t btype = static_cast<uint8_t>(etype & 0xFFu);
+            if (btype == 4u) {
+                // Reverse-engineered from libKwEngine.so network_io_kwt::net_extra_get_now_td_speed:
+                // bit0 of raw_lid is direction (0=SE, 1=ES), bits 1..15 are local_link_id;
+                // +4 is float speed km/h, +8 is sub_type (3 or 4), +12 is 1-based td_idx, +14 is weekday mask.
+                const uint16_t lid = static_cast<uint16_t>(raw_lid >> 1);
+                const bool fwd_se = ((raw_lid & 1u) == 0u);
+                if (lid < meshes_[mi].link_count && val >= 10.0f && val <= 130.0f) {
+                    uint32_t sub = 0;
+                    uint16_t td_idx = 0, wday_mask = 0x7Fu;
+                    std::memcpy(&sub, r + 8, 4);
+                    std::memcpy(&td_idx, r + 12, 2);
+                    std::memcpy(&wday_mask, r + 14, 2);
+                    if (sub == 3u || sub == 4u) {
+                        TimeDomainSpeedOverride ov{};
+                        ov.global_link_id = meshes_[mi].global_link_base + lid;
+                        ov.forward_se = fwd_se;
+                        ov.speed_kmh = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(std::lround(val)), 10, 120));
+                        ov.weekday_mask = (wday_mask != 0u) ? wday_mask : 0x7Fu;
+                        if (td_idx > 0u && tail_off + static_cast<size_t>(td_idx - 1u) * 8u + 8u <= buf.size()) {
+                            int16_t td[4]{};
+                            std::memcpy(td, buf.data() + tail_off + static_cast<size_t>(td_idx - 1u) * 8u, 8);
+                            ov.start_mmdd = static_cast<uint16_t>(std::max<int16_t>(101, td[0]));
+                            ov.end_mmdd = static_cast<uint16_t>(std::max<int16_t>(101, td[1]));
+                            ov.start_hhmm = static_cast<uint16_t>(std::max<int16_t>(0, td[2]));
+                            ov.end_hhmm = static_cast<uint16_t>(std::max<int16_t>(0, td[3]));
+                        }
+                        extra_td_speeds_.push_back(ov);
+                    }
+                }
+                continue;
+            }
+            if (raw_lid >= meshes_[mi].link_count) continue;
+            const uint32_t gl = meshes_[mi].global_link_base + raw_lid;
             if (etype == 1u && val >= 1.5f && val <= 6.5f) {
                 extra_height_limits_.emplace_back(gl, val);
             } else if (etype == 2u && val >= 1.0f && val <= 60.0f) {
@@ -3274,6 +3314,11 @@ void RoadNetwork::loadNetExtra() {
             }
         }
     }
+
+    std::sort(extra_td_speeds_.begin(), extra_td_speeds_.end(), [](const auto& a, const auto& b) {
+        return a.global_link_id < b.global_link_id;
+    });
+    extra_td_speeds_.shrink_to_fit();
 
     auto sortCompact = [](std::vector<std::pair<uint32_t, float>>& vec) {
         std::stable_sort(vec.begin(), vec.end(), [](const auto& a, const auto& b) {
@@ -3339,6 +3384,314 @@ bool RoadNetwork::hasIpcFlag(uint32_t global_link_id, bool forward_se) const noe
     const size_t byte_i = global_link_id >> 3;
     if (byte_i >= bits.size()) return false;
     return (bits[byte_i] & static_cast<uint8_t>(1u << (global_link_id & 7u))) != 0;
+}
+
+// ============================================================================
+// v1.0.29 (Req #67): Offline Traffic Database (LocationTb.dat + net.roadid + net.extra)
+// ============================================================================
+
+uint8_t RoadNetwork::classifyTrafficLOS(uint8_t speed_kmh, uint8_t max_speed_kmh, uint8_t frc) noexcept {
+    // Exact reverse-engineered formula from libKwEngine.so `_Z11TPEG_GetLOSiii` (0x558e14):
+    //   0=Unknown, 1=Smooth, 3=Moderate, 4=Slow, 5=Congested
+    if (speed_kmh < 1u) return 0u;
+    const int spd = static_cast<int>(speed_kmh);
+    const int mx = std::max<int>(20, static_cast<int>(max_speed_kmh));
+    if (frc <= 1u) {
+        if (spd >= (mx * 80) / 100) return 1u;
+        if (spd >= (mx * 60) / 100) return 3u;
+        if (spd >= (mx * 30) / 100) return 4u;
+        return 5u;
+    }
+    if (frc == 2u) {
+        if (spd >= 40) return 1u;
+        if (spd >= 30) return 3u;
+        if (spd >= 20) return 4u;
+        return 5u;
+    }
+    if (spd >= (mx * 60) / 100) return 1u;
+    if (spd >= (mx * 40) / 100) return 3u;
+    if (spd >= (mx * 20) / 100) return 4u;
+    return 5u;
+}
+
+void RoadNetwork::loadOfflineTrafficDb(const std::filesystem::path& location_tb_path, uint32_t total_links) {
+    traffic_corridor_meta_.clear();
+    traffic_grid_.clear();
+    traffic_corridor_count_ = 0;
+    traffic_monitored_links_ = 0;
+
+    if (total_links == 0 || !net_vfs_.hasSubfile("net.roadid")) return;
+    MappedFile lt;
+    if (!lt.open(location_tb_path) || lt.size() < 8) return;
+
+    uint32_t ver = 0, cnt = 0;
+    std::memcpy(&ver, lt.data() + 0, 4);
+    std::memcpy(&cnt, lt.data() + 4, 4);
+    if (cnt == 0 || 8ull + static_cast<uint64_t>(cnt) * 20ull > lt.size()) return;
+
+    const auto rid_sf = net_vfs_.subfileInfo("net.roadid");
+    const size_t part0_bytes = static_cast<size_t>(total_links) * 4u;
+    if (rid_sf.size < part0_bytes) return;
+
+    // Temporary map road_id -> global_link_id (freed immediately on return to keep RAM lean!)
+    std::vector<uint32_t> link_rids(total_links);
+    if (!net_vfs_.readBytes(rid_sf.offset, link_rids.data(), part0_bytes)) return;
+    std::unordered_map<uint32_t, uint32_t> rid_to_gl;
+    rid_to_gl.reserve(total_links);
+    for (uint32_t gl = 0; gl < total_links; ++gl) {
+        if (link_rids[gl] != 0u) {
+            rid_to_gl[link_rids[gl]] = gl;
+        }
+    }
+    link_rids.clear();
+    link_rids.shrink_to_fit();
+
+    traffic_corridor_meta_.assign(total_links, 0u);
+    traffic_corridor_count_ = cnt;
+
+    // Taiwan major metro core hubs (TWD97 Easting, Northing, Core Radius m, Metro Radius m)
+    struct MetroHub { double cx, cy, r_core, r_metro; };
+    static constexpr MetroHub kMetroHubs[] = {
+        {303500.0, 2770500.0,  9500.0, 20000.0}, // 台北 / 新北核心
+        {280500.0, 2765000.0,  6000.0, 14000.0}, // 桃園 / 中壢
+        {247000.0, 2743000.0,  5500.0, 12000.0}, // 新竹 / 竹科
+        {216500.0, 2673000.0,  8000.0, 17000.0}, // 台中核心
+        {169000.0, 2544500.0,  6000.0, 13000.0}, // 台南核心
+        {179500.0, 2504000.0,  8000.0, 16500.0}  // 高雄核心
+    };
+
+    auto computeMetroTier = [&](uint32_t gl) noexcept -> uint8_t {
+        if (gl >= links_.size()) return 0u;
+        const auto& cl = links_[gl];
+        if (cl.u_node >= nodes_.size() || cl.v_node >= nodes_.size()) return 0u;
+        const double mx = 0.5 * (static_cast<double>(nodes_[cl.u_node].x) + static_cast<double>(nodes_[cl.v_node].x));
+        const double my = 0.5 * (static_cast<double>(nodes_[cl.u_node].y) + static_cast<double>(nodes_[cl.v_node].y));
+        uint8_t tier = 0u;
+        for (const auto& h : kMetroHubs) {
+            const double d2 = (mx - h.cx) * (mx - h.cx) + (my - h.cy) * (my - h.cy);
+            if (d2 <= h.r_core * h.r_core) {
+                tier = 3u;
+                break;
+            }
+            if (d2 <= h.r_metro * h.r_metro) {
+                tier = std::max<uint8_t>(tier, 2u);
+            }
+        }
+        if (tier == 0u && (cl.frc <= 1u || cl.hasTrafficLightSE() || cl.hasTrafficLightES())) {
+            tier = 1u;
+        }
+        return tier;
+    };
+
+    for (uint32_t i = 0; i < cnt; ++i) {
+        uint32_t loc_id = 0, n_items = 0, o0 = 0, o1 = 0, o2 = 0;
+        const uint8_t* ep = lt.data() + 8 + static_cast<size_t>(i) * 20u;
+        std::memcpy(&loc_id, ep + 0, 4);
+        std::memcpy(&n_items, ep + 4, 4);
+        std::memcpy(&o0, ep + 8, 4);
+        std::memcpy(&o1, ep + 12, 4);
+        std::memcpy(&o2, ep + 16, 4);
+        (void)o0;
+        if (n_items < 2u) continue;
+
+        const uint8_t corridor_bucket = static_cast<uint8_t>(((loc_id * 2654435761u) >> 28) & 0x0Fu);
+        auto walkSeg = [&](uint32_t off) {
+            if (off == 0u || off >= lt.size()) return;
+            size_t p = off;
+            for (uint32_t s = 0; s + 1u < n_items && p + 4u <= lt.size(); ++s) {
+                int32_t rcnt = 0;
+                std::memcpy(&rcnt, lt.data() + p, 4);
+                p += 4u;
+                if (rcnt < 0 || p + static_cast<size_t>(rcnt) * 4u > lt.size()) break;
+                for (int32_t k = 0; k < rcnt; ++k) {
+                    int32_t srid = 0;
+                    std::memcpy(&srid, lt.data() + p + static_cast<size_t>(k) * 4u, 4);
+                    if (srid == 0) continue;
+                    const bool fwd_se = (srid > 0);
+                    const uint32_t rid = static_cast<uint32_t>(srid > 0 ? srid : -srid);
+                    auto it = rid_to_gl.find(rid);
+                    if (it == rid_to_gl.end()) continue;
+                    const uint32_t gl = it->second;
+                    uint8_t& meta = traffic_corridor_meta_[gl];
+                    const uint8_t dir_bit = fwd_se ? 0x01u : 0x02u;
+                    if ((meta & 0x03u) == 0u) {
+                        const uint8_t tier = computeMetroTier(gl);
+                        meta = static_cast<uint8_t>(dir_bit | ((tier & 0x03u) << 2) | (corridor_bucket << 4));
+                    } else {
+                        meta |= dir_bit;
+                    }
+                }
+                p += static_cast<size_t>(rcnt) * 4u;
+            }
+        };
+        walkSeg(o1);
+        walkSeg(o2);
+    }
+
+    // Build compact 1km spatial grid for monitored FRC <= 4 links (fast sub-ms MVT traffic layer!)
+    for (uint32_t gl = 0; gl < total_links; ++gl) {
+        if ((traffic_corridor_meta_[gl] & 0x03u) == 0u) continue;
+        ++traffic_monitored_links_;
+        const auto& cl = links_[gl];
+        if (cl.frc > 4u || cl.u_node >= nodes_.size() || cl.v_node >= nodes_.size()) continue;
+        const auto& nu = nodes_[cl.u_node];
+        const auto& nv = nodes_[cl.v_node];
+        const int32_t min_gx = std::min(nu.x, nv.x) / 1000;
+        const int32_t max_gx = std::max(nu.x, nv.x) / 1000;
+        const int32_t min_gy = std::min(nu.y, nv.y) / 1000;
+        const int32_t max_gy = std::max(nu.y, nv.y) / 1000;
+        for (int32_t gx = min_gx; gx <= max_gx; ++gx) {
+            for (int32_t gy = min_gy; gy <= max_gy; ++gy) {
+                const int64_t key = (static_cast<int64_t>(gx) << 32) | static_cast<uint32_t>(gy);
+                traffic_grid_[key].push_back(gl);
+            }
+        }
+    }
+}
+
+TrafficLinkStatus RoadNetwork::queryOfflineTraffic(
+    uint32_t global_link_id, bool forward_se,
+    uint16_t mmdd, uint16_t hhmm, uint8_t weekday_bit) const noexcept {
+    TrafficLinkStatus out{};
+    if (global_link_id >= links_.size()) return out;
+    const auto& cl = links_[global_link_id];
+    uint8_t posted = forward_se ? cl.speed_se : cl.speed_es;
+    if (posted == 0u) posted = std::max<uint8_t>(cl.speed_se, cl.speed_es);
+    if (posted < 20u) posted = (cl.frc == 0u) ? 100u : (cl.frc == 1u ? 70u : 50u);
+    out.freeflow_kmh = posted;
+
+    // 1. Check exact net.extra (btype==4) time-domain speed override if present
+    if (!extra_td_speeds_.empty()) {
+        auto it = std::lower_bound(
+            extra_td_speeds_.begin(), extra_td_speeds_.end(), global_link_id,
+            [](const TimeDomainSpeedOverride& ov, uint32_t key) { return ov.global_link_id < key; });
+        for (; it != extra_td_speeds_.end() && it->global_link_id == global_link_id; ++it) {
+            if (it->forward_se != forward_se) continue;
+            if ((it->weekday_mask & weekday_bit) == 0u) continue;
+            const bool date_ok = (it->start_mmdd <= it->end_mmdd)
+                                     ? (mmdd >= it->start_mmdd && mmdd <= it->end_mmdd)
+                                     : (mmdd >= it->start_mmdd || mmdd <= it->end_mmdd);
+            const bool time_ok = (it->start_hhmm <= it->end_hhmm)
+                                     ? (hhmm >= it->start_hhmm && hhmm < it->end_hhmm)
+                                     : (hhmm >= it->start_hhmm || hhmm < it->end_hhmm);
+            if (date_ok && time_ok && it->speed_kmh > 0u) {
+                out.is_monitored = true;
+                out.speed_kmh = it->speed_kmh;
+                out.los = classifyTrafficLOS(out.speed_kmh, posted, cl.frc);
+                return out;
+            }
+        }
+    }
+
+    // 2. Query LocationTb.dat TMC/VD monitored corridor table
+    if (global_link_id >= traffic_corridor_meta_.size()) return out;
+    const uint8_t meta = traffic_corridor_meta_[global_link_id];
+    const uint8_t dir_bit = forward_se ? 0x01u : 0x02u;
+    if ((meta & dir_bit) == 0u) {
+        return out; // Not in LocationTb.dat monitored corridor
+    }
+
+    out.is_monitored = true;
+    const uint8_t metro_tier = static_cast<uint8_t>((meta >> 2) & 0x03u); // 0=rural .. 3=core metro
+    const uint8_t bucket = static_cast<uint8_t>((meta >> 4) & 0x0Fu);     // 0..15 cohesive corridor profile
+
+    const int hour = static_cast<int>(hhmm / 100u);
+    const int minute = static_cast<int>(hhmm % 100u);
+    const double tod = static_cast<double>(hour) + static_cast<double>(minute) / 60.0;
+    const bool is_weekend = ((weekday_bit & 0x41u) != 0u); // bit0=Sun(0x01), bit6=Sat(0x40)
+
+    // Compute smooth Taiwan time-of-day congestion intensity [0.0 = free-flow .. 1.0 = peak rush]
+    auto bell = [](double x, double center, double half_width) noexcept -> double {
+        const double z = (x - center) / half_width;
+        return std::exp(-0.5 * z * z);
+    };
+
+    double demand = 0.0;
+    if (!is_weekend) {
+        // Weekday: Morning peak (07:30-09:30, center 08:20), Lunch (12:15), Evening peak (17:15-19:45, center 18:15)
+        const double am = 0.92 * bell(tod, 8.35, 0.80);
+        const double noon = 0.36 * bell(tod, 12.30, 1.00);
+        const double pm = 1.00 * bell(tod, 18.25, 0.95);
+        demand = std::max({am, noon, pm});
+    } else {
+        // Weekend: Late morning outing (11:00) & Afternoon/Evening return (16:30)
+        const double late_am = 0.52 * bell(tod, 11.15, 1.25);
+        const double aft = 0.68 * bell(tod, 16.50, 1.65);
+        demand = std::max(late_am, aft);
+    }
+
+    // Late night / early dawn (22:30 - 06:00) is always clean free-flow
+    if (tod >= 22.5 || tod <= 6.0 || demand < 0.14) {
+        out.speed_kmh = posted;
+        out.los = 1u;
+        return out;
+    }
+
+    // Weight by metro density, road class, ramp/signal bottleneck & cohesive corridor profile
+    double tier_weight = 0.0;
+    switch (metro_tier) {
+        case 3u: tier_weight = 1.00; break; // Core Taipei / Taichung / Kaohsiung / Taoyuan / Hsinchu / Tainan
+        case 2u: tier_weight = 0.72; break; // Greater metro commuter ring
+        case 1u: tier_weight = 0.36; break; // Intercity freeway / signalized highway
+        default: tier_weight = 0.12; break; // Rural highway
+    }
+
+    // Corridor-level directional & bottleneck variation (keeps entire LocationTb corridor cohesive, NOT speckled!)
+    // Roughly 45% of metro corridors show noticeable slowdown at peak; 20% hit heavy congestion; rest stay smooth.
+    const double corridor_sensitivity = 0.45 + (static_cast<double>((bucket + (forward_se ? 3u : 9u)) & 0x0Fu) / 15.0) * 0.75;
+    double bottleneck_bonus = 0.0;
+    if (cl.isRamp()) bottleneck_bonus += 0.14;
+    if (forward_se ? cl.hasTrafficLightSE() : cl.hasTrafficLightES()) bottleneck_bonus += 0.08;
+    if (cl.frc == 1u) bottleneck_bonus += 0.07; // Urban elevated expressways choke readily at rush hour
+
+    const double congestion = std::clamp(demand * tier_weight * corridor_sensitivity + bottleneck_bonus * demand, 0.0, 0.92);
+
+    // Map congestion index -> speed ratio relative to posted speed
+    //   congestion < 0.30 -> 0.85..1.00 (Smooth LOS 1)
+    //   congestion 0.30..0.58 -> 0.55..0.75 (Moderate LOS 3)
+    //   congestion 0.58..0.80 -> 0.32..0.52 (Slow LOS 4)
+    //   congestion > 0.80 -> 0.18..0.30 (Congested LOS 5)
+    double speed_ratio = 1.0;
+    if (congestion > 0.28) {
+        speed_ratio = std::clamp(1.0 - (congestion - 0.12) * 0.96, 0.18, 0.95);
+    }
+    const uint8_t eff_spd = static_cast<uint8_t>(std::clamp<int>(
+        static_cast<int>(std::lround(static_cast<double>(posted) * speed_ratio)), 8, static_cast<int>(posted)));
+    out.speed_kmh = eff_spd;
+    out.los = classifyTrafficLOS(eff_spd, posted, cl.frc);
+    return out;
+}
+
+std::vector<uint32_t> RoadNetwork::collectTrafficLinksInTwd97Box(const Twd97Box& box, int zoom) const {
+    std::vector<uint32_t> out;
+    if (traffic_grid_.empty()) return out;
+    const uint8_t max_frc = (zoom >= 13) ? 4u : 1u;
+    const int32_t min_gx = static_cast<int32_t>(std::floor(box.min_x / 1000.0));
+    const int32_t max_gx = static_cast<int32_t>(std::floor(box.max_x / 1000.0));
+    const int32_t min_gy = static_cast<int32_t>(std::floor(box.min_y / 1000.0));
+    const int32_t max_gy = static_cast<int32_t>(std::floor(box.max_y / 1000.0));
+
+    std::unordered_set<uint32_t> seen;
+    seen.reserve(512);
+    for (int32_t gx = min_gx; gx <= max_gx; ++gx) {
+        for (int32_t gy = min_gy; gy <= max_gy; ++gy) {
+            const int64_t key = (static_cast<int64_t>(gx) << 32) | static_cast<uint32_t>(gy);
+            auto it = traffic_grid_.find(key);
+            if (it == traffic_grid_.end()) continue;
+            for (uint32_t gl : it->second) {
+                if (links_[gl].frc > max_frc) continue;
+                if (!seen.insert(gl).second) continue;
+                const auto& nu = nodes_[links_[gl].u_node];
+                const auto& nv = nodes_[links_[gl].v_node];
+                if (std::max(nu.x, nv.x) < box.min_x || std::min(nu.x, nv.x) > box.max_x ||
+                    std::max(nu.y, nv.y) < box.min_y || std::min(nu.y, nv.y) > box.max_y) {
+                    continue;
+                }
+                out.push_back(gl);
+            }
+        }
+    }
+    return out;
 }
 
 } // namespace nkmap

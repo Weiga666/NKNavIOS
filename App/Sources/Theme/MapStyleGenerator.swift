@@ -11,29 +11,44 @@ import Foundation
 /// - Visible road-surface polygon styling (`ROAD_0`, `HROAD`), parks (`25GR`, `25PA`), and rivers (`RIV`, `LAK`).
 /// - Dedicated MVT symbol layers for all `pNavi_sl.cpf` speed cameras (`z >= 12`) and `TrafficLight.dat` signals (`z >= 15`).
 public enum MapStyleGenerator {
-    public static func makeStyleJSONData(isDark: Bool, accentHex: String, highContrast: Bool) -> Data {
-        let bg = isDark ? "#0B111E" : (highContrast ? "#F8FAFC" : "#EEF2F6")
-        let landTown = isDark ? "#0F172A" : "#F1F5F9"
-        let water = isDark ? "#0E345A" : "#93C5FD"
-        let park = isDark ? "#12352A" : "#BBF7D0"
-        let roadSurface = isDark ? "#233552" : "#DCE3EC"
+    public static func makeStyleJSONData(
+        isDark: Bool,
+        accentHex: String,
+        highContrast: Bool,
+        showTrafficOverlay: Bool = true
+    ) -> Data {
+        let bg = isDark ? "#0B111E" : (highContrast ? "#F8FAFC" : "#EDF1F6")
+        let landTown = isDark ? "#0F172A" : "#F3F6FA"
+        let water = isDark ? "#0D3254" : "#9EC8FA"
+        let park = isDark ? "#123428" : "#C5F2D2"
+        let roadSurface = isDark ? "#1D2C44" : "#DDE4EE"
         let boundaryColor = isDark ? "#334155" : "#94A3B8"
-        let sectionZoneTint = isDark ? "#4C1D7A" : "#581C87"
-        let sectionZoneCasing = isDark ? "#2B0F47" : "#3B0764"
+        let sectionZoneTint = isDark ? "#5B21B6" : "#6D28D9"
+        let sectionZoneCasing = isDark ? "#2E1065" : "#4C1D95"
 
-        let roadAlley = isDark ? "#26354D" : (highContrast ? "#CBD5E1" : "#FFFFFF")
-        let roadLocal = isDark ? "#314563" : (highContrast ? "#E2E8F0" : "#FFFFFF")
-        let roadUrban = isDark ? "#435D85" : "#FEF3C7"
-        let roadArterial = isDark ? "#5C7EAD" : "#FDE68A"
-        let roadExpress = isDark ? "#17397A" : "#1D448A"
-        let roadExpressCasing = isDark ? "#0B1E42" : "#102854"
-        let roadFreeway = isDark ? "#153B2C" : "#1A4535"
-        let roadFreewayCasing = isDark ? "#081912" : "#0E291E"
-        let roadCasing = isDark ? "#0E1729" : "#64748B"
+        // Refined Google Maps-inspired Taiwan Road Hierarchy Palette (v1.0.29, Req #63 & #64):
+        // - Distinct Freeway (國道 Emerald Pine) & Expressway (快速道路 Royal Steel Blue)
+        // - Harmonious intermediate Ramp/Interchange tone (rank == 2) bridging surface arterials to highways smoothly!
+        let roadAlley = isDark ? "#24334B" : (highContrast ? "#CBD5E1" : "#FFFFFF")
+        let roadLocal = isDark ? "#2F4361" : (highContrast ? "#E2E8F0" : "#FFFFFF")
+        let roadUrban = isDark ? "#415A82" : "#FDF4D7"
+        let roadArterial = isDark ? "#597BA8" : "#F9DF9B"
+        let roadRamp = isDark ? "#3E628E" : "#89ACD4"
+        let roadRampCasing = isDark ? "#172740" : "#567496"
+        let roadExpress = isDark ? "#245496" : "#3A72C4"
+        let roadExpressCasing = isDark ? "#122B52" : "#224885"
+        let roadFreeway = isDark ? "#1E634A" : "#2D8B66"
+        let roadFreewayCasing = isDark ? "#0E3326" : "#1A5C42"
+        let roadCasing = isDark ? "#0D1626" : "#94A3B8"
 
         let bldColor = isDark ? "#1D2E4A" : "#CBD5E1"
         let textColor = isDark ? "#F8FAFC" : "#0F172A"
         let textHalo = isDark ? "#0B111E" : "#FFFFFF"
+
+        // Tasteful Apple Maps / Google Dark-style offline traffic colors (LOS 3/4/5 only; smooth stays clean!)
+        let trafficModerate = isDark ? "#E5A93C" : "#D99B1E"
+        let trafficSlow = isDark ? "#EA6A32" : "#EA580C"
+        let trafficCongested = isDark ? "#DC3545" : "#DC2626"
 
         let layers: [[String: Any]] = [
             [
@@ -75,69 +90,46 @@ public enum MapStyleGenerator {
                 "source-layer": "boundaries",
                 "paint": [
                     "line-color": boundaryColor,
-                    "line-width": 1.0,
+                    "line-width": ["interpolate", ["exponential", 1.4], ["zoom"], 6, 0.7, 12, 1.1, 16, 1.5],
                     "line-dasharray": [4, 3],
-                    "line-opacity": 0.45
+                    "line-opacity": 0.42
                 ]
             ],
 
-            // --- Tier 6: Narrow Alleys (rank >= 8) — ONLY zoomed in (z >= 15), thin width! ---
+            // =========================================================================
+            // PASS 1: ALL ROAD CASINGS BELOW ALL ROAD CORES (Req #63 & #64)
+            // Eliminates jarring dark casing slices cutting across intersections & ramp gores!
+            // Every road width uses Google Maps-style exponential (base 1.55) zoom scaling + smooth opacity fade-in.
+            // =========================================================================
+
             [
                 "id": "roads-alley-casing",
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "roads",
-                "minzoom": 15,
+                "minzoom": 14,
                 "filter": [">=", ["get", "rank"], 8],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 15, 1.8, 16, 3.2, 17, 5.2]
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 14.3, 0.0, 15.2, 0.92],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 14, 1.2, 15, 2.2, 16, 3.8, 17, 6.2, 18, 9.6]
                 ]
             ],
-            [
-                "id": "roads-alley-core",
-                "type": "line",
-                "source": "nkmap",
-                "source-layer": "roads",
-                "minzoom": 15,
-                "filter": [">=", ["get", "rank"], 8],
-                "layout": ["line-cap": "round", "line-join": "round"],
-                "paint": [
-                    "line-color": roadAlley,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 15, 1.1, 16, 2.2, 17, 3.8]
-                ]
-            ],
-
-            // --- Tier 5: Local Streets (rank == 7) ---
             [
                 "id": "roads-local-casing",
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "roads",
-                "minzoom": 14,
+                "minzoom": 13,
                 "filter": ["==", ["get", "rank"], 7],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 14, 2.2, 15, 4.2, 17, 7.2]
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 13.2, 0.0, 14.2, 0.95],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 13, 1.4, 14, 2.6, 15, 4.4, 16, 6.8, 17, 10.2, 18, 14.8]
                 ]
             ],
-            [
-                "id": "roads-local-core",
-                "type": "line",
-                "source": "nkmap",
-                "source-layer": "roads",
-                "minzoom": 14,
-                "filter": ["==", ["get", "rank"], 7],
-                "layout": ["line-cap": "round", "line-join": "round"],
-                "paint": [
-                    "line-color": roadLocal,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 14, 1.4, 15, 3.0, 17, 5.4]
-                ]
-            ],
-
-            // --- Tier 4: Urban Main Streets (rank == 6) — aligned with rank 3..5 arterials (minzoom 10, #15) ---
             [
                 "id": "roads-urban-casing",
                 "type": "line",
@@ -148,7 +140,96 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 10, 1.6, 12, 2.4, 14, 4.8, 15, 6.8, 17, 10.5]
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.0, 0.0, 11.2, 0.96],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 10, 1.1, 12, 2.3, 14, 4.8, 15, 7.2, 16, 10.4, 17, 14.8, 18, 20.5]
+                ]
+            ],
+            [
+                "id": "roads-arterial-casing",
+                "type": "line",
+                "source": "nkmap",
+                "source-layer": "roads",
+                "minzoom": 7,
+                "filter": ["all", [">=", ["get", "rank"], 3], ["<=", ["get", "rank"], 5]],
+                "layout": ["line-cap": "round", "line-join": "round"],
+                "paint": [
+                    "line-color": roadCasing,
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 7.0, 0.25, 8.6, 1.0],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 7, 1.0, 10, 2.2, 12, 4.0, 14, 7.2, 15, 9.8, 16, 13.4, 17, 18.2, 18, 24.5]
+                ]
+            ],
+            [
+                "id": "roads-ramp-casing",
+                "type": "line",
+                "source": "nkmap",
+                "source-layer": "roads",
+                "minzoom": 9,
+                "filter": ["==", ["get", "rank"], 2],
+                "layout": ["line-cap": "round", "line-join": "round"],
+                "paint": [
+                    "line-color": roadRampCasing,
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 9.2, 0.0, 10.8, 0.95],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 9, 1.4, 12, 3.4, 14, 6.4, 15, 8.8, 16, 12.0, 17, 16.4, 18, 22.0]
+                ]
+            ],
+            [
+                "id": "roads-expressway-casing",
+                "type": "line",
+                "source": "nkmap",
+                "source-layer": "roads",
+                "minzoom": 6,
+                "filter": ["==", ["get", "rank"], 1],
+                "layout": ["line-cap": "round", "line-join": "round"],
+                "paint": [
+                    "line-color": roadExpressCasing,
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 6.0, 0.55, 7.8, 1.0],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 6, 1.6, 9, 2.8, 12, 5.2, 14, 8.6, 15, 11.4, 16, 15.2, 17, 20.4, 18, 27.0]
+                ]
+            ],
+            [
+                "id": "roads-freeway-casing",
+                "type": "line",
+                "source": "nkmap",
+                "source-layer": "roads",
+                "minzoom": 5,
+                "filter": ["==", ["get", "rank"], 0],
+                "layout": ["line-cap": "round", "line-join": "round"],
+                "paint": [
+                    "line-color": roadFreewayCasing,
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 1.9, 8, 3.2, 11, 5.4, 14, 9.8, 15, 12.8, 16, 17.0, 17, 22.8, 18, 30.0]
+                ]
+            ],
+
+            // =========================================================================
+            // PASS 2: ALL ROAD CORES (clean seamless blends from local -> arterial -> ramp -> highway!)
+            // =========================================================================
+
+            [
+                "id": "roads-alley-core",
+                "type": "line",
+                "source": "nkmap",
+                "source-layer": "roads",
+                "minzoom": 14,
+                "filter": [">=", ["get", "rank"], 8],
+                "layout": ["line-cap": "round", "line-join": "round"],
+                "paint": [
+                    "line-color": roadAlley,
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 14.3, 0.0, 15.2, 1.0],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 14, 0.7, 15, 1.4, 16, 2.6, 17, 4.6, 18, 7.4]
+                ]
+            ],
+            [
+                "id": "roads-local-core",
+                "type": "line",
+                "source": "nkmap",
+                "source-layer": "roads",
+                "minzoom": 13,
+                "filter": ["==", ["get", "rank"], 7],
+                "layout": ["line-cap": "round", "line-join": "round"],
+                "paint": [
+                    "line-color": roadLocal,
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 13.2, 0.0, 14.2, 1.0],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 13, 0.8, 14, 1.7, 15, 3.1, 16, 5.2, 17, 8.2, 18, 12.2]
                 ]
             ],
             [
@@ -161,22 +242,8 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadUrban,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 10, 1.0, 12, 1.5, 14, 3.4, 15, 5.0, 17, 8.2]
-                ]
-            ],
-
-            // --- Tier 3: Major Arterials & Provincial/County Highways (rank 3..5) — Bug #64: stay visible when zoomed out (minzoom 7) ---
-            [
-                "id": "roads-arterial-casing",
-                "type": "line",
-                "source": "nkmap",
-                "source-layer": "roads",
-                "minzoom": 7,
-                "filter": ["all", [">=", ["get", "rank"], 3], ["<=", ["get", "rank"], 5]],
-                "layout": ["line-cap": "round", "line-join": "round"],
-                "paint": [
-                    "line-color": roadCasing,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 7, 1.2, 10, 2.4, 12, 4.4, 14, 7.6, 17, 13.0]
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.0, 0.0, 11.2, 1.0],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 10, 0.7, 12, 1.5, 14, 3.5, 15, 5.5, 16, 8.4, 17, 12.4, 18, 17.6]
                 ]
             ],
             [
@@ -189,52 +256,42 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadArterial,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 7, 0.8, 10, 1.6, 12, 3.0, 14, 5.8, 17, 10.4]
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 7.0, 0.35, 8.6, 1.0],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 7, 0.7, 10, 1.5, 12, 2.9, 14, 5.6, 15, 8.0, 16, 11.2, 17, 15.6, 18, 21.4]
                 ]
             ],
-
-            // --- Tier 2: Expressways, Viaducts & Interchanges (rank 1..2) — v1.0.21: Solid road mode in Deep Navy Blue ---
+            // Dedicated Interchange / Ramp Transition Layer (rank == 2) — smooth color & width bridge between surface & highway!
             [
-                "id": "roads-expressway-casing",
+                "id": "roads-ramp-core",
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "roads",
-                "minzoom": 6,
-                "filter": ["all", [">=", ["get", "rank"], 1], ["<=", ["get", "rank"], 2]],
+                "minzoom": 9,
+                "filter": ["==", ["get", "rank"], 2],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
-                    "line-color": roadExpressCasing,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 2.2, 10, 4.2, 14, 8.6, 17, 14.0]
+                    "line-color": roadRamp,
+                    "line-blur": 0.25,
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 9.2, 0.0, 10.8, 0.96],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 9, 0.9, 12, 2.3, 14, 4.8, 15, 6.8, 16, 9.6, 17, 13.4, 18, 18.6]
                 ]
             ],
+            // Expressway / Viaduct Main Deck (rank == 1) — Clean Distinct Royal Steel Blue
             [
                 "id": "roads-expressway-core",
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "roads",
                 "minzoom": 6,
-                "filter": ["all", [">=", ["get", "rank"], 1], ["<=", ["get", "rank"], 2]],
+                "filter": ["==", ["get", "rank"], 1],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadExpress,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.4, 10, 2.8, 14, 6.4, 17, 11.2]
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 6.0, 0.65, 7.8, 1.0],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 6, 1.1, 9, 2.0, 12, 3.8, 14, 6.6, 15, 9.0, 16, 12.4, 17, 17.0, 18, 23.0]
                 ]
             ],
-
-            // --- Tier 1: National Freeways (rank == 0) — v1.0.21: Solid road mode in Dark Ink-Green (墨綠色偏黑) ---
-            [
-                "id": "roads-freeway-casing",
-                "type": "line",
-                "source": "nkmap",
-                "source-layer": "roads",
-                "minzoom": 5,
-                "filter": ["==", ["get", "rank"], 0],
-                "layout": ["line-cap": "round", "line-join": "round"],
-                "paint": [
-                    "line-color": roadFreewayCasing,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 5, 2.8, 9, 5.0, 13, 9.0, 17, 15.6]
-                ]
-            ],
+            // National Freeway Main Deck (rank == 0) — Clean Distinct Highway Emerald-Pine Green
             [
                 "id": "roads-freeway-core",
                 "type": "line",
@@ -245,11 +302,39 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadFreeway,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 5, 1.8, 9, 3.6, 13, 6.8, 17, 12.6]
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 1.3, 8, 2.3, 11, 4.0, 14, 7.6, 15, 10.2, 16, 14.0, 17, 19.0, 18, 25.5]
                 ]
             ],
 
-            // --- 3D Extruded Buildings (z >= 15) ---
+            // =========================================================================
+            // PASS 3: TASTEFUL OFFLINE TRAFFIC RIBBONS (Req #67 — LocationTb.dat + TPEG_GetLOS)
+            // Renders slim, refined inner ribbons ONLY for moderate/slow/congested corridors (no green clutter!).
+            // =========================================================================
+            [
+                "id": "traffic-condition-overlay",
+                "type": "line",
+                "source": "nkmap",
+                "source-layer": "traffic",
+                "minzoom": 11,
+                "layout": [
+                    "visibility": showTrafficOverlay ? "visible" : "none",
+                    "line-cap": "round",
+                    "line-join": "round"
+                ],
+                "paint": [
+                    "line-color": [
+                        "match", ["get", "los"],
+                        3, trafficModerate,
+                        4, trafficSlow,
+                        5, trafficCongested,
+                        trafficModerate
+                    ],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 11.0, 0.0, 12.2, 0.74],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 11, 1.4, 13, 2.2, 15, 3.6, 17, 6.0, 18, 8.2]
+                ]
+            ],
+
+            // --- 3D Extruded Buildings (z >= 15, smooth fade-in) ---
             [
                 "id": "buildings-3d",
                 "type": "fill-extrusion",
@@ -260,11 +345,11 @@ public enum MapStyleGenerator {
                     "fill-extrusion-color": bldColor,
                     "fill-extrusion-height": ["coalesce", ["get", "height"], 10],
                     "fill-extrusion-base": 0,
-                    "fill-extrusion-opacity": isDark ? 0.72 : 0.62
+                    "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 15.0, 0.0, 15.7, isDark ? 0.70 : 0.58]
                 ]
             ],
 
-            // --- Req #24 + v1.0.21: Directly recolor exact Start-to-End section speed corridor in Deep Purple ---
+            // --- Req #24 + v1.0.29: Section speed corridor in Deep Purple with exponential scaling ---
             [
                 "id": "section-zones-road-casing",
                 "type": "line",
@@ -274,7 +359,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "butt", "line-join": "round"],
                 "paint": [
                     "line-color": sectionZoneCasing,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 11, 4.4, 14, 8.2, 17, 13.6]
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 11, 3.8, 14, 7.6, 16, 12.2, 17, 16.2]
                 ]
             ],
             [
@@ -286,11 +371,11 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "butt", "line-join": "round"],
                 "paint": [
                     "line-color": sectionZoneTint,
-                    "line-width": ["interpolate", ["linear"], ["zoom"], 11, 3.2, 14, 6.4, 17, 11.4]
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 11, 2.6, 14, 5.8, 16, 9.8, 17, 13.4]
                 ]
             ],
 
-            // --- Road Names (Bug #15 Fix: generous text-padding & strict non-overlap!) ---
+            // --- Road Names (smooth zoom scaling & non-overlap) ---
             [
                 "id": "road-labels",
                 "type": "symbol",
@@ -300,7 +385,7 @@ public enum MapStyleGenerator {
                 "layout": [
                     "text-field": ["get", "name"],
                     "text-font": ["Noto Sans Regular"],
-                    "text-size": highContrast ? 14.0 : 12.0,
+                    "text-size": ["interpolate", ["linear"], ["zoom"], 13, highContrast ? 12.0 : 10.5, 16, highContrast ? 14.5 : 12.5, 18, highContrast ? 16.0 : 14.0],
                     "text-rotation-alignment": "map",
                     "text-rotate": ["coalesce", ["get", "angle_deg"], 0],
                     "text-padding": 18,
@@ -310,11 +395,12 @@ public enum MapStyleGenerator {
                 "paint": [
                     "text-color": textColor,
                     "text-halo-color": textHalo,
-                    "text-halo-width": 1.6
+                    "text-halo-width": 1.6,
+                    "text-opacity": ["interpolate", ["linear"], ["zoom"], 13.0, 0.0, 13.8, 1.0]
                 ]
             ],
 
-            // --- Bug #11: Traffic Lights from TrafficLight.dat (z >= 15) ---
+            // --- Bug #11: Traffic Lights from TrafficLight.dat (z >= 15, smooth fade-in) ---
             [
                 "id": "traffic-lights-symbol",
                 "type": "symbol",
@@ -323,13 +409,16 @@ public enum MapStyleGenerator {
                 "minzoom": 15,
                 "layout": [
                     "icon-image": "nk-icon-traffic-light",
-                    "icon-size": ["interpolate", ["linear"], ["zoom"], 15, 0.58, 17, 0.85],
+                    "icon-size": ["interpolate", ["exponential", 1.4], ["zoom"], 15, 0.54, 16, 0.70, 17, 0.86],
                     "icon-allow-overlap": false,
                     "icon-padding": 4
+                ],
+                "paint": [
+                    "icon-opacity": ["interpolate", ["linear"], ["zoom"], 15.0, 0.0, 15.5, 1.0]
                 ]
             ],
 
-            // --- Bug #11 (v1.0.6): Speed Cameras & Enforcement POIs aligned with alleys (z >= 15) ---
+            // --- Bug #11: Speed Cameras & Enforcement POIs (z >= 15, smooth fade-in) ---
             [
                 "id": "speed-cameras-symbol",
                 "type": "symbol",
@@ -343,7 +432,7 @@ public enum MapStyleGenerator {
                         [3, 6, 7], "nk-icon-camera-redlight",
                         "nk-icon-camera-fixed"
                     ],
-                    "icon-size": ["interpolate", ["linear"], ["zoom"], 15, 0.78, 17, 1.0],
+                    "icon-size": ["interpolate", ["exponential", 1.4], ["zoom"], 15, 0.74, 16, 0.88, 17, 1.0],
                     "icon-anchor": "center",
                     "icon-offset": [0, 0],
                     "icon-pitch-alignment": "viewport",
@@ -351,12 +440,14 @@ public enum MapStyleGenerator {
                     "icon-allow-overlap": true,
                     "text-field": ["get", "label"],
                     "text-font": ["Noto Sans Regular"],
-                    "text-size": ["interpolate", ["linear"], ["zoom"], 15, 11.0, 17, 12.0],
+                    "text-size": ["interpolate", ["linear"], ["zoom"], 15, 10.5, 17, 12.0],
                     "text-offset": [0, 1.45],
                     "text-anchor": "top",
                     "text-optional": true
                 ],
                 "paint": [
+                    "icon-opacity": ["interpolate", ["linear"], ["zoom"], 15.0, 0.0, 15.5, 1.0],
+                    "text-opacity": ["interpolate", ["linear"], ["zoom"], 15.0, 0.0, 15.5, 1.0],
                     "text-color": "#FFFFFF",
                     "text-halo-color": "#991B1B",
                     "text-halo-width": 1.8

@@ -171,6 +171,8 @@ public final class ThemeManager {
     public var isGloveLargeButtonMode: Bool { didSet { persist() } }
     public var autoRecenterMapAfterPan: Bool { didSet { persist() } }     // DEF-10a: 8s auto-recenter vs manual button only
     public var autoDetectClipboardLinks: Bool { didSet { persist() } }    // DEF-11b: Silent detectPatterns toggle
+    public var showOfflineTrafficOverlay: Bool { didSet { persist() } }   // Req #67 (v1.0.29): Tasteful offline traffic overlay
+    public var autoHideHudControls: Bool { didSet { persist() } }         // Req #65 (v1.0.29): Auto-hide non-essential HUD buttons
 
     // New Req #3: Naviking-style customizable alert & guidance toggles (persisted under "nknav.alert.*" -> auto-included in .nkbak!)
     public var enableFixedCameraAlerts: Bool { didSet { persist() } }
@@ -243,6 +245,8 @@ public final class ThemeManager {
         self.isGloveLargeButtonMode = UserDefaults.standard.bool(forKey: "nknav.theme.gloveMode")
         self.autoRecenterMapAfterPan = UserDefaults.standard.object(forKey: "nknav.theme.autoRecenter") as? Bool ?? true
         self.autoDetectClipboardLinks = UserDefaults.standard.object(forKey: "nknav.theme.clipboardDetect") as? Bool ?? true
+        self.showOfflineTrafficOverlay = UserDefaults.standard.object(forKey: "nknav.map.showOfflineTraffic") as? Bool ?? true
+        self.autoHideHudControls = UserDefaults.standard.object(forKey: "nknav.ui.autoHideHud") as? Bool ?? true
 
         self.enableFixedCameraAlerts = UserDefaults.standard.object(forKey: "nknav.alert.fixedCamera") as? Bool ?? true
         self.enableTechEnforcementAlerts = UserDefaults.standard.object(forKey: "nknav.alert.techEnforcement") as? Bool ?? true
@@ -288,6 +292,8 @@ public final class ThemeManager {
         self.isGloveLargeButtonMode = UserDefaults.standard.bool(forKey: "nknav.theme.gloveMode")
         self.autoRecenterMapAfterPan = UserDefaults.standard.object(forKey: "nknav.theme.autoRecenter") as? Bool ?? true
         self.autoDetectClipboardLinks = UserDefaults.standard.object(forKey: "nknav.theme.clipboardDetect") as? Bool ?? true
+        self.showOfflineTrafficOverlay = UserDefaults.standard.object(forKey: "nknav.map.showOfflineTraffic") as? Bool ?? true
+        self.autoHideHudControls = UserDefaults.standard.object(forKey: "nknav.ui.autoHideHud") as? Bool ?? true
 
         self.enableFixedCameraAlerts = UserDefaults.standard.object(forKey: "nknav.alert.fixedCamera") as? Bool ?? true
         self.enableTechEnforcementAlerts = UserDefaults.standard.object(forKey: "nknav.alert.techEnforcement") as? Bool ?? true
@@ -368,6 +374,8 @@ public final class ThemeManager {
         UserDefaults.standard.set(isGloveLargeButtonMode, forKey: "nknav.theme.gloveMode")
         UserDefaults.standard.set(autoRecenterMapAfterPan, forKey: "nknav.theme.autoRecenter")
         UserDefaults.standard.set(autoDetectClipboardLinks, forKey: "nknav.theme.clipboardDetect")
+        UserDefaults.standard.set(showOfflineTrafficOverlay, forKey: "nknav.map.showOfflineTraffic")
+        UserDefaults.standard.set(autoHideHudControls, forKey: "nknav.ui.autoHideHud")
         UserDefaults.standard.set(enableFixedCameraAlerts, forKey: "nknav.alert.fixedCamera")
         UserDefaults.standard.set(enableTechEnforcementAlerts, forKey: "nknav.alert.techEnforcement")
         UserDefaults.standard.set(enableSectionSpeedAlerts, forKey: "nknav.alert.sectionSpeed")

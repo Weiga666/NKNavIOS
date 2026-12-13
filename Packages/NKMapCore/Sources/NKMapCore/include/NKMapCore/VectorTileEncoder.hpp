@@ -20,6 +20,7 @@ struct VectorTileStats {
     uint32_t camera_features = 0;
     uint32_t traffic_light_features = 0;
     uint32_t section_zone_features = 0;
+    uint32_t traffic_features = 0;
     size_t mvt_bytes = 0;
 };
 
@@ -41,7 +42,12 @@ public:
                                     VectorTileStats* out_stats = nullptr,
                                     uint32_t extent = 4096,
                                     const SpeedCameraIndex* cameras = nullptr,
-                                    const RoadNetwork* network = nullptr) const;
+                                    const RoadNetwork* network = nullptr,
+                                    bool include_traffic = true,
+                                    bool has_traffic_time = false,
+                                    uint16_t traffic_mmdd = 101,
+                                    uint16_t traffic_hhmm = 1200,
+                                    uint8_t traffic_wday_bit = 0x7Fu) const;
 
 private:
     struct TidxLevel {

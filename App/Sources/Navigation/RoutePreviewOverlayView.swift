@@ -216,6 +216,7 @@ public struct RoutePreviewOverlayView: View {
             if showOptionsRow {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        optionChip("結合離線路況", isOn: $nav.preferences.useOfflineTraffic)
                         optionChip("少紅綠燈", isOn: $nav.preferences.fewerTrafficLights)
                         optionChip("避開小巷", isOn: $nav.preferences.avoidNarrowAlleys)
                         if nav.preferences.vehicle == .car {
@@ -524,6 +525,18 @@ public struct RoutePreviewOverlayView: View {
                     Label("\(route.trafficLightCount)", systemImage: "light.beacon.max")
                         .font(.caption2.bold())
                         .foregroundStyle(.secondary)
+                    if route.usedOfflineTraffic {
+                        let delayMins = Int((route.trafficDelaySeconds / 60.0).rounded())
+                        if delayMins >= 1 {
+                            Label("路況 +\(delayMins)分", systemImage: "car.2.fill")
+                                .font(.caption2.bold())
+                                .foregroundStyle(delayMins >= 5 ? Color.red : Color.orange)
+                        } else {
+                            Label("路況順暢", systemImage: "checkmark.circle.fill")
+                                .font(.caption2.bold())
+                                .foregroundStyle(.mint)
+                        }
+                    }
                     if route.vehicle == .scooter && route.twoStageLeftTurnCount > 0 {
                         Label("待轉 \(route.twoStageLeftTurnCount)", systemImage: "2.square")
                             .font(.caption2.bold())

@@ -15,6 +15,7 @@ public struct NKInstalledMapInfo: Sendable, Equatable {
     public let doorplates: UInt32
     public let pois: UInt32
     public let speedCameras: Int
+    public let trafficCorridors: Int
 }
 
 /// Manages local sandbox `Documents/MAP/` mounting, version inspection, and streaming `MAP.zip` import
@@ -74,7 +75,8 @@ public final class MapDataManager {
             roadLinks: diag.roadLinks,
             doorplates: diag.doorplates,
             pois: diag.pois,
-            speedCameras: diag.speedCameras
+            speedCameras: diag.speedCameras,
+            trafficCorridors: diag.trafficCorridors
         ))
         // Audit #3 (v1.0.25): Warm up the 898k POI spatial grid silently in background after map renders!
         Task.detached(priority: .utility) {

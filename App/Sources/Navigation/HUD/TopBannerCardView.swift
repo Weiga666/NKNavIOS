@@ -11,6 +11,7 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
     let theme: ThemeManager
     let compact: Bool
     let onInspectEnforcement: ((NKEnforcementDetailItem) -> Void)?
+    var onLongPressSpeedometer: (() -> Void)? = nil
 
     private var btnScale: CGFloat {
         let base: CGFloat = compact ? 0.90 : 1.0
@@ -91,13 +92,14 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                         .frame(width: 1, height: (activeSectionZone != nil ? 74 : 46) * btnScale)
                 }
 
-                // RIGHT SLOT (`限速時速`): Observation-isolated speedometer cluster (Audit #2)
+                // RIGHT SLOT (`限速時速`): Observation-isolated speedometer cluster (Audit #2 + Easter Egg #1 HUD Mirror)
                 TopSpeedAndLimitClusterView(
                     nav: nav,
                     theme: theme,
                     compact: compact,
                     btnScale: btnScale,
-                    onInspectEnforcement: onInspectEnforcement
+                    onInspectEnforcement: onInspectEnforcement,
+                    onLongPressSpeedometer: onLongPressSpeedometer
                 )
             }
 
@@ -186,6 +188,7 @@ private struct TopSpeedAndLimitClusterView: View {
     let compact: Bool
     let btnScale: CGFloat
     let onInspectEnforcement: ((NKEnforcementDetailItem) -> Void)?
+    let onLongPressSpeedometer: (() -> Void)?
 
     var body: some View {
         let roundedSpeed = Int(nav.currentSpeedKmh.rounded())
@@ -220,6 +223,10 @@ private struct TopSpeedAndLimitClusterView: View {
                         .foregroundStyle(.secondary)
                 }
                 .frame(minWidth: (compact ? 48 : 58) * btnScale)
+                .contentShape(Rectangle())
+                .onLongPressGesture(minimumDuration: 0.65) {
+                    onLongPressSpeedometer?()
+                }
             }
 
             if let sectionZone = activeSectionZone {

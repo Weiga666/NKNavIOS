@@ -153,6 +153,8 @@ public struct NKRoutePreferences: Sendable, Codable, Equatable {
     public var avoidNarrowAlleys: Bool = true
     public var unlockBigBikeFreeway: Bool = false
     public var startLayer: NKRoadLayerLock = .automatic
+    /// v1.0.29 (Req #67): Integrate offline LocationTb.dat traffic speeds into route calculation & ETA
+    public var useOfflineTraffic: Bool = true
 
     public init(
         vehicle: NKVehicleMode = .car,
@@ -160,7 +162,8 @@ public struct NKRoutePreferences: Sendable, Codable, Equatable {
         fewerTrafficLights: Bool = false,
         avoidNarrowAlleys: Bool = true,
         unlockBigBikeFreeway: Bool = false,
-        startLayer: NKRoadLayerLock = .automatic
+        startLayer: NKRoadLayerLock = .automatic,
+        useOfflineTraffic: Bool = true
     ) {
         self.vehicle = vehicle
         self.avoidTolls = avoidTolls
@@ -168,6 +171,7 @@ public struct NKRoutePreferences: Sendable, Codable, Equatable {
         self.avoidNarrowAlleys = avoidNarrowAlleys
         self.unlockBigBikeFreeway = unlockBigBikeFreeway
         self.startLayer = startLayer
+        self.useOfflineTraffic = useOfflineTraffic
     }
 }
 
@@ -268,6 +272,11 @@ public struct NKCalculatedRoute: Identifiable, Sendable {
     public let steps: [NKRouteStep]
     public let computeTimeMs: Double
     public let trafficLightVertexIndices: [Int]
+    /// v1.0.29 (Req #67): Offline Traffic DB route summary
+    public let trafficDelaySeconds: Double
+    public let trafficModerateMeters: Double
+    public let trafficCongestedMeters: Double
+    public let usedOfflineTraffic: Bool
 
     public init(
         strategyLabel: String,
@@ -280,7 +289,11 @@ public struct NKCalculatedRoute: Identifiable, Sendable {
         coordinates: [CLLocationCoordinate2D],
         steps: [NKRouteStep],
         computeTimeMs: Double,
-        trafficLightVertexIndices: [Int] = []
+        trafficLightVertexIndices: [Int] = [],
+        trafficDelaySeconds: Double = 0.0,
+        trafficModerateMeters: Double = 0.0,
+        trafficCongestedMeters: Double = 0.0,
+        usedOfflineTraffic: Bool = false
     ) {
         self.strategyLabel = strategyLabel
         self.vehicle = vehicle
@@ -293,6 +306,10 @@ public struct NKCalculatedRoute: Identifiable, Sendable {
         self.steps = steps
         self.computeTimeMs = computeTimeMs
         self.trafficLightVertexIndices = trafficLightVertexIndices
+        self.trafficDelaySeconds = trafficDelaySeconds
+        self.trafficModerateMeters = trafficModerateMeters
+        self.trafficCongestedMeters = trafficCongestedMeters
+        self.usedOfflineTraffic = usedOfflineTraffic
     }
 }
 
@@ -718,6 +735,7 @@ public struct NKMapDiagnostics: Sendable {
     public let pois: UInt32
     public let speedCameras: Int
     public let voiceClips: Int
+    public let trafficCorridors: Int
 
     public init(
         roadLinks: Int,
@@ -725,7 +743,8 @@ public struct NKMapDiagnostics: Sendable {
         doorplates: UInt32,
         pois: UInt32,
         speedCameras: Int,
-        voiceClips: Int
+        voiceClips: Int,
+        trafficCorridors: Int = 0
     ) {
         self.roadLinks = roadLinks
         self.roadNodes = roadNodes
@@ -733,6 +752,7 @@ public struct NKMapDiagnostics: Sendable {
         self.pois = pois
         self.speedCameras = speedCameras
         self.voiceClips = voiceClips
+        self.trafficCorridors = trafficCorridors
     }
 }
 
@@ -1152,7 +1172,8 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                 doorplates: ctx.doorplateCount(),
                 pois: ctx.poiCount(),
                 speedCameras: Int(ctx.speedCameraCount()),
-                voiceClips: Int(ctx.voiceClipCount())
+                voiceClips: Int(ctx.voiceClipCount()),
+                trafficCorridors: Int(ctx.trafficCorridorCount())
             )
         }
     }
@@ -1180,8 +1201,15 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
 
     // MARK: - Parallel On-the-Fly MapLibre Metal MVT v2.1 Tile Generation (with 24MB LRU Tile Cache)
 
+    public func clearVectorTileCache() {
+        mvtTileCache.removeAllObjects()
+    }
+
     public func vectorTileMvtData(z: Int32, x: Int32, y: Int32) async -> Data {
-        let packedKey = (UInt64(UInt32(bitPattern: z)) << 44)
+        // Include 15-minute local time bucket in cache key so offline LocationTb.dat traffic shading refreshes naturally!
+        let timeBucket = UInt64(Int(Date().timeIntervalSince1970 / 900.0) & 0xFF)
+        let packedKey = (timeBucket << 52)
+            | ((UInt64(UInt32(bitPattern: z)) & 0x3F) << 44)
             | ((UInt64(UInt32(bitPattern: x)) & 0x3FFFFF) << 22)
             | (UInt64(UInt32(bitPattern: y)) & 0x3FFFFF)
         let cacheKey = NSNumber(value: packedKey)
@@ -1240,6 +1268,7 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         opts.avoid_narrow_alleys = preferences.avoidNarrowAlleys
         opts.unlock_bigbike_freeway = preferences.unlockBigBikeFreeway
         opts.start_layer = preferences.startLayer.cxxValue
+        opts.use_offline_traffic = preferences.useOfflineTraffic
         opts.is_reroute = isReroute
         opts.reroute_buffer_m = rerouteBufferMeters
         if let hdg = originHeadingDegrees, hdg >= 0 {
@@ -1324,7 +1353,11 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
             coordinates: coords,
             steps: steps,
             computeTimeMs: res.compute_time_ms,
-            trafficLightVertexIndices: tlVertexIndices
+            trafficLightVertexIndices: tlVertexIndices,
+            trafficDelaySeconds: res.traffic_delay_sec,
+            trafficModerateMeters: res.traffic_moderate_m,
+            trafficCongestedMeters: res.traffic_congested_m,
+            usedOfflineTraffic: res.used_offline_traffic
         )
     }
 

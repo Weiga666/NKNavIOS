@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <map>
 #include <unordered_map>
 
@@ -707,7 +708,9 @@ size_t VectorTileEncoder::selectMapLevelForZoom(int z, size_t num_levels) noexce
 
 std::vector<uint8_t> VectorTileEncoder::encodeTile(
     int z, int tile_x, int tile_y, VectorTileStats* out_stats, uint32_t extent,
-    const SpeedCameraIndex* cameras, const RoadNetwork* network) const {
+    const SpeedCameraIndex* cameras, const RoadNetwork* network,
+    bool include_traffic, bool has_traffic_time,
+    uint16_t traffic_mmdd, uint16_t traffic_hhmm, uint8_t traffic_wday_bit) const {
     VectorTileStats stats{};
     if (!loaded_) {
         if (out_stats) *out_stats = stats;
@@ -723,6 +726,7 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
     MvtLayerBuilder boundaries_layer("boundaries", extent);
     MvtLayerBuilder section_zones_layer("section_zones", extent);
     MvtLayerBuilder roads_layer("roads", extent);
+    MvtLayerBuilder traffic_layer("traffic", extent);
     MvtLayerBuilder buildings_layer("buildings", extent);
     MvtLayerBuilder labels_layer("road_labels", extent);
     MvtLayerBuilder cameras_layer("cameras", extent);
@@ -735,6 +739,9 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
     const uint32_t road_k_class = roads_layer.internKey("class");
     const uint32_t road_k_style = roads_layer.internKey("style");
     const uint32_t road_k_rank = roads_layer.internKey("rank");
+    const uint32_t trf_k_los = traffic_layer.internKey("los");
+    const uint32_t trf_k_rank = traffic_layer.internKey("rank");
+    const uint32_t trf_k_spd = traffic_layer.internKey("speed");
     const uint32_t bld_k_class = buildings_layer.internKey("class");
     const uint32_t bld_k_height = buildings_layer.internKey("height");
     const uint32_t lbl_k_name = labels_layer.internKey("name");
@@ -802,15 +809,11 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
         rank = 8;
     };
 
-    // Bug #64 Fix: Retain major provincial & arterial highways (rank 2..5) even when zoomed out!
-    //   z <= 6: Freeways + Expressways + Provincial Highways (rank 0..3)
-    //   z 7..9: + Major Arterials & County Highways (rank 0..5)
-    //   z 10..13: + Urban Main Streets (rank 0..6)
-    //   z == 14: + Local Streets (rank 0..7)
-    //   z >= 15: + Narrow Alleys & SROAD (rank 0..9; ROAD11 pedestrian footpaths & railways excluded)
+    // Bug #64 + Req #63 (v1.0.29): Feed local streets at z==13 & alleys at z>=14 so MapLibre
+    // can perform silky Google Maps-style opacity fade-in without sudden pop-in!
     const int64_t max_rank_for_zoom =
-        (z >= 15) ? 9 :
-        (z == 14) ? 7 :
+        (z >= 14) ? 9 :
+        (z == 13) ? 7 :
         (z >= 10) ? 6 :
         (z >= 7)  ? 5 : 3;
 
@@ -1092,6 +1095,69 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
         }
     }
 
+    // 1d. v1.0.29 (Req #67): Emit tasteful Offline Traffic Condition layer ("traffic", z >= 11)
+    // sourced from LocationTb.dat + net.roadid + net.extra. Emits ONLY moderate/slow/congested (LOS >= 3)
+    // segments so smooth roads stay clean without garish neon-green visual noise!
+    if (include_traffic && z >= 11 && network != nullptr && network->isOpen() && network->trafficCorridorCount() > 0) {
+        uint16_t eval_mmdd = traffic_mmdd;
+        uint16_t eval_hhmm = traffic_hhmm;
+        uint8_t eval_wday = traffic_wday_bit;
+        if (!has_traffic_time) {
+            const std::time_t now_t = std::time(nullptr);
+            std::tm local_tm{};
+#if defined(_WIN32)
+            localtime_s(&local_tm, &now_t);
+#else
+            localtime_r(&now_t, &local_tm);
+#endif
+            eval_mmdd = static_cast<uint16_t>((local_tm.tm_mon + 1) * 100 + local_tm.tm_mday);
+            eval_hhmm = static_cast<uint16_t>(local_tm.tm_hour * 100 + local_tm.tm_min);
+            eval_wday = static_cast<uint8_t>(1u << (local_tm.tm_wday % 7));
+        }
+
+        const auto trf_links = network->collectTrafficLinksInTwd97Box(query_bbox, z);
+        for (uint32_t gl : trf_links) {
+            const auto& cl = network->link(gl);
+            uint8_t worst_los = 0u;
+            uint8_t worst_spd = 0u;
+            if (cl.allowSE()) {
+                const auto st = network->queryOfflineTraffic(gl, true, eval_mmdd, eval_hhmm, eval_wday);
+                if (st.los > worst_los) { worst_los = st.los; worst_spd = st.speed_kmh; }
+            }
+            if (cl.allowES()) {
+                const auto st = network->queryOfflineTraffic(gl, false, eval_mmdd, eval_hhmm, eval_wday);
+                if (st.los > worst_los) { worst_los = st.los; worst_spd = st.speed_kmh; }
+            }
+            if (worst_los < 3u) continue; // Keep smooth roads visually clean!
+
+            const auto poly = network->linkPolyline(gl);
+            if (poly.size() < 2) continue;
+            std::vector<std::pair<int32_t, int32_t>> pts;
+            pts.reserve(poly.size());
+            int32_t f_min_x = INT32_MAX, f_max_x = INT32_MIN;
+            int32_t f_min_y = INT32_MAX, f_max_y = INT32_MIN;
+            for (const auto& c : poly) {
+                const Wgs84Coord ll = GeoProjection::twd97ToWgs84(c.x, c.y);
+                int32_t px = 0, py = 0;
+                GeoProjection::wgs84ToTileLocal(ll.lon, ll.lat, z, tile_x, tile_y, extent, px, py);
+                if (px < f_min_x) f_min_x = px;
+                if (px > f_max_x) f_max_x = px;
+                if (py < f_min_y) f_min_y = py;
+                if (py > f_max_y) f_max_y = py;
+                pts.push_back({px, py});
+            }
+            if (f_max_x >= clip_min && f_min_x <= clip_max &&
+                f_max_y >= clip_min && f_min_y <= clip_max) {
+                const std::vector<uint32_t> tags = {
+                    trf_k_los, traffic_layer.internInt(static_cast<int64_t>(worst_los)),
+                    trf_k_rank, traffic_layer.internInt(static_cast<int64_t>(cl.frc)),
+                    trf_k_spd, traffic_layer.internInt(static_cast<int64_t>(worst_spd))
+                };
+                traffic_layer.addClippedLineStringFeature(pts, clip_min, clip_max, tags);
+            }
+        }
+    }
+
     // 2. Decode 3D Extruded Buildings from city.tzip (lvl 0 = 500m) when z >= 15
     if (z >= 15 && !city_archive_.levels.empty()) {
         const double c_tsz = static_cast<double>(city_archive_.levels[0].tile_size_m);
@@ -1299,6 +1365,7 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
     boundaries_layer.appendToTileBuffer(mvt_out);
     section_zones_layer.appendToTileBuffer(mvt_out);
     roads_layer.appendToTileBuffer(mvt_out);
+    traffic_layer.appendToTileBuffer(mvt_out);
     buildings_layer.appendToTileBuffer(mvt_out);
     labels_layer.appendToTileBuffer(mvt_out);
     cameras_layer.appendToTileBuffer(mvt_out);
@@ -1311,6 +1378,7 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
     stats.camera_features = static_cast<uint32_t>(cameras_layer.featureCount());
     stats.traffic_light_features = static_cast<uint32_t>(lights_layer.featureCount());
     stats.section_zone_features = static_cast<uint32_t>(section_zones_layer.featureCount());
+    stats.traffic_features = static_cast<uint32_t>(traffic_layer.featureCount());
     stats.mvt_bytes = mvt_out.size();
     if (out_stats) *out_stats = stats;
     return mvt_out;

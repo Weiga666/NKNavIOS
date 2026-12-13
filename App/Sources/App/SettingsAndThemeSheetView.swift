@@ -12,7 +12,9 @@ public struct SettingsAndThemeSheetView: View {
     public let audio: AudioPromptManager
     public let recorder: TripRecorder
     @Bindable public var nav: NavSessionController
+    public var onOpenEasterEggGuide: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
+    @State private var versionTapCount: Int = 0
 
     public init(
         theme: ThemeManager,
@@ -20,7 +22,8 @@ public struct SettingsAndThemeSheetView: View {
         backup: BackupManager,
         audio: AudioPromptManager,
         recorder: TripRecorder,
-        nav: NavSessionController
+        nav: NavSessionController,
+        onOpenEasterEggGuide: (() -> Void)? = nil
     ) {
         self.theme = theme
         self.mapManager = mapManager
@@ -28,6 +31,7 @@ public struct SettingsAndThemeSheetView: View {
         self.audio = audio
         self.recorder = recorder
         self.nav = nav
+        self.onOpenEasterEggGuide = onOpenEasterEggGuide
     }
 
     public var body: some View {
@@ -109,6 +113,51 @@ public struct SettingsAndThemeSheetView: View {
                             subtitle: mapStatusSubtitle
                         )
                     }
+                }
+
+                Section("彩蛋與關於") {
+                    if let onOpenEasterEggGuide {
+                        Button {
+                            dismiss()
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(160))
+                                onOpenEasterEggGuide()
+                            }
+                        } label: {
+                            settingsCategoryRow(
+                                icon: "sparkles",
+                                tint: .pink,
+                                title: "隱藏彩蛋與實用快捷",
+                                subtitle: "擋風玻璃抬頭投影、找車雷達、道路救援大字卡"
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        versionTapCount += 1
+                        if versionTapCount >= 5 {
+                            versionTapCount = 0
+                            dismiss()
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(160))
+                                onOpenEasterEggGuide?()
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Text("NKNav 離線導航")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.29"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "31"
+                            Text(versionTapCount > 0 ? "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次" : "v\(ver) (Build \(bld))")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .listStyle(.insetGrouped)
@@ -198,6 +247,7 @@ private struct NavAlertSettingsSubView: View {
             }
 
             Section("預設路徑規劃偏好") {
+                Toggle("算路結合離線歷史路況 (LocationTb)", isOn: $nav.preferences.useOfflineTraffic)
                 Toggle("少紅綠燈優先", isOn: $nav.preferences.fewerTrafficLights)
                 Toggle("避開極窄小巷", isOn: $nav.preferences.avoidNarrowAlleys)
                 Toggle("避開收費國道（汽車）", isOn: $nav.preferences.avoidTolls)
@@ -305,6 +355,8 @@ private struct ThemeAppearanceSubView: View {
             }
 
             Section("騎士與環境智慧輔助") {
+                Toggle("顯示離線歷史路況熱圖（僅標示車多／壅塞）", isOn: $theme.showOfflineTrafficOverlay)
+                Toggle("無觸控 7 秒自動隱藏非必要介面按鈕", isOn: $theme.autoHideHudControls)
                 Toggle("切換車種時自動變換專屬配色", isOn: $theme.autoSwitchByVehicle)
                 Toggle("騎士手套大按鈕模式 (放大觸控區)", isOn: $theme.isGloveLargeButtonMode)
                 Toggle("正午強光高對比模式 (加粗邊框與字體)", isOn: $theme.isSunlightHighContrast)
@@ -451,6 +503,7 @@ private struct MapAndBackupSubView: View {
                     LabeledContent("台灣門牌", value: "\(info.doorplates.formatted()) 筆")
                     LabeledContent("離線地標", value: "\(info.pois.formatted()) 筆")
                     LabeledContent("測速執法", value: "\(info.speedCameras.formatted()) 處")
+                    LabeledContent("離線路況廊道", value: "\(info.trafficCorridors.formatted()) 條")
                 case .extracting(let prog, let entry):
                     ProgressView(value: prog) {
                         Text("解壓匯入中 (\(Int(prog * 100))%)：\(entry)")

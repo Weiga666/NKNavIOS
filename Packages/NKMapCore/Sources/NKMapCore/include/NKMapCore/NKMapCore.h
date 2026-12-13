@@ -52,6 +52,7 @@ public:
     uint32_t poiCount() const noexcept;
     size_t speedCameraCount() const noexcept;
     size_t voiceClipCount() const noexcept;
+    size_t trafficCorridorCount() const noexcept;
 
     // 3-Vehicle Taiwan Routing (Car / BigBike / Scooter)
     RouteResult calculateRoute(Wgs84Coord origin, Wgs84Coord destination, const RouteOptions& options) const;
@@ -86,6 +87,7 @@ public:
 
     // On-the-fly Mapbox Vector Tile v2.1 (.mvt) generation for MapLibre Native (Metal)
     std::vector<uint8_t> getVectorTileMvt(int z, int tile_x, int tile_y) const;
+    std::vector<uint8_t> getVectorTileMvtWithTraffic(int z, int tile_x, int tile_y, bool include_traffic) const;
 
     // Offline Taiwan Doorplate / POI / Intersection Search
     std::vector<AddressResult> searchAddress(const std::string& query, size_t max_results = 20) const;

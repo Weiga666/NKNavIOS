@@ -121,6 +121,7 @@ uint32_t NKMapContext::doorplateCount() const noexcept { return impl_->search.do
 uint32_t NKMapContext::poiCount() const noexcept { return impl_->search.poiCount(); }
 size_t NKMapContext::speedCameraCount() const noexcept { return impl_->cameras.count(); }
 size_t NKMapContext::voiceClipCount() const noexcept { return impl_->voice_bank.count(); }
+size_t NKMapContext::trafficCorridorCount() const noexcept { return impl_->network.trafficCorridorCount(); }
 
 RouteResult NKMapContext::calculateRoute(Wgs84Coord origin, Wgs84Coord destination, const RouteOptions& options) const {
     Router router(impl_->network);
@@ -290,7 +291,11 @@ std::vector<ParallelRoadOption> NKMapContext::collectParallelRoadOptions(
 }
 
 std::vector<uint8_t> NKMapContext::getVectorTileMvt(int z, int tile_x, int tile_y) const {
-    return impl_->tiles.encodeTile(z, tile_x, tile_y, nullptr, 4096, &impl_->cameras, &impl_->network);
+    return impl_->tiles.encodeTile(z, tile_x, tile_y, nullptr, 4096, &impl_->cameras, &impl_->network, true);
+}
+
+std::vector<uint8_t> NKMapContext::getVectorTileMvtWithTraffic(int z, int tile_x, int tile_y, bool include_traffic) const {
+    return impl_->tiles.encodeTile(z, tile_x, tile_y, nullptr, 4096, &impl_->cameras, &impl_->network, include_traffic);
 }
 
 std::vector<AddressResult> NKMapContext::searchAddress(const std::string& query, size_t max_results) const {

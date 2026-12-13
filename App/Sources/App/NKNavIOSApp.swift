@@ -116,6 +116,7 @@ private struct NKMapCanvasContainerView: View {
     @Binding var isNorthUpCamera: Bool
     let onLongPressCoordinate: (CLLocationCoordinate2D) -> Void
     let onSelectEnforcement: (NKEnforcementDetailItem) -> Void
+    let onMapTappedBackground: () -> Void
 
     var body: some View {
         NKMapLibreView(
@@ -142,7 +143,8 @@ private struct NKMapCanvasContainerView: View {
             theme: theme,
             performanceSettings: theme.performanceSettings,
             onLongPressCoordinate: onLongPressCoordinate,
-            onSelectEnforcement: onSelectEnforcement
+            onSelectEnforcement: onSelectEnforcement,
+            onMapTappedBackground: onMapTappedBackground
         )
     }
 }
@@ -168,6 +170,9 @@ public struct RootNavigationShellView: View {
         case settings
         case developerDebug
         case waypoints
+        case parkedFinder
+        case emergencyCard
+        case easterEggGuide
         case enforcementDetail(NKEnforcementDetailItem)
 
         var id: String {
@@ -178,6 +183,9 @@ public struct RootNavigationShellView: View {
             case .settings: return "settings"
             case .developerDebug: return "developerDebug"
             case .waypoints: return "waypoints"
+            case .parkedFinder: return "parkedFinder"
+            case .emergencyCard: return "emergencyCard"
+            case .easterEggGuide: return "easterEggGuide"
             case .enforcementDetail(let item): return "enforcement-\(item.id)"
             }
         }
@@ -186,6 +194,10 @@ public struct RootNavigationShellView: View {
     @State private var activeSheet: ActiveSheet?
     @State private var isFollowingMapCamera: Bool = true
     @State private var isNorthUpCamera: Bool = false
+    @State private var isHudControlsVisible: Bool = true
+    @State private var hudAutoHideTask: Task<Void, Never>?
+    @State private var showWindshieldHud: Bool = false
+    @State private var parkedVehicleStore = NKParkedVehicleStore()
     @State private var dismissedMapNoticeBanner: Bool = false
     @State private var clipboardResolvedLink: NKResolvedSharedDestination?
     @State private var lastCheckedClipboardChangeCount: Int = -1
@@ -260,8 +272,32 @@ public struct RootNavigationShellView: View {
         .onChange(of: theme.performanceSettings) { _, _ in
             nav.refreshIdleTimerAndPerformanceMode()
         }
+        .onChange(of: theme.autoHideHudControls) { _, enabled in
+            if enabled {
+                scheduleHudAutoHide()
+            } else {
+                hudAutoHideTask?.cancel()
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                    isHudControlsVisible = true
+                }
+            }
+        }
+        .onChange(of: activeSheet?.id) { _, newSheet in
+            if newSheet != nil {
+                hudAutoHideTask?.cancel()
+            } else {
+                scheduleHudAutoHide()
+            }
+        }
         .onOpenURL { url in
             handleIncomingURL(url)
+        }
+        .fullScreenCover(isPresented: $showWindshieldHud) {
+            WindshieldHudMirrorView(
+                nav: nav,
+                theme: theme,
+                onDismiss: { showWindshieldHud = false }
+            )
         }
         .sheet(item: $activeSheet) { sheet in
             Group {
@@ -279,7 +315,10 @@ public struct RootNavigationShellView: View {
                         backup: backup,
                         audio: audio,
                         recorder: recorder,
-                        nav: nav
+                        nav: nav,
+                        onOpenEasterEggGuide: {
+                            activeSheet = .easterEggGuide
+                        }
                     )
                 case .developerDebug:
                     DeveloperDebugSheetView(
@@ -299,6 +338,35 @@ public struct RootNavigationShellView: View {
                     )
                 case .waypoints:
                     WaypointManagerSheetView(nav: nav, theme: theme)
+                case .parkedFinder:
+                    ParkedVehicleFinderSheetView(
+                        nav: nav,
+                        store: parkedVehicleStore,
+                        theme: theme,
+                        onNavigateToParkedSpot: { coord, title in
+                            isFollowingMapCamera = true
+                            Task { await nav.startNavigation(to: coord, title: title) }
+                        }
+                    )
+                case .emergencyCard:
+                    EmergencyLocationCardSheetView(
+                        nav: nav,
+                        audio: audio,
+                        theme: theme
+                    )
+                case .easterEggGuide:
+                    EasterEggGuideSheetView(
+                        theme: theme,
+                        onLaunchWindshieldHud: {
+                            showWindshieldHud = true
+                        },
+                        onLaunchParkedFinder: {
+                            activeSheet = .parkedFinder
+                        },
+                        onLaunchEmergencyCard: {
+                            activeSheet = .emergencyCard
+                        }
+                    )
                 case .enforcementDetail(let item):
                     EnforcementDetailSheetView(
                         item: item,
@@ -339,7 +407,11 @@ public struct RootNavigationShellView: View {
                     }
                 },
                 onSelectEnforcement: { item in
+                    wakeHudControls()
                     presentEnforcementDetail(item)
+                },
+                onMapTappedBackground: {
+                    toggleOrWakeHudControlsFromMapTap()
                 }
             )
 
@@ -350,13 +422,16 @@ public struct RootNavigationShellView: View {
                     onExitPreview: {
                         nav.exitRoutePreview()
                         isFollowingMapCamera = true
+                        wakeHudControls()
                     },
                     onStartNavigation: {
                         isFollowingMapCamera = true
+                        wakeHudControls()
                         Task { await nav.startNavigationFromPreview() }
                     },
                     onStartSimulation: {
                         isFollowingMapCamera = true
+                        wakeHudControls()
                         Task { await nav.startSimulationFromPreview() }
                     }
                 )
@@ -367,6 +442,10 @@ public struct RootNavigationShellView: View {
                     theme: theme,
                     isFollowingMapCamera: $isFollowingMapCamera,
                     isNorthUpCamera: $isNorthUpCamera,
+                    isHudControlsVisible: isHudControlsVisible,
+                    onHudInteraction: {
+                        wakeHudControls()
+                    },
                     onOpenSearch: { activeSheet = .search },
                     onOpenCctvNearMe: { activeSheet = .cctvNearMe },
                     onOpenSettings: { activeSheet = .settings },
@@ -389,9 +468,29 @@ public struct RootNavigationShellView: View {
                         activeSheet = .waypoints
                     },
                     onInspectEnforcement: { item in
+                        wakeHudControls()
                         presentEnforcementDetail(item)
+                    },
+                    onLongPressSpeedometer: {
+                        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                        showWindshieldHud = true
+                    },
+                    onLongPressCompass: {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        activeSheet = .parkedFinder
+                    },
+                    onLongPressRoadFooter: {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        activeSheet = .emergencyCard
+                    },
+                    onTripleTapRoadFooter: {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        activeSheet = .parkedFinder
                     }
                 )
+                .onAppear {
+                    scheduleHudAutoHide()
+                }
             }
 
             if let toast = transientToastMessage {
@@ -410,6 +509,46 @@ public struct RootNavigationShellView: View {
 
             // Subtle non-blocking top pill when map is still mounting / extracting / not yet configured
             mapStatusFloatingPill
+        }
+    }
+
+    private func wakeHudControls() {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+            isHudControlsVisible = true
+        }
+        scheduleHudAutoHide()
+    }
+
+    private func toggleOrWakeHudControlsFromMapTap() {
+        guard theme.autoHideHudControls, nav.driveMode != .routePreview else { return }
+        if isHudControlsVisible {
+            hudAutoHideTask?.cancel()
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+                isHudControlsVisible = false
+            }
+        } else {
+            wakeHudControls()
+        }
+    }
+
+    private func scheduleHudAutoHide() {
+        hudAutoHideTask?.cancel()
+        guard theme.autoHideHudControls,
+              activeSheet == nil,
+              !showWindshieldHud,
+              nav.driveMode != .routePreview else {
+            return
+        }
+        hudAutoHideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(7.0))
+            guard !Task.isCancelled,
+                  theme.autoHideHudControls,
+                  activeSheet == nil,
+                  !showWindshieldHud,
+                  nav.driveMode != .routePreview else { return }
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                isHudControlsVisible = false
+            }
         }
     }
 

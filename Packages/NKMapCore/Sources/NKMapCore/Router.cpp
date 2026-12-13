@@ -356,9 +356,14 @@ std::vector<Twd97Coord> slicePolylineSubrange(const std::vector<Twd97Coord>& pol
     return out;
 }
 
-// Realistic Taiwan travel time (seconds) for accurate ETA (Bug #13).
-// Accounts for urban traffic density by road class (FRC) and realistic average signal delay.
-double realisticEdgeTravelSeconds(const CompactLink& cl, bool forward_se, const RouteOptions& opts) noexcept {
+// Realistic Taiwan travel time (seconds) for accurate ETA (Bug #13 + Req #67 Offline Traffic DB).
+// Accounts for urban traffic density by road class (FRC), signal delay, and LocationTb.dat / net.extra offline traffic speeds.
+double realisticEdgeTravelSeconds(const RoadNetwork& net, uint32_t global_link_id,
+                                  const CompactLink& cl, bool forward_se,
+                                  const RouteOptions& opts,
+                                  uint16_t eval_mmdd, uint16_t eval_hhmm, uint8_t eval_wday_bit,
+                                  double* out_freeflow_sec = nullptr,
+                                  uint8_t* out_traffic_los = nullptr) noexcept {
     uint8_t posted = forward_se ? cl.speed_se : cl.speed_es;
     if (posted == 0) posted = std::max<uint8_t>(cl.speed_se, cl.speed_es);
     if (posted < 15) posted = (cl.frc >= 7) ? 25 : 40;
@@ -382,19 +387,35 @@ double realisticEdgeTravelSeconds(const CompactLink& cl, bool forward_se, const 
         factor = 0.45; // Narrow Alley
     }
 
-    double eff_kmh = static_cast<double>(posted) * factor;
-    if (cl.isRamp()) eff_kmh = std::min(eff_kmh, 42.0);
-    if (cl.isRoundabout()) eff_kmh = std::min(eff_kmh, 28.0);
+    double base_kmh = static_cast<double>(posted) * factor;
+    if (cl.isRamp()) base_kmh = std::min(base_kmh, 42.0);
+    if (cl.isRoundabout()) base_kmh = std::min(base_kmh, 28.0);
     if (opts.vehicle == VehicleType::Scooter) {
-        eff_kmh = std::min(eff_kmh, (cl.frc <= 2) ? 58.0 : 42.0);
+        base_kmh = std::min(base_kmh, (cl.frc <= 2) ? 58.0 : 42.0);
     }
-    eff_kmh = std::max(eff_kmh, 12.0);
+    base_kmh = std::max(base_kmh, 12.0);
 
-    double sec = static_cast<double>(cl.length_m) / (eff_kmh * (1000.0 / 3600.0));
     const bool has_tl = forward_se ? cl.hasTrafficLightSE() : cl.hasTrafficLightES();
-    if (has_tl && cl.frc >= 2) {
-        // Expected average signal delay (~11s per signalized intersection, matching Google Maps Taiwan urban ETAs!)
-        sec += 11.0;
+    const double tl_sec = (has_tl && cl.frc >= 2) ? 11.0 : 0.0;
+    const double freeflow_sec = static_cast<double>(cl.length_m) / (base_kmh * (1000.0 / 3600.0)) + tl_sec;
+    if (out_freeflow_sec) *out_freeflow_sec = freeflow_sec;
+
+    double eff_kmh = base_kmh;
+    uint8_t los = 0u;
+    if (opts.use_offline_traffic) {
+        const TrafficLinkStatus ts = net.queryOfflineTraffic(global_link_id, forward_se, eval_mmdd, eval_hhmm, eval_wday_bit);
+        los = ts.los;
+        if (ts.is_monitored && ts.speed_kmh > 0u && ts.los >= 3u) {
+            eff_kmh = std::min(eff_kmh, static_cast<double>(ts.speed_kmh));
+            eff_kmh = std::max(eff_kmh, 8.0);
+        }
+    }
+    if (out_traffic_los) *out_traffic_los = los;
+
+    double sec = static_cast<double>(cl.length_m) / (eff_kmh * (1000.0 / 3600.0)) + tl_sec;
+    if (has_tl && cl.frc >= 2 && los >= 4u) {
+        // Extra queue cycle wait at congested signalized intersections
+        sec += (los >= 5u) ? 10.0 : 5.0;
     }
     return sec;
 }
@@ -558,8 +579,12 @@ inline StepLaneGuidance computeStepLaneGuidance(
 
 } // namespace
 
-double Router::edgeCostSeconds(const CompactLink& cl, bool forward_se, const RouteOptions& opts) const noexcept {
-    double cost = realisticEdgeTravelSeconds(cl, forward_se, opts);
+double Router::edgeCostSeconds(uint32_t global_link_id, const CompactLink& cl, bool forward_se,
+                               const RouteOptions& opts,
+                               uint16_t eval_mmdd, uint16_t eval_hhmm, uint8_t eval_wday_bit) const noexcept {
+    uint8_t traffic_los = 0u;
+    double cost = realisticEdgeTravelSeconds(
+        net_, global_link_id, cl, forward_se, opts, eval_mmdd, eval_hhmm, eval_wday_bit, nullptr, &traffic_los);
 
     // Bug #4 Fix: Road-hierarchy preference (FRC weighting) so routes prefer highways & major boulevards
     // instead of cutting through narrow residential alleys!
@@ -578,6 +603,15 @@ double Router::edgeCostSeconds(const CompactLink& cl, bool forward_se, const Rou
         frc_weight = 2.15;
     }
     cost *= frc_weight;
+
+    // v1.0.29 (Req #67): Congestion reliability penalty so A* naturally routes around heavy rush-hour jams
+    if (opts.use_offline_traffic) {
+        if (traffic_los >= 5u) {
+            cost *= 1.24;
+        } else if (traffic_los == 4u) {
+            cost *= 1.12;
+        }
+    }
 
     // Penalize dead-end/narrow alley facility code (27)
     if (cl.rawFacilityCode() == 27) {
@@ -641,6 +675,11 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         }
     }
 
+    uint16_t eval_mmdd = 101, eval_hhmm = 1200;
+    uint8_t eval_wday_bit = 0x7Fu;
+    resolveEvalTime(opts, eval_mmdd, eval_hhmm, eval_wday_bit);
+    res.used_offline_traffic = opts.use_offline_traffic && (net_.trafficCorridorCount() > 0);
+
     const uint32_t s_gl = s_snap->global_link_id;
     const uint32_t e_gl = e_snap->global_link_id;
     const auto& s_link = net_.link(s_gl);
@@ -672,7 +711,13 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 res.geometry.push_back(GeoProjection::twd97ToWgs84(p.x, p.y));
             }
             res.total_distance_m = static_cast<double>(s_link.length_m) * frac_span;
-            res.total_duration_sec = realisticEdgeTravelSeconds(s_link, go_se, opts) * frac_span;
+            double ff_sec = 0.0;
+            uint8_t los = 0u;
+            res.total_duration_sec = realisticEdgeTravelSeconds(
+                net_, s_gl, s_link, go_se, opts, eval_mmdd, eval_hhmm, eval_wday_bit, &ff_sec, &los) * frac_span;
+            res.traffic_delay_sec = std::max(0.0, res.total_duration_sec - ff_sec * frac_span);
+            if (los >= 4u) res.traffic_congested_m = res.total_distance_m;
+            else if (los == 3u) res.traffic_moderate_m = res.total_distance_m;
             const std::string rname = net_.roadName(s_link.rname_idx);
             RouteStep dep_st{};
             dep_st.maneuver = ManeuverType::Depart;
@@ -723,7 +768,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         const uint32_t gl = state >> 1;
         const bool se = ((state & 1u) == 0);
         const auto& cl = net_.link(gl);
-        float c = static_cast<float>(edgeCostSeconds(cl, se, opts));
+        float c = static_cast<float>(edgeCostSeconds(gl, cl, se, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
         if (opts.vehicle == VehicleType::Scooter && net_.hasHookTurn(cl.mesh_id, cl.local_link_id, se)) {
             c += 25.0f;
         }
@@ -742,7 +787,8 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
     const float reverse_start_pen = opts.is_reroute ? 140.0f : 95.0f;
     if (s_link.allowSE()) {
         const uint32_t st_se = (s_gl << 1) | 0u;
-        float init_cost = static_cast<float>((1.0 - s_snap->fraction_along_link) * edgeCostSeconds(s_link, true, opts));
+        float init_cost = static_cast<float>((1.0 - s_snap->fraction_along_link) *
+                                             edgeCostSeconds(s_gl, s_link, true, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
         if (opts.has_origin_heading && angleDiffDeg(opts.origin_heading_deg, s_brg_se) > 105.0) {
             init_cost += reverse_start_pen; // Bug #23: Strong U-turn deterrence on reroute
         }
@@ -752,7 +798,8 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
     if (s_link.allowES()) {
         const uint32_t st_es = (s_gl << 1) | 1u;
         const double s_brg_es = std::fmod(s_brg_se + 180.0, 360.0);
-        float init_cost = static_cast<float>(s_snap->fraction_along_link * edgeCostSeconds(s_link, false, opts));
+        float init_cost = static_cast<float>(s_snap->fraction_along_link *
+                                             edgeCostSeconds(s_gl, s_link, false, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
         if (opts.has_origin_heading && angleDiffDeg(opts.origin_heading_deg, s_brg_es) > 105.0) {
             init_cost += reverse_start_pen;
         }
@@ -771,12 +818,14 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
     if (s_gl != e_gl) {
         if (e_link.allowSE()) {
             const uint32_t et_se = (e_gl << 1) | 0u;
-            const float c = static_cast<float>(e_snap->fraction_along_link * edgeCostSeconds(e_link, true, opts));
+            const float c = static_cast<float>(e_snap->fraction_along_link *
+                                               edgeCostSeconds(e_gl, e_link, true, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
             seedBackwardEdge(et_se, c, e_link.u_node);
         }
         if (e_link.allowES()) {
             const uint32_t et_es = (e_gl << 1) | 1u;
-            const float c = static_cast<float>((1.0 - e_snap->fraction_along_link) * edgeCostSeconds(e_link, false, opts));
+            const float c = static_cast<float>((1.0 - e_snap->fraction_along_link) *
+                                               edgeCostSeconds(e_gl, e_link, false, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
             seedBackwardEdge(et_es, c, e_link.v_node);
         }
     } else {
@@ -786,7 +835,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         const uint32_t entry_node = se_only ? e_link.u_node : e_link.v_node;
         const float tail_rem = static_cast<float>(
             (se_only ? e_snap->fraction_along_link : (1.0 - e_snap->fraction_along_link)) *
-            edgeCostSeconds(e_link, se_only, opts));
+            edgeCostSeconds(e_gl, e_link, se_only, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
         const auto& nd = net_.node(entry_node);
         for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
             const auto& ed = adj[ei];
@@ -803,10 +852,6 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
 
     float best_total = kInf;
     uint32_t meet_state = UINT32_MAX;
-
-    uint16_t eval_mmdd = 101, eval_hhmm = 1200;
-    uint8_t eval_wday_bit = 0x7Fu;
-    resolveEvalTime(opts, eval_mmdd, eval_hhmm, eval_wday_bit);
 
     auto tryUpdateMeet = [&](uint32_t st) noexcept {
         const float gf = ws.getGf(st);
@@ -988,7 +1033,9 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             const float walk_pen = static_cast<float>(sc.distance_m * 0.4);
             if (cl.allowSE()) {
                 const uint32_t st = (sc.global_link_id << 1) | 0u;
-                const float c = walk_pen + static_cast<float>((1.0 - sc.fraction_along_link) * edgeCostSeconds(cl, true, opts));
+                const float c = walk_pen + static_cast<float>(
+                    (1.0 - sc.fraction_along_link) *
+                    edgeCostSeconds(sc.global_link_id, cl, true, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
                 if (c < ws.getGf(st)) {
                     ws.setF(st, c, UINT32_MAX);
                     pq_f.push({c + h_fwd(cl.v_node), st});
@@ -996,7 +1043,9 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             }
             if (cl.allowES()) {
                 const uint32_t st = (sc.global_link_id << 1) | 1u;
-                const float c = walk_pen + static_cast<float>(sc.fraction_along_link * edgeCostSeconds(cl, false, opts));
+                const float c = walk_pen + static_cast<float>(
+                    sc.fraction_along_link *
+                    edgeCostSeconds(sc.global_link_id, cl, false, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
                 if (c < ws.getGf(st)) {
                     ws.setF(st, c, UINT32_MAX);
                     pq_f.push({c + h_fwd(cl.u_node), st});
@@ -1008,7 +1057,9 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             const float walk_pen = static_cast<float>(ec.distance_m * 0.4);
             if (cl.allowSE()) {
                 const uint32_t st = (ec.global_link_id << 1) | 0u;
-                const float c = walk_pen + static_cast<float>(ec.fraction_along_link * edgeCostSeconds(cl, true, opts));
+                const float c = walk_pen + static_cast<float>(
+                    ec.fraction_along_link *
+                    edgeCostSeconds(ec.global_link_id, cl, true, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
                 if (c < ws.getGb(st)) {
                     ws.setB(st, c, UINT32_MAX);
                     pq_b.push({c + h_bwd(cl.u_node), st});
@@ -1016,7 +1067,9 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             }
             if (cl.allowES()) {
                 const uint32_t st = (ec.global_link_id << 1) | 1u;
-                const float c = walk_pen + static_cast<float>((1.0 - ec.fraction_along_link) * edgeCostSeconds(cl, false, opts));
+                const float c = walk_pen + static_cast<float>(
+                    (1.0 - ec.fraction_along_link) *
+                    edgeCostSeconds(ec.global_link_id, cl, false, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
                 if (c < ws.getGb(st)) {
                     ws.setB(st, c, UINT32_MAX);
                     pq_b.push({c + h_bwd(cl.v_node), st});
@@ -1183,8 +1236,18 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         }
         const uint32_t end_vtx = static_cast<uint32_t>(res.geometry.empty() ? 0 : (res.geometry.size() - 1));
 
-        const double seg_dist = static_cast<double>(cl.length_m) * std::clamp(seg_frac, 0.05, 1.0);
-        double seg_dur = realisticEdgeTravelSeconds(cl, forward_se, opts) * std::clamp(seg_frac, 0.05, 1.0);
+        const double clamped_frac = std::clamp(seg_frac, 0.05, 1.0);
+        const double seg_dist = static_cast<double>(cl.length_m) * clamped_frac;
+        double seg_ff_sec = 0.0;
+        uint8_t seg_los = 0u;
+        double seg_dur = realisticEdgeTravelSeconds(
+            net_, gl_id, cl, forward_se, opts, eval_mmdd, eval_hhmm, eval_wday_bit, &seg_ff_sec, &seg_los) * clamped_frac;
+        res.traffic_delay_sec += std::max(0.0, seg_dur - seg_ff_sec * clamped_frac);
+        if (seg_los >= 4u) {
+            res.traffic_congested_m += seg_dist;
+        } else if (seg_los == 3u) {
+            res.traffic_moderate_m += seg_dist;
+        }
         if (i > 0) {
             const uint32_t prev_st = state_seq[i - 1];
             const auto& prev_cl = net_.link(prev_st >> 1);

@@ -14,6 +14,8 @@ public struct NavigationHUDView: View {
     public let theme: ThemeManager
     @Binding public var isFollowingMapCamera: Bool
     @Binding public var isNorthUpCamera: Bool
+    public let isHudControlsVisible: Bool
+    public var onHudInteraction: () -> Void
     public var onOpenSearch: () -> Void
     public var onOpenCctvNearMe: () -> Void
     public var onOpenSettings: () -> Void
@@ -21,6 +23,10 @@ public struct NavigationHUDView: View {
     public var onOpenDeveloperDebug: () -> Void
     public var onOpenWaypoints: () -> Void
     public var onInspectEnforcement: ((NKEnforcementDetailItem) -> Void)?
+    public var onLongPressSpeedometer: () -> Void
+    public var onLongPressCompass: () -> Void
+    public var onLongPressRoadFooter: () -> Void
+    public var onTripleTapRoadFooter: () -> Void
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
@@ -31,18 +37,26 @@ public struct NavigationHUDView: View {
         theme: ThemeManager,
         isFollowingMapCamera: Binding<Bool>,
         isNorthUpCamera: Binding<Bool> = .constant(false),
+        isHudControlsVisible: Bool = true,
+        onHudInteraction: @escaping () -> Void = {},
         onOpenSearch: @escaping () -> Void,
         onOpenCctvNearMe: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
         onLongPressSettings: @escaping () -> Void = {},
         onOpenDeveloperDebug: @escaping () -> Void = {},
         onOpenWaypoints: @escaping () -> Void = {},
-        onInspectEnforcement: ((NKEnforcementDetailItem) -> Void)? = nil
+        onInspectEnforcement: ((NKEnforcementDetailItem) -> Void)? = nil,
+        onLongPressSpeedometer: @escaping () -> Void = {},
+        onLongPressCompass: @escaping () -> Void = {},
+        onLongPressRoadFooter: @escaping () -> Void = {},
+        onTripleTapRoadFooter: @escaping () -> Void = {}
     ) {
         self.nav = nav
         self.theme = theme
         self._isFollowingMapCamera = isFollowingMapCamera
         self._isNorthUpCamera = isNorthUpCamera
+        self.isHudControlsVisible = isHudControlsVisible
+        self.onHudInteraction = onHudInteraction
         self.onOpenSearch = onOpenSearch
         self.onOpenCctvNearMe = onOpenCctvNearMe
         self.onOpenSettings = onOpenSettings
@@ -50,6 +64,10 @@ public struct NavigationHUDView: View {
         self.onOpenDeveloperDebug = onOpenDeveloperDebug
         self.onOpenWaypoints = onOpenWaypoints
         self.onInspectEnforcement = onInspectEnforcement
+        self.onLongPressSpeedometer = onLongPressSpeedometer
+        self.onLongPressCompass = onLongPressCompass
+        self.onLongPressRoadFooter = onLongPressRoadFooter
+        self.onTripleTapRoadFooter = onTripleTapRoadFooter
     }
 
     public var body: some View {
@@ -65,32 +83,53 @@ public struct NavigationHUDView: View {
     }
 
     private var portraitHUDLayout: some View {
-        VStack(spacing: 10) {
+        let showControls = isHudControlsVisible || !theme.autoHideHudControls
+        return VStack(spacing: 10) {
             if nav.driveMode == .activeNavigation {
-                TopUnifiedNavAndSpeedBannerCard(nav: nav, theme: theme, compact: false, onInspectEnforcement: onInspectEnforcement)
+                TopUnifiedNavAndSpeedBannerCard(
+                    nav: nav,
+                    theme: theme,
+                    compact: false,
+                    onInspectEnforcement: onInspectEnforcement,
+                    onLongPressSpeedometer: onLongPressSpeedometer
+                )
             } else {
                 HStack(alignment: .top, spacing: 8) {
-                    if nav.isDeveloperDebugMode {
+                    if nav.isDeveloperDebugMode && (showControls || nav.isPickingDebugOriginOnMap) {
                         DeveloperDebugStatusPillView(
                             nav: nav,
                             theme: theme,
-                            onOpenDebugSheet: onOpenDeveloperDebug
+                            onOpenDebugSheet: {
+                                onHudInteraction()
+                                onOpenDeveloperDebug()
+                            }
                         )
+                        .transition(.opacity)
                     }
                     Spacer(minLength: 0)
-                    TopUnifiedNavAndSpeedBannerCard(nav: nav, theme: theme, compact: false, onInspectEnforcement: onInspectEnforcement)
+                    TopUnifiedNavAndSpeedBannerCard(
+                        nav: nav,
+                        theme: theme,
+                        compact: false,
+                        onInspectEnforcement: onInspectEnforcement,
+                        onLongPressSpeedometer: onLongPressSpeedometer
+                    )
                 }
             }
 
-            // Row 2: Developer Debug Pill / Context Pills / Junction Real View on Left + Right Action Rail
+            // Row 2: Developer Debug Pill / Context Pills / Junction Real View on Left + Auto-Hideable Right Action Rail
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 8) {
-                    if nav.driveMode == .activeNavigation && nav.isDeveloperDebugMode {
+                    if nav.driveMode == .activeNavigation && nav.isDeveloperDebugMode && (showControls || nav.isPickingDebugOriginOnMap) {
                         DeveloperDebugStatusPillView(
                             nav: nav,
                             theme: theme,
-                            onOpenDebugSheet: onOpenDeveloperDebug
+                            onOpenDebugSheet: {
+                                onHudInteraction()
+                                onOpenDeveloperDebug()
+                            }
                         )
+                        .transition(.opacity)
                     }
                     // Audit #10 (v1.0.25): Hide secondary "Next Exit" pill while Junction Real-View photo is shown
                     LiveRoadContextPillsView(
@@ -105,17 +144,22 @@ public struct NavigationHUDView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
 
-                EdgeActionIconRailView(
-                    nav: nav,
-                    theme: theme,
-                    isFollowingMapCamera: $isFollowingMapCamera,
-                    isNorthUpCamera: $isNorthUpCamera,
-                    compactForLandscape: false,
-                    onOpenSearch: onOpenSearch,
-                    onOpenCctvNearMe: onOpenCctvNearMe,
-                    onOpenSettings: onOpenSettings,
-                    onLongPressSettings: onLongPressSettings
-                )
+                if showControls {
+                    EdgeActionIconRailView(
+                        nav: nav,
+                        theme: theme,
+                        isFollowingMapCamera: $isFollowingMapCamera,
+                        isNorthUpCamera: $isNorthUpCamera,
+                        compactForLandscape: false,
+                        onHudInteraction: onHudInteraction,
+                        onOpenSearch: onOpenSearch,
+                        onOpenCctvNearMe: onOpenCctvNearMe,
+                        onOpenSettings: onOpenSettings,
+                        onLongPressSettings: onLongPressSettings,
+                        onLongPressCompass: onLongPressCompass
+                    )
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
 
             Spacer(minLength: 10)
@@ -124,45 +168,84 @@ public struct NavigationHUDView: View {
                 RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
             }
 
-            HStack(alignment: .bottom) {
-                EtaWeatherSlotView(nav: nav, theme: theme)
-                Spacer(minLength: 0)
+            if showControls {
+                HStack(alignment: .bottom) {
+                    EtaWeatherSlotView(nav: nav, theme: theme)
+                    Spacer(minLength: 0)
+                }
+                .transition(.opacity)
             }
 
             if nav.driveMode == .activeNavigation {
-                BottomNavigationControlBarView(nav: nav, theme: theme, onOpenWaypoints: onOpenWaypoints)
+                BottomNavigationControlBarView(
+                    nav: nav,
+                    theme: theme,
+                    showActionButtons: showControls,
+                    onOpenWaypoints: {
+                        onHudInteraction()
+                        onOpenWaypoints()
+                    },
+                    onExpandControls: onHudInteraction
+                )
             }
 
-            CurrentRoadFooterStripView(nav: nav, theme: theme)
+            CurrentRoadFooterStripView(
+                nav: nav,
+                theme: theme,
+                onLongPressEmergencyCard: onLongPressRoadFooter,
+                onTripleTapParkedFinder: onTripleTapRoadFooter
+            )
         }
+        .animation(.spring(response: 0.34, dampingFraction: 0.85), value: showControls)
     }
 
     private var landscapeHUDLayout: some View {
-        VStack(spacing: 8) {
+        let showControls = isHudControlsVisible || !theme.autoHideHudControls
+        return VStack(spacing: 8) {
             if nav.driveMode == .activeNavigation {
-                TopUnifiedNavAndSpeedBannerCard(nav: nav, theme: theme, compact: true, onInspectEnforcement: onInspectEnforcement)
+                TopUnifiedNavAndSpeedBannerCard(
+                    nav: nav,
+                    theme: theme,
+                    compact: true,
+                    onInspectEnforcement: onInspectEnforcement,
+                    onLongPressSpeedometer: onLongPressSpeedometer
+                )
             } else {
                 HStack(alignment: .top, spacing: 8) {
-                    if nav.isDeveloperDebugMode {
+                    if nav.isDeveloperDebugMode && (showControls || nav.isPickingDebugOriginOnMap) {
                         DeveloperDebugStatusPillView(
                             nav: nav,
                             theme: theme,
-                            onOpenDebugSheet: onOpenDeveloperDebug
+                            onOpenDebugSheet: {
+                                onHudInteraction()
+                                onOpenDeveloperDebug()
+                            }
                         )
+                        .transition(.opacity)
                     }
                     Spacer(minLength: 0)
-                    TopUnifiedNavAndSpeedBannerCard(nav: nav, theme: theme, compact: true, onInspectEnforcement: onInspectEnforcement)
+                    TopUnifiedNavAndSpeedBannerCard(
+                        nav: nav,
+                        theme: theme,
+                        compact: true,
+                        onInspectEnforcement: onInspectEnforcement,
+                        onLongPressSpeedometer: onLongPressSpeedometer
+                    )
                 }
             }
 
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 8) {
-                    if nav.driveMode == .activeNavigation && nav.isDeveloperDebugMode {
+                    if nav.driveMode == .activeNavigation && nav.isDeveloperDebugMode && (showControls || nav.isPickingDebugOriginOnMap) {
                         DeveloperDebugStatusPillView(
                             nav: nav,
                             theme: theme,
-                            onOpenDebugSheet: onOpenDeveloperDebug
+                            onOpenDebugSheet: {
+                                onHudInteraction()
+                                onOpenDeveloperDebug()
+                            }
                         )
+                        .transition(.opacity)
                     }
                     // Audit #10 (v1.0.25): Always suppress secondary facility pill in compact landscape viewport
                     LiveRoadContextPillsView(
@@ -175,8 +258,16 @@ public struct NavigationHUDView: View {
                             .frame(maxWidth: 320)
                     }
                     Spacer(minLength: 4)
-                    EtaWeatherSlotView(nav: nav, theme: theme)
-                    CurrentRoadFooterStripView(nav: nav, theme: theme)
+                    if showControls {
+                        EtaWeatherSlotView(nav: nav, theme: theme)
+                            .transition(.opacity)
+                    }
+                    CurrentRoadFooterStripView(
+                        nav: nav,
+                        theme: theme,
+                        onLongPressEmergencyCard: onLongPressRoadFooter,
+                        onTripleTapParkedFinder: onTripleTapRoadFooter
+                    )
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -187,24 +278,39 @@ public struct NavigationHUDView: View {
                             RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
                         }
                         if nav.driveMode == .activeNavigation {
-                            BottomNavigationControlBarView(nav: nav, theme: theme, onOpenWaypoints: onOpenWaypoints)
+                            BottomNavigationControlBarView(
+                                nav: nav,
+                                theme: theme,
+                                showActionButtons: showControls,
+                                onOpenWaypoints: {
+                                    onHudInteraction()
+                                    onOpenWaypoints()
+                                },
+                                onExpandControls: onHudInteraction
+                            )
                         }
                     }
                 }
 
-                EdgeActionIconRailView(
-                    nav: nav,
-                    theme: theme,
-                    isFollowingMapCamera: $isFollowingMapCamera,
-                    isNorthUpCamera: $isNorthUpCamera,
-                    compactForLandscape: true,
-                    onOpenSearch: onOpenSearch,
-                    onOpenCctvNearMe: onOpenCctvNearMe,
-                    onOpenSettings: onOpenSettings,
-                    onLongPressSettings: onLongPressSettings
-                )
+                if showControls {
+                    EdgeActionIconRailView(
+                        nav: nav,
+                        theme: theme,
+                        isFollowingMapCamera: $isFollowingMapCamera,
+                        isNorthUpCamera: $isNorthUpCamera,
+                        compactForLandscape: true,
+                        onHudInteraction: onHudInteraction,
+                        onOpenSearch: onOpenSearch,
+                        onOpenCctvNearMe: onOpenCctvNearMe,
+                        onOpenSettings: onOpenSettings,
+                        onLongPressSettings: onLongPressSettings,
+                        onLongPressCompass: onLongPressCompass
+                    )
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
             }
         }
+        .animation(.spring(response: 0.34, dampingFraction: 0.85), value: showControls)
     }
 
     static func formatDistance(_ meters: Double) -> String {
@@ -352,10 +458,12 @@ private struct EdgeActionIconRailView: View {
     @Binding var isFollowingMapCamera: Bool
     @Binding var isNorthUpCamera: Bool
     let compactForLandscape: Bool
+    let onHudInteraction: () -> Void
     let onOpenSearch: () -> Void
     let onOpenCctvNearMe: () -> Void
     let onOpenSettings: () -> Void
     let onLongPressSettings: () -> Void
+    let onLongPressCompass: () -> Void
 
     @State private var isVehicleDrawerExpanded: Bool = false
 
@@ -399,11 +507,13 @@ private struct EdgeActionIconRailView: View {
             .nkLiquidGlass(theme, cornerRadius: 16, prominent: nav.isDeveloperDebugMode)
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .onTapGesture {
+                onHudInteraction()
                 collapseVehicleDrawerIfNeeded()
                 onOpenSettings()
             }
             .highPriorityGesture(
                 LongPressGesture(minimumDuration: 0.65).onEnded { _ in
+                    onHudInteraction()
                     collapseVehicleDrawerIfNeeded()
                     onLongPressSettings()
                 }
@@ -416,6 +526,7 @@ private struct EdgeActionIconRailView: View {
                 tint: .primary,
                 highlighted: false,
                 action: {
+                    onHudInteraction()
                     collapseVehicleDrawerIfNeeded()
                     onOpenCctvNearMe()
                 }
@@ -427,6 +538,7 @@ private struct EdgeActionIconRailView: View {
                 tint: theme.routeGlowColor,
                 highlighted: false,
                 action: {
+                    onHudInteraction()
                     collapseVehicleDrawerIfNeeded()
                     onOpenSearch()
                 }
@@ -434,6 +546,7 @@ private struct EdgeActionIconRailView: View {
 
             VStack(alignment: .trailing, spacing: 8) {
                 Button {
+                    onHudInteraction()
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
                         isVehicleDrawerExpanded.toggle()
                     }
@@ -504,42 +617,49 @@ private struct EdgeActionIconRailView: View {
                 }
             }
 
-            Button {
+            ZStack(alignment: .topTrailing) {
+                VStack(spacing: 1) {
+                    Image(systemName: isNorthUpCamera ? "location.north.fill" : "safari.fill")
+                        .font(.system(size: 18 * btnScale, weight: .bold))
+                        .foregroundStyle(isNorthUpCamera ? Color.cyan : theme.routeGlowColor)
+                        .rotationEffect(.degrees(isNorthUpCamera ? 0.0 : -nav.currentHeading))
+                    Text(isNorthUpCamera ? "正北" : "車頭")
+                        .font(.system(size: 8.5 * btnScale, weight: .heavy))
+                        .foregroundStyle(isNorthUpCamera ? Color.cyan : Color.secondary)
+                }
+                .frame(width: iconFrameSize, height: iconFrameSize)
+
+                if isNorthUpCamera {
+                    Text("N")
+                        .font(.system(size: 8, weight: .black))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Color.red, in: Capsule())
+                        .offset(x: -3, y: 3)
+                }
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(isNorthUpCamera ? Color.cyan.opacity(0.90) : Color.clear, lineWidth: 2.0)
+            )
+            .nkLiquidGlass(theme, cornerRadius: 16, prominent: isNorthUpCamera)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .onTapGesture {
+                onHudInteraction()
                 collapseVehicleDrawerIfNeeded()
                 isNorthUpCamera.toggle()
                 isFollowingMapCamera = true
-            } label: {
-                ZStack(alignment: .topTrailing) {
-                    VStack(spacing: 1) {
-                        Image(systemName: isNorthUpCamera ? "location.north.fill" : "safari.fill")
-                            .font(.system(size: 18 * btnScale, weight: .bold))
-                            .foregroundStyle(isNorthUpCamera ? Color.cyan : theme.routeGlowColor)
-                            .rotationEffect(.degrees(isNorthUpCamera ? 0.0 : -nav.currentHeading))
-                        Text(isNorthUpCamera ? "正北" : "車頭")
-                            .font(.system(size: 8.5 * btnScale, weight: .heavy))
-                            .foregroundStyle(isNorthUpCamera ? Color.cyan : Color.secondary)
-                    }
-                    .frame(width: iconFrameSize, height: iconFrameSize)
-
-                    if isNorthUpCamera {
-                        Text("N")
-                            .font(.system(size: 8, weight: .black))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Color.red, in: Capsule())
-                            .offset(x: -3, y: 3)
-                    }
-                }
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(isNorthUpCamera ? Color.cyan.opacity(0.90) : Color.clear, lineWidth: 2.0)
-                )
-                .nkLiquidGlass(theme, cornerRadius: 16, prominent: isNorthUpCamera)
-                .animation(.spring(response: 0.32, dampingFraction: 0.82), value: isNorthUpCamera)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isNorthUpCamera ? "指北針：正北朝上，點擊切換回前進方向" : "指北針：朝向前進方向，點擊切換朝向正北")
+            .highPriorityGesture(
+                LongPressGesture(minimumDuration: 0.65).onEnded { _ in
+                    onHudInteraction()
+                    collapseVehicleDrawerIfNeeded()
+                    onLongPressCompass()
+                }
+            )
+            .animation(.spring(response: 0.32, dampingFraction: 0.82), value: isNorthUpCamera)
+            .accessibilityLabel(isNorthUpCamera ? "指北針：正北朝上（長按開啟找車雷達）" : "指北針：朝向前進方向（長按開啟找車雷達）")
         }
     }
 

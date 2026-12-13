@@ -49,6 +49,7 @@ public struct NKMapLibreView: View {
     public let performanceSettings: NKPerformanceSettings
     public var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
     public var onSelectEnforcement: ((NKEnforcementDetailItem) -> Void)?
+    public var onMapTappedBackground: (() -> Void)?
 
     public init(
         userCoordinate: CLLocationCoordinate2D,
@@ -74,7 +75,8 @@ public struct NKMapLibreView: View {
         theme: ThemeManager,
         performanceSettings: NKPerformanceSettings = NKPerformanceSettings(),
         onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)? = nil,
-        onSelectEnforcement: ((NKEnforcementDetailItem) -> Void)? = nil
+        onSelectEnforcement: ((NKEnforcementDetailItem) -> Void)? = nil,
+        onMapTappedBackground: (() -> Void)? = nil
     ) {
         self.userCoordinate = userCoordinate
         self.userHeading = userHeading
@@ -100,6 +102,7 @@ public struct NKMapLibreView: View {
         self.performanceSettings = performanceSettings
         self.onLongPressCoordinate = onLongPressCoordinate
         self.onSelectEnforcement = onSelectEnforcement
+        self.onMapTappedBackground = onMapTappedBackground
     }
 
     public var body: some View {
@@ -128,9 +131,11 @@ public struct NKMapLibreView: View {
             isDarkMap: theme.effectiveDarkMapMode,
             routeGlowHex: theme.effectiveRouteHex,
             highContrast: theme.isSunlightHighContrast,
+            showTrafficOverlay: theme.showOfflineTrafficOverlay,
             performanceSettings: performanceSettings,
             onLongPressCoordinate: onLongPressCoordinate,
-            onSelectEnforcement: onSelectEnforcement
+            onSelectEnforcement: onSelectEnforcement,
+            onMapTappedBackground: onMapTappedBackground
         )
         .ignoresSafeArea()
         #else
@@ -202,9 +207,11 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
     let isDarkMap: Bool
     let routeGlowHex: String
     let highContrast: Bool
+    let showTrafficOverlay: Bool
     let performanceSettings: NKPerformanceSettings
     var onLongPressCoordinate: ((CLLocationCoordinate2D) -> Void)?
     var onSelectEnforcement: ((NKEnforcementDetailItem) -> Void)?
+    var onMapTappedBackground: (() -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -215,12 +222,19 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         let styleURL = context.coordinator.writeTemporaryStyleFile(
             isDark: isDarkMap,
             accentHex: routeGlowHex,
-            highContrast: highContrast
+            highContrast: highContrast,
+            showTrafficOverlay: showTrafficOverlay
         )
         let initialBounds = UIScreen.main.bounds
         let mapView = MLNMapView(frame: initialBounds, styleURL: styleURL)
         mapView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         mapView.delegate = context.coordinator
+        // Req #63 (v1.0.29): Google Maps-like zoom bounds & smooth gesture feel
+        mapView.minimumZoomLevel = 5.5
+        mapView.maximumZoomLevel = 18.2
+        mapView.decelerationRate = UIScrollView.DecelerationRate.normal.rawValue
+        mapView.allowsZooming = true
+        mapView.allowsTilting = true
         context.coordinator.attachMapView(mapView)
         context.coordinator.applyThermalAwareFrameRate(to: mapView)
         context.coordinator.observeSystemLifecycle(for: mapView)
@@ -282,11 +296,13 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             let url = context.coordinator.writeTemporaryStyleFile(
                 isDark: isDarkMap,
                 accentHex: routeGlowHex,
-                highContrast: highContrast
+                highContrast: highContrast,
+                showTrafficOverlay: showTrafficOverlay
             )
             context.coordinator.invalidateOverlayCache()
             mapView.styleURL = url
         } else {
+            context.coordinator.syncTrafficLayerVisibility(on: mapView, visible: showTrafficOverlay)
             context.coordinator.syncOverlaysIfNeeded(on: mapView)
         }
 
@@ -930,18 +946,26 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             }
         }
 
-        func writeTemporaryStyleFile(isDark: Bool, accentHex: String, highContrast: Bool) -> URL {
+        func writeTemporaryStyleFile(isDark: Bool, accentHex: String, highContrast: Bool, showTrafficOverlay: Bool) -> URL {
             lastDark = isDark
             lastGlowHex = accentHex
             lastHC = highContrast
             let data = MapStyleGenerator.makeStyleJSONData(
                 isDark: isDark,
                 accentHex: accentHex,
-                highContrast: highContrast
+                highContrast: highContrast,
+                showTrafficOverlay: showTrafficOverlay
             )
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("nknav_active_style.json")
             try? data.write(to: url, options: .atomic)
             return url
+        }
+
+        func syncTrafficLayerVisibility(on mapView: MLNMapView, visible: Bool) {
+            guard let layer = mapView.style?.layer(withIdentifier: "traffic-condition-overlay") else { return }
+            if layer.isVisible != visible {
+                layer.isVisible = visible
+            }
         }
 
         nonisolated func mapView(_ mapView: MLNMapView, didFinishLoading _: MLNStyle) {
@@ -1143,6 +1167,27 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                         width: s.width,
                         height: s.height
                     ))
+                }
+            }
+        }
+
+        // Req #63 (v1.0.29): Google Maps-like progressive pitch flattening when the user pinches/zooms out!
+        // Prevents staying awkwardly tilted at 48° while viewing an entire city or island.
+        nonisolated func mapViewRegionIsChanging(_ mapView: MLNMapView) {
+            MainActor.assumeIsolated {
+                guard !parent.isFollowingUser else { return }
+                let z = mapView.zoomLevel
+                guard z < 14.5 else { return }
+                let maxPitch: CGFloat = {
+                    if z <= 11.2 { return 0.0 }
+                    let t = (z - 11.2) / (14.5 - 11.2)
+                    let smooth = t * t * (3.0 - 2.0 * t)
+                    return CGFloat(smooth * 48.0)
+                }()
+                if mapView.camera.pitch > maxPitch + 0.8 {
+                    let adjusted = mapView.camera
+                    adjusted.pitch = maxPitch
+                    mapView.setCamera(adjusted, animated: false)
                 }
             }
         }
@@ -1703,66 +1748,69 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
         @objc func handleMapTap(_ recognizer: UITapGestureRecognizer) {
             guard recognizer.state == .ended,
-                  let mapView = recognizer.view as? MLNMapView,
-                  let callback = parent.onSelectEnforcement else {
+                  let mapView = recognizer.view as? MLNMapView else {
                 return
             }
             let pt = recognizer.location(in: mapView)
-            let hitRect = CGRect(x: pt.x - 16, y: pt.y - 16, width: 32, height: 32)
-            let features = mapView.visibleFeatures(
-                in: hitRect,
-                styleLayerIdentifiers: Set(["nk-cam-active-icon", "speed-cameras-symbol"])
-            )
-            if let feature = features.first {
-                let attrs = feature.attributes
-                let camID = (attrs["camera_id"] as? NSNumber)?.int32Value ?? 0
-                let category = UInt8(clamping: (attrs["category"] as? NSNumber)?.intValue ?? 5)
-                let camType = UInt8(clamping: (attrs["cam_type"] as? NSNumber)?.intValue ?? 0)
-                let limit = (attrs["speed_limit"] as? NSNumber)?.intValue ?? 0
-                let zoneLen = (attrs["extra_length"] as? NSNumber)?.intValue ?? 0
-                let road = (attrs["road_name"] as? String) ?? ""
-                let coord = feature.coordinate
-                let matchedAlert = parent.approachingCameras.first { alert in
-                    (camID != 0 && alert.id == camID) || Self.planarDistanceMeters(alert.coordinate, coord) <= 25.0
-                }
-                let item = NKEnforcementDetailItem(
-                    cameraID: matchedAlert?.id ?? camID,
-                    category: matchedAlert?.category ?? category,
-                    camType: matchedAlert?.camType ?? camType,
-                    speedLimitKmh: matchedAlert?.speedLimitKmh ?? limit,
-                    zoneLengthMeters: matchedAlert?.extraZoneLengthMeters ?? zoneLen,
-                    roadName: !(matchedAlert?.roadName.isEmpty ?? true) ? (matchedAlert?.roadName ?? road) : road,
-                    distanceMeters: matchedAlert?.distanceMeters,
-                    coordinate: matchedAlert?.coordinate ?? coord,
-                    techFlags: matchedAlert?.techFlags ?? 0,
-                    techItemCount: matchedAlert?.techItemCount ?? 0,
-                    techItemsText: matchedAlert?.techItemsText ?? ""
+            if let callback = parent.onSelectEnforcement {
+                let hitRect = CGRect(x: pt.x - 16, y: pt.y - 16, width: 32, height: 32)
+                let features = mapView.visibleFeatures(
+                    in: hitRect,
+                    styleLayerIdentifiers: Set(["nk-cam-active-icon", "speed-cameras-symbol"])
                 )
-                callback(item)
-                return
-            }
-
-            // Fallback screen-space hit test for approaching camera alerts
-            for alert in parent.approachingCameras {
-                let screenPt = mapView.convert(alert.coordinate, toPointTo: mapView)
-                if hypot(screenPt.x - pt.x, screenPt.y - pt.y) <= 24.0 {
+                if let feature = features.first {
+                    let attrs = feature.attributes
+                    let camID = (attrs["camera_id"] as? NSNumber)?.int32Value ?? 0
+                    let category = UInt8(clamping: (attrs["category"] as? NSNumber)?.intValue ?? 5)
+                    let camType = UInt8(clamping: (attrs["cam_type"] as? NSNumber)?.intValue ?? 0)
+                    let limit = (attrs["speed_limit"] as? NSNumber)?.intValue ?? 0
+                    let zoneLen = (attrs["extra_length"] as? NSNumber)?.intValue ?? 0
+                    let road = (attrs["road_name"] as? String) ?? ""
+                    let coord = feature.coordinate
+                    let matchedAlert = parent.approachingCameras.first { alert in
+                        (camID != 0 && alert.id == camID) || Self.planarDistanceMeters(alert.coordinate, coord) <= 25.0
+                    }
                     let item = NKEnforcementDetailItem(
-                        cameraID: alert.id,
-                        category: alert.category,
-                        camType: alert.camType,
-                        speedLimitKmh: alert.speedLimitKmh,
-                        zoneLengthMeters: alert.extraZoneLengthMeters,
-                        roadName: alert.roadName,
-                        distanceMeters: alert.distanceMeters,
-                        coordinate: alert.coordinate,
-                        techFlags: alert.techFlags,
-                        techItemCount: alert.techItemCount,
-                        techItemsText: alert.techItemsText
+                        cameraID: matchedAlert?.id ?? camID,
+                        category: matchedAlert?.category ?? category,
+                        camType: matchedAlert?.camType ?? camType,
+                        speedLimitKmh: matchedAlert?.speedLimitKmh ?? limit,
+                        zoneLengthMeters: matchedAlert?.extraZoneLengthMeters ?? zoneLen,
+                        roadName: !(matchedAlert?.roadName.isEmpty ?? true) ? (matchedAlert?.roadName ?? road) : road,
+                        distanceMeters: matchedAlert?.distanceMeters,
+                        coordinate: matchedAlert?.coordinate ?? coord,
+                        techFlags: matchedAlert?.techFlags ?? 0,
+                        techItemCount: matchedAlert?.techItemCount ?? 0,
+                        techItemsText: matchedAlert?.techItemsText ?? ""
                     )
                     callback(item)
                     return
                 }
+
+                // Fallback screen-space hit test for approaching camera alerts
+                for alert in parent.approachingCameras {
+                    let screenPt = mapView.convert(alert.coordinate, toPointTo: mapView)
+                    if hypot(screenPt.x - pt.x, screenPt.y - pt.y) <= 24.0 {
+                        let item = NKEnforcementDetailItem(
+                            cameraID: alert.id,
+                            category: alert.category,
+                            camType: alert.camType,
+                            speedLimitKmh: alert.speedLimitKmh,
+                            zoneLengthMeters: alert.extraZoneLengthMeters,
+                            roadName: alert.roadName,
+                            distanceMeters: alert.distanceMeters,
+                            coordinate: alert.coordinate,
+                            techFlags: alert.techFlags,
+                            techItemCount: alert.techItemCount,
+                            techItemsText: alert.techItemsText
+                        )
+                        callback(item)
+                        return
+                    }
+                }
             }
+            // Req #65 (v1.0.29): Tapping empty map wakes / toggles auto-hidden HUD controls!
+            parent.onMapTappedBackground?()
         }
 
         @objc func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
