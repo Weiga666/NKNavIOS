@@ -736,6 +736,7 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
     const uint32_t poly_k_style = polygons_layer.internKey("style");
     const uint32_t bnd_k_class = boundaries_layer.internKey("class");
     const uint32_t sec_k_spd = section_zones_layer.internKey("speed_limit");
+    const uint32_t sec_k_start_id = section_zones_layer.internKey("start_camera_id");
     const uint32_t road_k_class = roads_layer.internKey("class");
     const uint32_t road_k_style = roads_layer.internKey("style");
     const uint32_t road_k_rank = roads_layer.internKey("rank");
@@ -1088,7 +1089,8 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                 f_max_x >= clip_min && f_min_x <= clip_max &&
                 f_max_y >= clip_min && f_min_y <= clip_max) {
                 const std::vector<uint32_t> tags = {
-                    sec_k_spd, section_zones_layer.internInt(static_cast<int64_t>(corr.speed_limit_kmh))
+                    sec_k_spd, section_zones_layer.internInt(static_cast<int64_t>(corr.speed_limit_kmh)),
+                    sec_k_start_id, section_zones_layer.internInt(static_cast<int64_t>(corr.start_camera_id))
                 };
                 section_zones_layer.addClippedLineStringFeature(pts, clip_min, clip_max, tags);
             }

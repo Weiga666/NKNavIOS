@@ -270,14 +270,38 @@ private struct TopSpeedAndLimitClusterView: View {
                 }
 
                 VStack(alignment: .center, spacing: 0) {
-                    Text("\(roundedAvg)")
-                        .font(.system(size: (compact ? 20 : 24) * btnScale, weight: .black, design: .rounded).monospacedDigit())
-                        .foregroundStyle(avgColor)
-                    Text("均速")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.secondary)
+                    if let recExact = zone.recommendedExactSpeedKmh ?? (zone.speedLimitKmh > 0 ? zone.speedLimitKmh : nil) {
+                        let recColor: Color = {
+                            if zone.speedLimitKmh > 0 && recExact < zone.speedLimitKmh {
+                                return isOverGrace ? .red : .orange
+                            }
+                            return .cyan
+                        }()
+                        HStack(spacing: 1) {
+                            Text("\(roundedAvg)")
+                                .foregroundStyle(avgColor)
+                            Text("/")
+                                .foregroundStyle(.secondary)
+                            Text("\(recExact)")
+                                .foregroundStyle(recColor)
+                        }
+                        .font(.system(size: (compact ? 17 : 20) * btnScale, weight: .black, design: .rounded).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+
+                        Text("均速/建議")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("\(roundedAvg)")
+                            .font(.system(size: (compact ? 20 : 24) * btnScale, weight: .black, design: .rounded).monospacedDigit())
+                            .foregroundStyle(avgColor)
+                        Text("均速")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .frame(minWidth: (compact ? 48 : 58) * btnScale)
+                .frame(minWidth: (compact ? 54 : 66) * btnScale)
             }
             .contentShape(Rectangle())
         }
@@ -609,15 +633,6 @@ private struct TopSectionSpeedLeftTimerRow: View {
                 Text("餘 \(NavigationHUDView.formatDistance(zone.remainingMeters))")
                     .font(.caption.weight(.bold).monospacedDigit())
                     .foregroundStyle(theme.routeGlowColor)
-                if let targetKmh = zone.recommendedTargetSpeedKmh {
-                    Text("降速≤\(targetKmh)")
-                        .font(.caption2.weight(.black).monospacedDigit())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.red.opacity(0.88), in: Capsule())
-                        .foregroundStyle(.white)
-                        .fixedSize()
-                }
             }
             .lineLimit(1)
             .contentShape(Rectangle())

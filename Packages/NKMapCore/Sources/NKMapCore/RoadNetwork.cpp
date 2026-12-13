@@ -963,6 +963,7 @@ void RoadNetwork::buildSectionSpeedCorridors() {
         }
         if (corr.polyline.size() >= 2) {
             const uint16_t clamped_len = static_cast<uint16_t>(std::clamp(real_len, 50.0, 65000.0));
+            corr.start_camera_id = start_cam.camera_id;
             corr.length_m = clamped_len;
             start_cam.zone_length_m = clamped_len;
             if (end_cam_ptr != nullptr) {

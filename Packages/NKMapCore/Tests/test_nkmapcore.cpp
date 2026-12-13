@@ -1567,6 +1567,86 @@ int main(int argc, char** argv) {
                   << ", night=" << night_tile_stats.traffic_features << "\n";
     }
 
+    // ------------------------------------------------------------------------
+    // 26. v1.0.30 Section Speed Active Corridor ID (Req #70) & Straight-Road Trap Lane Guidance (Bug #94)
+    // ------------------------------------------------------------------------
+    {
+        std::cout << "[26] v1.0.30 Active Section Corridor ID & Straight-Road Trap Lane Guidance:\n";
+        const auto& net = ctx.roadNetwork();
+        const auto& corridors = net.sectionCorridors();
+        CHECK_MSG(!corridors.empty(), "Expected traced section speed corridors!");
+        size_t valid_cam_ids = 0;
+        for (const auto& c : corridors) {
+            if (c.start_camera_id > 0) ++valid_cam_ids;
+        }
+        CHECK_MSG(valid_cam_ids == corridors.size(), "Every SectionSpeedCorridor must carry start_camera_id > 0!");
+
+        // Encode the tile containing the first corridor midpoint and verify MVT embeds "start_camera_id"
+        bool mvt_has_start_cam_key = false;
+        if (!corridors.empty() && !corridors[0].polyline.empty()) {
+            const auto& mid = corridors[0].polyline[corridors[0].polyline.size() / 2];
+            const auto wgs = GeoProjection::twd97ToWgs84(mid.x, mid.y);
+            const double lat_rad = wgs.lat * 3.14159265358979323846 / 180.0;
+            const double n = static_cast<double>(1 << 14);
+            const int32_t tx = static_cast<int32_t>(std::floor((wgs.lon + 180.0) / 360.0 * n));
+            const int32_t ty = static_cast<int32_t>(std::floor((1.0 - std::log(std::tan(lat_rad) + 1.0 / std::cos(lat_rad)) / 3.14159265358979323846) / 2.0 * n));
+            const auto mvt_bytes = ctx.tileEncoder().encodeTile(14, tx, ty, nullptr, 4096, &ctx.speedCameras(), &ctx.roadNetwork());
+            const std::string mvt_str(reinterpret_cast<const char*>(mvt_bytes.data()), mvt_bytes.size());
+            mvt_has_start_cam_key = (mvt_str.find("start_camera_id") != std::string::npos);
+        }
+        CHECK_MSG(mvt_has_start_cam_key, "MVT section_zones layer must emit 'start_camera_id' tag for active corridor highlighting!");
+
+        // Bug #94: Straight urban boulevard route (Taipei Zhongxiao E Rd / Nanjing E Rd) must emit
+        // straight-road Continue (900003) lane guidance at intersections with genuine left/right turn-only trap lanes!
+        RouteOptions car_opts{};
+        car_opts.vehicle = VehicleType::Car;
+        const auto r_zx = ctx.calculateRoute({121.5220, 25.0445}, {121.5680, 25.0410}, car_opts);
+        const auto r_nj = ctx.calculateRoute({121.5225, 25.0522}, {121.5675, 25.0512}, car_opts);
+        CHECK_MSG(r_zx.success && r_nj.success, "Straight Taipei arterial routes failed!");
+        size_t trap_step_count = 0;
+        bool all_traps_genuine = true;
+        bool no_pre_turn_collision = true;
+        auto inspectRoute = [&](const RouteResult& r) {
+            for (size_t si = 0; si < r.steps.size(); ++si) {
+                const auto& st = r.steps[si];
+                if (st.maneuver == ManeuverType::Continue && st.voice_semantic_code == 900003u &&
+                    st.junction_image_name.empty() && st.lane_count >= 2u && st.recommended_lane_mask != 0u) {
+                    ++trap_step_count;
+                    bool has_rec_straight = false;
+                    bool has_excl_turn_only = false;
+                    for (uint8_t k = 0; k < st.lane_count && k < st.lane_arrow_masks.size(); ++k) {
+                        const uint16_t a = st.lane_arrow_masks[k];
+                        const bool rec = ((st.recommended_lane_mask & static_cast<uint8_t>(1u << k)) != 0u);
+                        if (rec && (a & 0x02u) != 0u) has_rec_straight = true;
+                        if (!rec && (a & 0x02u) == 0u && (a & (0x20u | 0x08u | 0x80u)) != 0u) has_excl_turn_only = true;
+                    }
+                    if (!has_rec_straight || !has_excl_turn_only) all_traps_genuine = false;
+                    double dist_to_next = st.distance_m;
+                    for (size_t sj = si + 1; sj < r.steps.size(); ++sj) {
+                        const auto& ns = r.steps[sj];
+                        if (ns.maneuver == ManeuverType::Continue && ns.voice_semantic_code == 900003u && ns.lane_count < 2u) {
+                            dist_to_next += ns.distance_m;
+                        } else {
+                            break;
+                        }
+                    }
+                    if (dist_to_next < 109.0) no_pre_turn_collision = false;
+                }
+            }
+        };
+        inspectRoute(r_zx);
+        inspectRoute(r_nj);
+        CHECK_MSG(trap_step_count > 0, "Expected at least one straight-road trap-lane Continue step on Taipei arterials!");
+        CHECK_MSG(all_traps_genuine, "Every emitted straight-road trap-lane step must have a genuine turn-only excluded lane!");
+        CHECK_MSG(no_pre_turn_collision, "No straight-road trap-lane step may sit < 110m before an upcoming turn!");
+
+        std::cout << "    - [Req #70] Section corridors with start_camera_id=" << valid_cam_ids << "/" << corridors.size()
+                  << ", MVT tag=" << (mvt_has_start_cam_key ? "YES" : "NO") << "\n"
+                  << "    - [Bug #94] Straight-road trap-lane steps=" << trap_step_count
+                  << ", all_genuine=" << (all_traps_genuine ? "YES" : "NO")
+                  << ", no_pre_turn_collision=" << (no_pre_turn_collision ? "YES" : "NO") << "\n";
+    }
+
     std::cout << "\n================================================================\n";
     if (g_failures == 0) {
         std::cout << " ALL STAGE 2-4 TESTS PASSED (0 failures)!\n";

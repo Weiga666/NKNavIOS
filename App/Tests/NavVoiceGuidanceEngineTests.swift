@@ -294,6 +294,62 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(engine.state, .arrived)
     }
 
+    /// Bug #94 (v1.0.30): Straight-road turn-only trap lane step emits ONE crisp lane-keep prompt
+    /// (skips P4 & P3, never speaks "繼續行駛 500 公尺後，繼續行駛", and never chains onto turns).
+    func testStraightRoadTrapLaneKeepAdvisory() {
+        let straightTrap = NKVoiceGuidanceStep(
+            routeStepIndex: 1,
+            polylineVertexIndex: 20,
+            distanceFromPrevMeters: 600,
+            category: .rampOrHighway,
+            isDestination: false,
+            destinationSide: .ahead,
+            atSignal: false,
+            isFirstIntersectionAfterSignal: false,
+            roundaboutExitNumber: 0,
+            isRoundaboutExit: false,
+            roadFRC: 4,
+            actionSlotID: 900003,
+            actionText: "繼續行駛",
+            laneSlotID: 800203,
+            laneText: "請行駛右側兩車道",
+            laneEntrySlotID: nil,
+            laneEntryText: nil,
+            isStraightLaneKeep: true
+        )
+        let nextTurn = makeStep(routeIdx: 2, distFromPrev: 500, atSignal: true, actionSlot: 900001, actionText: "右轉")
+
+        var eng = NavVoiceGuidanceEngine()
+        eng.reset(steps: [straightTrap, nextTurn], initialSpeedKmh: 50.0)
+
+        // At 500m away: must stay silent (no P4 "繼續行駛 500 公尺後，繼續行駛"!)
+        let emFar = eng.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { _ in 500.0 },
+            currentRouteStepIndex: 1,
+            trafficLightsAheadCount: { _ in 1 }
+        )
+        XCTAssertNil(emFar)
+        XCTAssertEqual(eng.state, .preManeuver)
+
+        // At 150m away (inside 130~260m early lane-change window): emits single crisp lane advisory!
+        let emTrap = eng.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { _ in 150.0 },
+            currentRouteStepIndex: 1,
+            trafficLightsAheadCount: { _ in 1 }
+        )
+        XCTAssertEqual(emTrap?.priority, .p3Preview)
+        XCTAssertEqual(emTrap?.renderedDefaultText, "請行駛右側兩車道，繼續行駛")
+        XCTAssertEqual(eng.state, .waitComplete)
+
+        // At 60m away: must NOT repeat!
+        let emDup = eng.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { _ in 60.0 },
+            currentRouteStepIndex: 1,
+            trafficLightsAheadCount: { _ in 1 }
+        )
+        XCTAssertNil(emDup)
+    }
+
     /// Bug #69 & Req #22: Roundabout exit numbering + exit announcement & dual-signal spacing gating.
     func testRoundaboutAndDualSignalSpacingV17() {
         // Bug #69: Enter roundabout -> 2nd exit -> slow lane

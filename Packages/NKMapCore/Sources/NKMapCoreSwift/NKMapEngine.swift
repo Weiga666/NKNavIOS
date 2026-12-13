@@ -513,9 +513,11 @@ public struct NKSectionSpeedZoneState: Sendable, Equatable {
     public var elapsedSeconds: Double
     public var averageSpeedKmh: Double
     public var remainingMeters: Double
-    /// v1.0.24 (Req #53): When average speed exceeds limit + tolerance, floored multiple-of-10 km/h
-    /// target speed needed over the remaining corridor to bring final average back within legal limit.
+    /// v1.0.24 (Req #53) + v1.0.30 (Req #68): When average speed exceeds limit + tolerance, floored multiple-of-10 km/h
+    /// target speed (capped at `speedLimitKmh`) used for voice TTS overspeed recovery alerts.
     public var recommendedTargetSpeedKmh: Int?
+    /// v1.0.30 (Req #69): Exact integer recommended speed (km/h, capped at `speedLimitKmh`) shown as `均速/建議` on HUD.
+    public var recommendedExactSpeedKmh: Int?
     public let latitude: Double
     public let longitude: Double
 
@@ -534,6 +536,7 @@ public struct NKSectionSpeedZoneState: Sendable, Equatable {
         averageSpeedKmh: Double,
         remainingMeters: Double,
         recommendedTargetSpeedKmh: Int? = nil,
+        recommendedExactSpeedKmh: Int? = nil,
         coordinate: CLLocationCoordinate2D
     ) {
         self.startCameraID = startCameraID
@@ -546,6 +549,7 @@ public struct NKSectionSpeedZoneState: Sendable, Equatable {
         self.averageSpeedKmh = averageSpeedKmh
         self.remainingMeters = remainingMeters
         self.recommendedTargetSpeedKmh = recommendedTargetSpeedKmh
+        self.recommendedExactSpeedKmh = recommendedExactSpeedKmh
         self.latitude = coordinate.latitude
         self.longitude = coordinate.longitude
     }

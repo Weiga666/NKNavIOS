@@ -494,11 +494,13 @@ inline StepLaneGuidance computeStepLaneGuidance(
     bool has_fork,
     bool has_junction_img,
     uint32_t vcode,
-    VehicleType vt) {
+    VehicleType vt,
+    bool allow_straight_trap = false) {
     if (step_idx == 0 || step_idx >= state_seq.size()) return {};
     if (mtype == ManeuverType::Depart || mtype == ManeuverType::Arrive) return {};
-    // Suppress on generic straight continuation unless there is a multi-branch fork or junction diagram
-    if (mtype == ManeuverType::Continue && !has_fork && !has_junction_img && vcode == 900003u) {
+    // Suppress on generic straight continuation unless there is a multi-branch fork, junction diagram,
+    // or explicit straight-road turn-only trap-lane evaluation (Bug #94, v1.0.30).
+    if (mtype == ManeuverType::Continue && !has_fork && !has_junction_img && !allow_straight_trap && vcode == 900003u) {
         return {};
     }
 
@@ -575,6 +577,40 @@ inline StepLaneGuidance computeStepLaneGuidance(
     }
 
     return {lg.lane_count, mask, std::move(arrows)};
+}
+
+// Bug #94 (v1.0.30): Returns true iff `lg` represents a genuine straight-road turn-only trap lane
+// (at least one recommended lane goes straight AND at least one excluded non-prohibited lane is strictly
+// left-turn-only / right-turn-only / U-turn-only with no straight arrow).
+inline bool isGenuineStraightLaneTrap(
+    const StepLaneGuidance& lg,
+    const CompactLink& prev_cl,
+    VehicleType vt) {
+    if (lg.lane_count < 2u || lg.recommended_mask == 0u) return false;
+    const uint8_t full_mask = static_cast<uint8_t>((1u << lg.lane_count) - 1u);
+    if ((lg.recommended_mask & full_mask) == full_mask) return false;
+
+    bool has_rec_straight = false;
+    bool has_trap_turn_only = false;
+    for (uint8_t k = 0; k < lg.lane_count; ++k) {
+        const uint16_t arrow = (k < lg.arrow_masks.size()) ? lg.arrow_masks[k] : uint16_t(0x02u);
+        const bool rec = ((lg.recommended_mask & static_cast<uint8_t>(1u << k)) != 0u);
+        if (rec) {
+            if ((arrow & 0x02u) != 0u) {
+                has_rec_straight = true;
+            }
+        } else {
+            // On 3+ lane urban roads, lane 0 is already prohibited for white-plate scooters;
+            // only treat lane 0 as a fresh trap on 2-lane roads or for cars/heavy motorcycles.
+            if (vt == VehicleType::Scooter && lg.lane_count >= 3u && prev_cl.frc >= 2u && k == 0u) {
+                continue;
+            }
+            if ((arrow & 0x02u) == 0u && (arrow & (0x20u | 0x08u | 0x80u)) != 0u) {
+                has_trap_turn_only = true;
+            }
+        }
+    }
+    return has_rec_straight && has_trap_turn_only;
 }
 
 } // namespace
@@ -1307,6 +1343,10 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
     double dist_since_last_tl = 1e9;
     int unsig_intersections_since_tl = 0;
     double last_counted_unsig_dist = -1e9;
+    // Bug #94 (v1.0.30): Cumulative distance & anti-spam cooldown for straight-road turn-only trap lanes
+    double route_cum_dist = 0.0;
+    double last_straight_trap_dist = -1e9;
+    uint16_t last_straight_trap_sig = 0u;
 
     for (size_t i = 0; i < n_links; ++i) {
         const uint32_t st = state_seq[i];
@@ -1317,6 +1357,8 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         const uint32_t step_vtx_idx = link_start_vtx[i];
         const double seg_dist = link_seg_dist[i];
         const double seg_dur = link_seg_dur[i];
+        const double cur_link_start_dist = route_cum_dist;
+        route_cum_dist += seg_dist;
 
         const bool is_hook = (opts.vehicle == VehicleType::Scooter) &&
                              net_.hasHookTurn(cl.mesh_id, cl.local_link_id, forward_se);
@@ -1562,6 +1604,32 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             }
         };
 
+        // Bug #94 (v1.0.30): Detect straight-road intersections where LaneCon.dbz turns an inner/outer lane
+        // into a pure left-turn-only or right-turn-only trap lane so drivers receive timely lane guidance!
+        bool straight_lane_trap = false;
+        StepLaneGuidance precomputed_trap_lg{};
+        if (i > 0 && !inside_roundabout && !skip_dup_turn &&
+            !significant_turn && !is_hook && !entered_tunnel && !entered_ramp &&
+            !entered_roundabout && !exited_roundabout && !entered_freeway && !exited_freeway &&
+            !entered_expressway && !exited_expressway && !switched_fast_slow &&
+            fork_side == 0 && junc_img.empty() &&
+            cur_link_start_dist >= 35.0 &&
+            prev_cl.frc >= 1u && prev_cl.frc <= 6u && !prev_cl.isRamp() && !cl.isRamp() &&
+            std::abs(delta) < 30.0) {
+            auto cand_lg = computeStepLaneGuidance(
+                net_, state_seq, i, ManeuverType::Continue, false, false, false, 900003u, opts.vehicle, true);
+            if (isGenuineStraightLaneTrap(cand_lg, prev_cl, opts.vehicle)) {
+                const uint16_t sig = static_cast<uint16_t>(
+                    (static_cast<uint16_t>(cand_lg.lane_count) << 8) | cand_lg.recommended_mask);
+                const double since_last = cur_link_start_dist - last_straight_trap_dist;
+                if ((sig != last_straight_trap_sig && since_last >= 120.0) ||
+                    (sig == last_straight_trap_sig && since_last >= 420.0)) {
+                    straight_lane_trap = true;
+                    precomputed_trap_lg = std::move(cand_lg);
+                }
+            }
+        }
+
         if (i == 0) {
             cur_rname = rname;
             RouteStep dep_step{};
@@ -1582,7 +1650,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                    (significant_turn || is_hook || entered_tunnel || entered_ramp ||
                     entered_roundabout || exited_roundabout || entered_freeway || exited_freeway ||
                     entered_expressway || exited_expressway || switched_fast_slow ||
-                    fork_side != 0 || !junc_img.empty() || name_changed)) {
+                    fork_side != 0 || !junc_img.empty() || name_changed || straight_lane_trap)) {
             ManeuverType mtype = ManeuverType::Continue;
             uint32_t vcode = 900003u; // 請直行 (silent continuation)
             uint8_t rb_exit_num = 0;
@@ -1919,8 +1987,39 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                                         : step_vtx_idx;
             }
             if (!display_rname.empty()) cur_rname = display_rname;
-            auto step_lg = computeStepLaneGuidance(
-                net_, state_seq, i, mtype, is_hook, has_fork, !junc_img.empty(), vcode, opts.vehicle);
+            StepLaneGuidance step_lg{};
+            if (straight_lane_trap && mtype == ManeuverType::Continue && vcode == 900003u) {
+                step_lg = std::move(precomputed_trap_lg);
+            } else {
+                const bool check_name_change_trap = (mtype == ManeuverType::Continue && vcode == 900003u &&
+                                                     !has_fork && junc_img.empty() &&
+                                                     cur_link_start_dist >= 35.0 &&
+                                                     prev_cl.frc >= 1u && prev_cl.frc <= 6u &&
+                                                     !prev_cl.isRamp() && !cl.isRamp() && std::abs(delta) < 30.0);
+                step_lg = computeStepLaneGuidance(
+                    net_, state_seq, i, mtype, is_hook, has_fork, !junc_img.empty(), vcode, opts.vehicle,
+                    check_name_change_trap);
+                if (check_name_change_trap) {
+                    if (isGenuineStraightLaneTrap(step_lg, prev_cl, opts.vehicle)) {
+                        const uint16_t sig = static_cast<uint16_t>(
+                            (static_cast<uint16_t>(step_lg.lane_count) << 8) | step_lg.recommended_mask);
+                        const double since_last = cur_link_start_dist - last_straight_trap_dist;
+                        if (!((sig != last_straight_trap_sig && since_last >= 120.0) ||
+                              (sig == last_straight_trap_sig && since_last >= 420.0))) {
+                            step_lg = {};
+                        }
+                    } else {
+                        step_lg = {};
+                    }
+                }
+            }
+            if (mtype == ManeuverType::Continue && vcode == 900003u &&
+                junc_img.empty() && !has_fork &&
+                step_lg.lane_count >= 2u && step_lg.recommended_mask != 0u) {
+                last_straight_trap_dist = cur_link_start_dist;
+                last_straight_trap_sig = static_cast<uint16_t>(
+                    (static_cast<uint16_t>(step_lg.lane_count) << 8) | step_lg.recommended_mask);
+            }
             const uint8_t step_lanes = step_lg.lane_count;
             const uint8_t step_lane_mask = step_lg.recommended_mask;
             // Bug #88 (v1.0.24) + Bug #90 (v1.0.26) Fix: Promote silent `Continue (900003)` at official Entryinfo.dat
@@ -1976,6 +2075,38 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             res.steps.back().distance_m += seg_dist;
             res.steps.back().duration_sec += seg_dur;
             advanceSignalTracking();
+        }
+    }
+
+    // Bug #94 (v1.0.30) Post-Pass Cleanup: Suppress any straight-road trap-lane Continue step that lies
+    // < 110m before the next actionable maneuver (or destination), since the upcoming turn already has its own lane guidance!
+    if (res.steps.size() >= 2u) {
+        size_t k = 1u;
+        while (k < res.steps.size()) {
+            const auto& s = res.steps[k];
+            const bool is_straight_trap_step = (s.maneuver == ManeuverType::Continue &&
+                                                s.voice_semantic_code == 900003u &&
+                                                s.junction_image_name.empty() &&
+                                                s.lane_count >= 2u &&
+                                                s.recommended_lane_mask != 0u);
+            if (is_straight_trap_step) {
+                double dist_to_next_action = s.distance_m;
+                for (size_t j = k + 1u; j < res.steps.size(); ++j) {
+                    const auto& sj = res.steps[j];
+                    const bool is_silent_cont = (sj.maneuver == ManeuverType::Continue &&
+                                                 sj.voice_semantic_code == 900003u &&
+                                                 sj.lane_count < 2u);
+                    if (!is_silent_cont) break;
+                    dist_to_next_action += sj.distance_m;
+                }
+                if (dist_to_next_action < 110.0) {
+                    res.steps[k - 1u].distance_m += s.distance_m;
+                    res.steps[k - 1u].duration_sec += s.duration_sec;
+                    res.steps.erase(res.steps.begin() + static_cast<std::ptrdiff_t>(k));
+                    continue;
+                }
+            }
+            ++k;
         }
     }
 

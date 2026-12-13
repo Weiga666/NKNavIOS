@@ -41,6 +41,7 @@ public struct NKMapLibreView: View {
     public let destinationTitle: String?
     public let waypointCoordinates: [CLLocationCoordinate2D]
     public let approachingCameras: [NKSpeedCameraAlert]
+    public let activeSectionStartCameraID: Int32?
     public let isRoutePreviewMode: Bool
     public let alternativeRoutePolylines: [[CLLocationCoordinate2D]]
     public let previewFitBoundsTrigger: Int
@@ -68,6 +69,7 @@ public struct NKMapLibreView: View {
         destinationTitle: String? = nil,
         waypointCoordinates: [CLLocationCoordinate2D] = [],
         approachingCameras: [NKSpeedCameraAlert] = [],
+        activeSectionStartCameraID: Int32? = nil,
         isRoutePreviewMode: Bool = false,
         alternativeRoutePolylines: [[CLLocationCoordinate2D]] = [],
         previewFitBoundsTrigger: Int = 0,
@@ -94,6 +96,7 @@ public struct NKMapLibreView: View {
         self.destinationTitle = destinationTitle
         self.waypointCoordinates = waypointCoordinates
         self.approachingCameras = approachingCameras
+        self.activeSectionStartCameraID = activeSectionStartCameraID
         self.isRoutePreviewMode = isRoutePreviewMode
         self.alternativeRoutePolylines = alternativeRoutePolylines
         self.previewFitBoundsTrigger = previewFitBoundsTrigger
@@ -124,6 +127,7 @@ public struct NKMapLibreView: View {
             destinationTitle: destinationTitle,
             waypointCoordinates: waypointCoordinates,
             approachingCameras: approachingCameras,
+            activeSectionStartCameraID: activeSectionStartCameraID,
             isRoutePreviewMode: isRoutePreviewMode,
             alternativeRoutePolylines: alternativeRoutePolylines,
             previewFitBoundsTrigger: previewFitBoundsTrigger,
@@ -200,6 +204,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
     let destinationTitle: String?
     let waypointCoordinates: [CLLocationCoordinate2D]
     let approachingCameras: [NKSpeedCameraAlert]
+    let activeSectionStartCameraID: Int32?
     let isRoutePreviewMode: Bool
     let alternativeRoutePolylines: [[CLLocationCoordinate2D]]
     let previewFitBoundsTrigger: Int
@@ -303,6 +308,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             mapView.styleURL = url
         } else {
             context.coordinator.syncTrafficLayerVisibility(on: mapView, visible: showTrafficOverlay)
+            context.coordinator.syncActiveSectionZoneHighlight(on: mapView, activeStartCamID: activeSectionStartCameraID)
             context.coordinator.syncOverlaysIfNeeded(on: mapView)
         }
 
@@ -367,6 +373,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         private var renderedDestinationLon: Double?
         private var renderedWaypointSignature: Int = -1
         private var renderedCameraIDs: [Int32] = []
+        private var lastActiveSectionStartCameraID: Int32? = nil
+        private var hasSyncedActiveSectionStyle: Bool = false
         private var renderedAltRouteSignature: Int = -1
         private var renderedWasPreviewMode: Bool = false
         private var lastAppliedPreviewFitTrigger: Int = -1
@@ -413,6 +421,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             renderedDestinationLon = nil
             renderedWaypointSignature = -1
             renderedCameraIDs = []
+            lastActiveSectionStartCameraID = nil
+            hasSyncedActiveSectionStyle = false
             renderedAltRouteSignature = -1
             renderedWasPreviewMode = false
             lastRenderedPuckCoord = kCLLocationCoordinate2DInvalid
@@ -968,6 +978,48 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             }
         }
 
+        /// v1.0.30 (Req #70): Highlight the currently traversed Section Speed corridor in brighter vivid purple
+        /// while keeping all other section speed corridors in subdued deep purple!
+        func syncActiveSectionZoneHighlight(on mapView: MLNMapView, activeStartCamID: Int32?, force: Bool = false) {
+            guard let style = mapView.style else { return }
+            guard force || !hasSyncedActiveSectionStyle || lastActiveSectionStartCameraID != activeStartCamID else {
+                return
+            }
+            hasSyncedActiveSectionStyle = true
+            lastActiveSectionStartCameraID = activeStartCamID
+
+            let isDark = parent.isDarkMap
+            let baseCore = UIColor(Color(hex: isDark ? "#5B21B6" : "#6D28D9"))
+            let baseCasing = UIColor(Color(hex: isDark ? "#2E1065" : "#4C1D95"))
+            let activeCore = UIColor(Color(hex: isDark ? "#C084FC" : "#A855F7"))
+            let activeCasing = UIColor(Color(hex: isDark ? "#7E22CE" : "#6B21A8"))
+
+            if let coreLayer = style.layer(withIdentifier: "section-zones-road-color") as? MLNLineStyleLayer {
+                if let activeID = activeStartCamID, activeID > 0 {
+                    let pred = NSPredicate(format: "start_camera_id == %@", NSNumber(value: activeID))
+                    coreLayer.lineColor = NSExpression(
+                        forConditional: pred,
+                        trueExpression: NSExpression(forConstantValue: activeCore),
+                        falseExpression: NSExpression(forConstantValue: baseCore)
+                    )
+                } else {
+                    coreLayer.lineColor = NSExpression(forConstantValue: baseCore)
+                }
+            }
+            if let casingLayer = style.layer(withIdentifier: "section-zones-road-casing") as? MLNLineStyleLayer {
+                if let activeID = activeStartCamID, activeID > 0 {
+                    let pred = NSPredicate(format: "start_camera_id == %@", NSNumber(value: activeID))
+                    casingLayer.lineColor = NSExpression(
+                        forConditional: pred,
+                        trueExpression: NSExpression(forConstantValue: activeCasing),
+                        falseExpression: NSExpression(forConstantValue: baseCasing)
+                    )
+                } else {
+                    casingLayer.lineColor = NSExpression(forConstantValue: baseCasing)
+                }
+            }
+        }
+
         nonisolated func mapView(_ mapView: MLNMapView, didFinishLoading _: MLNStyle) {
             MainActor.assumeIsolated {
                 if let loadedStyle = mapView.style {
@@ -975,6 +1027,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 }
                 invalidateOverlayCache()
                 applyThermalAwareFrameRate(to: mapView)
+                syncActiveSectionZoneHighlight(on: mapView, activeStartCamID: parent.activeSectionStartCameraID, force: true)
                 syncOverlaysIfNeeded(on: mapView, force: true)
                 if parent.isFollowingUser && !isPausedForBackground &&
                    CLLocationCoordinate2DIsValid(parent.userCoordinate) &&

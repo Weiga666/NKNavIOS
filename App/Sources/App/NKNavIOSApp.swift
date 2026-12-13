@@ -136,6 +136,7 @@ private struct NKMapCanvasContainerView: View {
             destinationTitle: nav.destinationName,
             waypointCoordinates: nav.waypoints.map(\.coordinate),
             approachingCameras: nav.approachingCameras,
+            activeSectionStartCameraID: nav.activeSectionSpeedZone?.startCameraID,
             isRoutePreviewMode: nav.driveMode == .routePreview,
             alternativeRoutePolylines: nav.alternativePreviewRoutePolylines,
             previewFitBoundsTrigger: nav.previewFitBoundsTrigger,

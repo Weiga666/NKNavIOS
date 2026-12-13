@@ -86,11 +86,53 @@ public struct NKVoiceGuidanceStep: Sendable, Equatable {
     public let laneText: String?
     public let laneEntrySlotID: UInt32?
     public let laneEntryText: String?
+    /// Bug #94 (v1.0.30): Straight-through intersection where an excluded lane is turn-only (left/right trap lane).
+    public let isStraightLaneKeep: Bool
 
     // Irreversible monotonic flags (only reset upon route creation / reroute)
     public var previewAnnounced: Bool = false
     public var preAnnounced: Bool = false
     public var postAnnounced: Bool = false
+
+    public init(
+        routeStepIndex: Int,
+        polylineVertexIndex: Int,
+        distanceFromPrevMeters: Double,
+        category: NKManeuverCategory,
+        isDestination: Bool,
+        destinationSide: NKDestinationSide,
+        atSignal: Bool,
+        isFirstIntersectionAfterSignal: Bool,
+        roundaboutExitNumber: UInt8,
+        isRoundaboutExit: Bool,
+        roadFRC: UInt8,
+        actionSlotID: UInt32,
+        actionText: String,
+        laneSlotID: UInt32?,
+        laneText: String?,
+        laneEntrySlotID: UInt32?,
+        laneEntryText: String?,
+        isStraightLaneKeep: Bool = false
+    ) {
+        self.routeStepIndex = routeStepIndex
+        self.polylineVertexIndex = polylineVertexIndex
+        self.distanceFromPrevMeters = distanceFromPrevMeters
+        self.category = category
+        self.isDestination = isDestination
+        self.destinationSide = destinationSide
+        self.atSignal = atSignal
+        self.isFirstIntersectionAfterSignal = isFirstIntersectionAfterSignal
+        self.roundaboutExitNumber = roundaboutExitNumber
+        self.isRoundaboutExit = isRoundaboutExit
+        self.roadFRC = roadFRC
+        self.actionSlotID = actionSlotID
+        self.actionText = actionText
+        self.laneSlotID = laneSlotID
+        self.laneText = laneText
+        self.laneEntrySlotID = laneEntrySlotID
+        self.laneEntryText = laneEntryText
+        self.isStraightLaneKeep = isStraightLaneKeep
+    }
 }
 
 /// Spec-faithful Navigation Voice Guidance State Machine:
@@ -181,7 +223,10 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
         for (idx, st) in route.steps.enumerated() {
             if st.maneuver == .depart { continue }
-            if st.maneuver != .arrive && st.voiceSemanticCode == 900003 { continue }
+            let laneInfo = laneTokenInfo(laneCount: st.laneCount, mask: st.recommendedLaneMask)
+            // Bug #94 (v1.0.30): Retain straight Continue steps carrying genuine turn-only trap lane guidance!
+            let isStraightLaneKeep = (st.maneuver == .straight && st.voiceSemanticCode == 900003 && laneInfo != nil)
+            if st.maneuver != .arrive && st.voiceSemanticCode == 900003 && !isStraightLaneKeep { continue }
 
             let vtx = min(max(0, st.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
             let distFromStart: Double
@@ -193,14 +238,17 @@ public struct NavVoiceGuidanceEngine: Sendable {
             let segFromPrev = max(0.0, distFromStart - prevCumDistFromStart)
             prevCumDistFromStart = distFromStart
 
-            let category = classifyCategory(maneuver: st.maneuver, voiceCode: st.voiceSemanticCode)
+            let category: NKManeuverCategory = isStraightLaneKeep
+                ? .rampOrHighway
+                : classifyCategory(maneuver: st.maneuver, voiceCode: st.voiceSemanticCode)
             let isDest = (category == .destination)
             // Item #7 (v1.0.20) Fix: Trust C++ `st.hasTrafficLight` directly (which checks ACTUAL incoming link `prev_cl`,
             // NOT `route.steps[idx - 1]` which could be a viaduct exit 500m ago!) so surface signals NEVER drop "在紅綠燈"!
-            let atSignal = !isDest && st.hasTrafficLight && category != .facilityOrSpecial
+            let atSignal = !isDest && !isStraightLaneKeep && st.hasTrafficLight && category != .facilityOrSpecial
 
-            let (actionSlot, actionText) = actionTokenInfo(for: st)
-            let laneInfo = laneTokenInfo(laneCount: st.laneCount, mask: st.recommendedLaneMask)
+            let (actionSlot, actionText) = isStraightLaneKeep
+                ? (UInt32(900003), "繼續行駛")
+                : actionTokenInfo(for: st)
             let laneEntry: (UInt32, String)? = {
                 if st.entersFastLane { return (500504, "進入快車道") }
                 if st.entersSlowLane { return (500505, "進入慢車道") }
@@ -215,7 +263,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 isDestination: isDest,
                 destinationSide: isDest ? destSide : .ahead,
                 atSignal: atSignal,
-                isFirstIntersectionAfterSignal: !atSignal && st.isFirstIntersectionAfterSignal && category == .intersectionTurn,
+                isFirstIntersectionAfterSignal: !atSignal && !isStraightLaneKeep && st.isFirstIntersectionAfterSignal && category == .intersectionTurn,
                 roundaboutExitNumber: st.roundaboutExitNumber,
                 isRoundaboutExit: st.isRoundaboutExit,
                 roadFRC: st.roadFRC,
@@ -224,7 +272,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 laneSlotID: laneInfo?.0,
                 laneText: laneInfo?.1,
                 laneEntrySlotID: laneEntry?.0,
-                laneEntryText: laneEntry?.1
+                laneEntryText: laneEntry?.1,
+                isStraightLaneKeep: isStraightLaneKeep
             ))
         }
         return result
@@ -330,6 +379,12 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
             switch state {
             case .initCheck:
+                // Bug #94 (v1.0.30): Straight lane-keep steps NEVER speak P4/P3; wait cleanly for a single crisp lane advisory!
+                if step.isStraightLaneKeep {
+                    steps[activeIndex].previewAnnounced = true
+                    state = .preManeuver
+                    continue
+                }
                 // Req #62 (v1.0.28): Tightened INIT_CHECK routing to prevent noisy P4/P3 on short initial legs:
                 // - rem < D_preview(v): skip P4 & P3, go directly to PRE_MANEUVER (immediately fires P2 if rem <= D_pre(v))
                 // - D_preview(v) <= rem < D_preview(v) + D_buffer: skip departure P4, go directly to PREVIEW
@@ -399,7 +454,12 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     state = .waitComplete
                     continue
                 }
-                if rem <= dPreVal {
+                // Bug #94 (v1.0.30): Give drivers an earlier single lane-change window (`130m ~ 260m`)
+                // on straight roads to avoid entering left/right turn-only trap lanes before solid lane lines!
+                let effectivePreTrigger = step.isStraightLaneKeep
+                    ? min(260.0, max(130.0, dPreVal * 1.6))
+                    : dPreVal
+                if rem <= effectivePreTrigger {
                     steps[activeIndex].previewAnnounced = true
                     steps[activeIndex].preAnnounced = true
                     state = .waitComplete
@@ -415,6 +475,14 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         let tokens = Self.buildDestinationApproachingAnnouncement(side: step.destinationSide)
                         let prio: NKVoicePriority = (rem < dCloseVal) ? .p1Arrival : .p2PreManeuver
                         return NKVoiceGuidanceEmission(priority: prio, tokens: tokens)
+                    } else if step.isStraightLaneKeep {
+                        let tokens = Self.buildPreAnnouncement(
+                            step: step,
+                            nextStep: nil,
+                            dCloseMeters: dChainCloseVal,
+                            depth: 0
+                        )
+                        return NKVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
                     } else {
                         let tokens = Self.buildPreAnnouncement(
                             step: step,
@@ -449,6 +517,14 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     continue
                 }
                 steps[activeIndex].postAnnounced = true
+
+                // Bug #94 (v1.0.30): Straight lane-keep steps skip P4 & P3 and wait silently in PRE_MANEUVER
+                // for ONE crisp lane-keep prompt (never saying "繼續行駛 500 公尺後，繼續行駛")!
+                if step.isStraightLaneKeep {
+                    steps[activeIndex].previewAnnounced = true
+                    state = .preManeuver
+                    continue
+                }
 
                 // Branch 1: Destination close (P1)
                 if step.isDestination && rem < dCloseVal {
@@ -516,6 +592,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
     /// while reliably chaining consecutive turns from 5m up to `dCloseMeters` (>= 110m in city driving)!
     private static func canChainNextStep(from step: NKVoiceGuidanceStep, to next: NKVoiceGuidanceStep?, dCloseMeters: Double) -> Bool {
         guard let next else { return false }
+        if step.isStraightLaneKeep || next.isStraightLaneKeep { return false } // Bug #94: Never chain straight lane-keep advisories
         if step.actionSlotID == 400300 { return false } // Never chain after U-turn (Bug #66)
         if step.actionSlotID == 200009 || next.isRoundaboutExit { return false } // Roundabout speaks exit number directly (Bug #69)
         guard next.polylineVertexIndex > step.polylineVertexIndex else { return false }
@@ -567,20 +644,44 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
         // Mutually exclusive 3-way base body (with Bug #74 crisp clause pauses!)
         if step.atSignal && nearPreviousSignal {
+            if step.isStraightLaneKeep {
             if let laneText = step.laneText {
+                tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
+            }
+            tokens.append(NKVoiceToken(slotID: 900003, text: "繼續行駛", pauseAfter: false))
+            return tokens
+        }
+
+        if let laneText = step.laneText {
                 tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
             }
             tokens.append(NKVoiceToken(slotID: 800112, text: "過下個紅綠燈後，在第二個紅綠燈", pauseAfter: false))
             tokens.append(contentsOf: actionTokens(for: step))
         } else if !step.atSignal && step.isFirstIntersectionAfterSignal && step.category == .intersectionTurn {
+            if step.isStraightLaneKeep {
             if let laneText = step.laneText {
+                tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
+            }
+            tokens.append(NKVoiceToken(slotID: 900003, text: "繼續行駛", pauseAfter: false))
+            return tokens
+        }
+
+        if let laneText = step.laneText {
                 tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
             }
             tokens.append(NKVoiceToken(slotID: 800113, text: "過紅綠燈後的下個路口", pauseAfter: false))
             tokens.append(contentsOf: actionTokens(for: step))
         } else {
             tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true))
+            if step.isStraightLaneKeep {
             if let laneText = step.laneText {
+                tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
+            }
+            tokens.append(NKVoiceToken(slotID: 900003, text: "繼續行駛", pauseAfter: false))
+            return tokens
+        }
+
+        if let laneText = step.laneText {
                 tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
             }
             if step.atSignal {
@@ -628,6 +729,14 @@ public struct NavVoiceGuidanceEngine: Sendable {
             } else {
                 tokens.append(contentsOf: buildDestinationApproachingAnnouncement(side: step.destinationSide))
             }
+            return tokens
+        }
+
+        if step.isStraightLaneKeep {
+            if let laneText = step.laneText {
+                tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
+            }
+            tokens.append(NKVoiceToken(slotID: 900003, text: "繼續行駛", pauseAfter: false))
             return tokens
         }
 

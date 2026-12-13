@@ -94,8 +94,9 @@ struct AiCameraTypeItem {
     std::string name;
 };
 
-// Item #11 Enhancement: Traced road-network corridor for a real Section Speed Enforcement zone (b12==4 -> b12==5)
+// Item #11 Enhancement + v1.0.30 (Req #70): Traced road-network corridor for a real Section Speed Enforcement zone (b12==4 -> b12==5)
 struct SectionSpeedCorridor {
+    int32_t start_camera_id = 0;
     uint8_t speed_limit_kmh = 0;
     uint16_t length_m = 0;
     int32_t min_x = 0, min_y = 0, max_x = 0, max_y = 0;
