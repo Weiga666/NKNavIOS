@@ -58,8 +58,9 @@ extension NavSessionController {
                     )
                     if themeManager.enableVoiceGuidance {
                         // Bug #54 Fix: Protected spoken end-gate announcement ONLY (cannot be eaten by next prompt!)
+                        let vLang = audioManager.voiceLanguage
                         audioManager.enqueueSafetyTokens(
-                            [NKVoiceToken(slotID: 800403, text: NKVoiceSlotCatalog.defaultText(for: 800403), pauseAfter: false)],
+                            [NKVoiceToken(slotID: 800403, text: NKVoiceSlotCatalog.defaultText(for: 800403, language: vLang), pauseAfter: false)],
                             priority: .p2PreManeuver,
                             protected: true
                         )
@@ -137,9 +138,14 @@ extension NavSessionController {
                 if shouldSpeakNow && themeManager.enableVoiceGuidance {
                     lastSectionOverspeedVoiceTimestamp = timestamp
                     lastSectionTargetSpeedKmh = targetKmh
+                    let vLang = audioManager.voiceLanguage
                     let tokens: [NKVoiceToken] = [
-                        NKVoiceToken(slotID: 800404, text: NKVoiceSlotCatalog.defaultText(for: 800404), pauseAfter: false),
-                        NKVoiceToken(slotID: nil, text: " \(targetKmh) 公里", pauseAfter: false)
+                        NKVoiceToken(slotID: 800404, text: NKVoiceSlotCatalog.defaultText(for: 800404, language: vLang), pauseAfter: false),
+                        NKVoiceToken(
+                            slotID: nil,
+                            text: vLang == .english ? "\(targetKmh) kilometers per hour" : " \(targetKmh) 公里",
+                            pauseAfter: false
+                        )
                     ]
                     audioManager.enqueueSafetyTokens(
                         tokens,
@@ -233,12 +239,14 @@ extension NavSessionController {
         tripRecorder.syncActiveSectionZoneAverage(currentSpeedKmh)
         // Bug #43 + #53 Fix: Protected Section Speed Start Gate announcement so it is NEVER silenced or dropped
         if themeManager.enableVoiceGuidance {
+            let vLang = audioManager.voiceLanguage
             var tokens: [NKVoiceToken] = [
-                NKVoiceToken(slotID: 800401, text: NKVoiceSlotCatalog.defaultText(for: 800401), pauseAfter: speedLimitKmh > 0)
+                NKVoiceToken(slotID: 800401, text: NKVoiceSlotCatalog.defaultText(for: 800401, language: vLang), pauseAfter: speedLimitKmh > 0)
             ]
             if speedLimitKmh > 0 {
                 let limitSlot = Self.speedLimitVoiceSlot(forKmh: speedLimitKmh)
-                tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(speedLimitKmh) 公里", pauseAfter: false))
+                let limitStr = vLang == .english ? "speed limit \(speedLimitKmh)" : "限速 \(speedLimitKmh) 公里"
+                tokens.append(NKVoiceToken(slotID: limitSlot, text: limitStr, pauseAfter: false))
             }
             audioManager.enqueueSafetyTokens(
                 tokens,

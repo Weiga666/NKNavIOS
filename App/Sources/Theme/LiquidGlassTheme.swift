@@ -173,6 +173,8 @@ public final class ThemeManager {
     public var autoDetectClipboardLinks: Bool { didSet { persist() } }    // DEF-11b: Silent detectPatterns toggle
     public var showOfflineTrafficOverlay: Bool { didSet { persist() } }   // Req #67 (v1.0.29): Tasteful offline traffic overlay
     public var autoHideHudControls: Bool { didSet { persist() } }         // Req #65 (v1.0.29): Auto-hide non-essential HUD buttons
+    /// Req #74 (v1.0.32): Independent UI display language (`繁體中文` / `English`, decoupled from voice language!)
+    public var appLanguage: NKAppLanguage { didSet { persist() } }
 
     // New Req #3: Naviking-style customizable alert & guidance toggles (persisted under "nknav.alert.*" -> auto-included in .nkbak!)
     public var enableFixedCameraAlerts: Bool { didSet { persist() } }
@@ -203,8 +205,12 @@ public final class ThemeManager {
     }
 
     public var performanceSummaryText: String {
-        let bld = enable3DBuildings ? "3D建築開" : "3D建築關"
-        let awake = keepScreenAwakeWhileIdle ? "全程常亮" : "待機休眠"
+        let bld = appLanguage == .english
+            ? (enable3DBuildings ? "3D On" : "3D Off")
+            : (enable3DBuildings ? "3D建築開" : "3D建築關")
+        let awake = appLanguage == .english
+            ? (keepScreenAwakeWhileIdle ? "Always Awake" : "Idle Sleep")
+            : (keepScreenAwakeWhileIdle ? "全程常亮" : "待機休眠")
         return "\(mapFrameRateCap.displayLabel) • IMU \(imuSamplingRate.displayLabel) • \(bld) • \(awake)"
     }
 
@@ -247,6 +253,8 @@ public final class ThemeManager {
         self.autoDetectClipboardLinks = UserDefaults.standard.object(forKey: "nknav.theme.clipboardDetect") as? Bool ?? true
         self.showOfflineTrafficOverlay = UserDefaults.standard.object(forKey: "nknav.map.showOfflineTraffic") as? Bool ?? true
         self.autoHideHudControls = UserDefaults.standard.object(forKey: "nknav.ui.autoHideHud") as? Bool ?? true
+        self.appLanguage = UserDefaults.standard.string(forKey: "nknav.ui.language")
+            .flatMap(NKAppLanguage.init(rawValue:)) ?? .traditionalChinese
 
         self.enableFixedCameraAlerts = UserDefaults.standard.object(forKey: "nknav.alert.fixedCamera") as? Bool ?? true
         self.enableTechEnforcementAlerts = UserDefaults.standard.object(forKey: "nknav.alert.techEnforcement") as? Bool ?? true
@@ -294,6 +302,8 @@ public final class ThemeManager {
         self.autoDetectClipboardLinks = UserDefaults.standard.object(forKey: "nknav.theme.clipboardDetect") as? Bool ?? true
         self.showOfflineTrafficOverlay = UserDefaults.standard.object(forKey: "nknav.map.showOfflineTraffic") as? Bool ?? true
         self.autoHideHudControls = UserDefaults.standard.object(forKey: "nknav.ui.autoHideHud") as? Bool ?? true
+        self.appLanguage = UserDefaults.standard.string(forKey: "nknav.ui.language")
+            .flatMap(NKAppLanguage.init(rawValue:)) ?? .traditionalChinese
 
         self.enableFixedCameraAlerts = UserDefaults.standard.object(forKey: "nknav.alert.fixedCamera") as? Bool ?? true
         self.enableTechEnforcementAlerts = UserDefaults.standard.object(forKey: "nknav.alert.techEnforcement") as? Bool ?? true
@@ -376,6 +386,7 @@ public final class ThemeManager {
         UserDefaults.standard.set(autoDetectClipboardLinks, forKey: "nknav.theme.clipboardDetect")
         UserDefaults.standard.set(showOfflineTrafficOverlay, forKey: "nknav.map.showOfflineTraffic")
         UserDefaults.standard.set(autoHideHudControls, forKey: "nknav.ui.autoHideHud")
+        UserDefaults.standard.set(appLanguage.rawValue, forKey: "nknav.ui.language")
         UserDefaults.standard.set(enableFixedCameraAlerts, forKey: "nknav.alert.fixedCamera")
         UserDefaults.standard.set(enableTechEnforcementAlerts, forKey: "nknav.alert.techEnforcement")
         UserDefaults.standard.set(enableSectionSpeedAlerts, forKey: "nknav.alert.sectionSpeed")

@@ -25,12 +25,12 @@ public struct WaypointManagerSheetView: View {
     @State private var isSearching: Bool = false
     @State private var isUpdatingRoute: Bool = false
 
-    private let quickCategories: [(title: String, keyword: String, symbol: String, color: Color)] = [
-        ("加油站", "加油站", "fuelpump.fill", .orange),
-        ("7-ELEVEN", "7-ELEVEN", "storefront.fill", .green),
-        ("全家", "全家", "bag.fill", .blue),
-        ("停車場", "停車場", "parkingsign.circle.fill", .cyan),
-        ("休息站", "服務區", "cup.and.saucer.fill", .purple)
+    private let quickCategories: [(zhTitle: String, enTitle: String, keyword: String, symbol: String, color: Color)] = [
+        ("加油站", "Gas", "加油站", "fuelpump.fill", .orange),
+        ("7-ELEVEN", "7-ELEVEN", "7-ELEVEN", "storefront.fill", .green),
+        ("全家", "FamilyMart", "全家", "bag.fill", .blue),
+        ("停車場", "Parking", "停車場", "parkingsign.circle.fill", .cyan),
+        ("休息站", "Rest Area", "服務區", "cup.and.saucer.fill", .purple)
     ]
 
     public init(nav: NavSessionController, theme: ThemeManager) {
@@ -47,9 +47,9 @@ public struct WaypointManagerSheetView: View {
                         Image(systemName: "location.circle.fill")
                             .foregroundStyle(.blue)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("目前位置")
+                            Text(theme.tr("目前位置", "Current Location"))
                                 .font(.subheadline.bold())
-                            Text(nav.currentRoadName.isEmpty ? "定位中..." : nav.currentRoadName)
+                            Text(nav.currentRoadName.isEmpty ? theme.tr("定位中...", "Locating...") : nav.currentRoadName)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -112,17 +112,17 @@ public struct WaypointManagerSheetView: View {
                         Image(systemName: "flag.checkered.circle.fill")
                             .foregroundStyle(.red)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(nav.destinationName.isEmpty ? "目的地" : nav.destinationName)
+                            Text(nav.destinationName.isEmpty ? theme.tr("目的地", "Destination") : nav.destinationName)
                                 .font(.subheadline.bold())
                                 .lineLimit(1)
-                            Text("最終目的地")
+                            Text(theme.tr("最終目的地", "Final Destination"))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                     }
                 } header: {
                     HStack {
-                        Text("目前行程順序（中途點 \(nav.waypoints.count) 處）")
+                        Text(theme.tr("目前行程順序（中途點 \(nav.waypoints.count) 處）", "Itinerary (\(nav.waypoints.count) stops)"))
                         Spacer()
                         if isUpdatingRoute {
                             ProgressView().scaleEffect(0.75)
@@ -131,20 +131,20 @@ public struct WaypointManagerSheetView: View {
                 }
 
                 // 2. Quick-Add Category Chips (Offline Along-Route POI Lookup)
-                Section("沿途快捷搜尋") {
+                Section(theme.tr("沿途快捷搜尋", "Quick Stops Along Route")) {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            ForEach(quickCategories, id: \.title) { cat in
-                                let isSelected = (selectedQuickCategory == cat.title)
+                            ForEach(quickCategories, id: \.zhTitle) { cat in
+                                let isSelected = (selectedQuickCategory == cat.zhTitle)
                                 Button {
-                                    selectedQuickCategory = cat.title
+                                    selectedQuickCategory = cat.zhTitle
                                     queryText = cat.keyword
                                 } label: {
                                     HStack(spacing: 5) {
                                         Image(systemName: cat.symbol)
                                             .font(.caption.bold())
                                             .foregroundStyle(isSelected ? .white : cat.color)
-                                        Text(cat.title)
+                                        Text(theme.tr(cat.zhTitle, cat.enTitle))
                                             .font(.caption.bold())
                                     }
                                     .padding(.horizontal, 11)
@@ -164,7 +164,7 @@ public struct WaypointManagerSheetView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
-                        TextField("搜尋地址或地標加入中途點（如：中油、星巴克）", text: $queryText)
+                        TextField(theme.tr("搜尋地址或地標加入中途點（如：中油、星巴克）", "Search address or place to add stop"), text: $queryText)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                         if !queryText.isEmpty {
@@ -187,7 +187,7 @@ public struct WaypointManagerSheetView: View {
                     Section {
                         HStack(spacing: 10) {
                             ProgressView()
-                            Text("正在搜尋離線圖資...")
+                            Text(theme.tr("正在搜尋離線圖資...", "Searching offline map data..."))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -195,7 +195,7 @@ public struct WaypointManagerSheetView: View {
                 }
 
                 if !poiResults.isEmpty {
-                    Section("附近地標與店家（點擊加入中途點）") {
+                    Section(theme.tr("附近地標與店家（點擊加入中途點）", "Nearby Places (tap to add stop)")) {
                         ForEach(poiResults) { poi in
                             Button {
                                 addStop(
@@ -227,7 +227,7 @@ public struct WaypointManagerSheetView: View {
                 }
 
                 if !addressResults.isEmpty {
-                    Section("台灣門牌地址（點擊加入中途點）") {
+                    Section(theme.tr("台灣門牌地址（點擊加入中途點）", "Taiwan Addresses (tap to add stop)")) {
                         ForEach(addressResults) { addr in
                             Button {
                                 addStop(
@@ -256,7 +256,7 @@ public struct WaypointManagerSheetView: View {
 
                 // 4. Favorites Quick Insert (when query is empty)
                 if queryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !favoriteModels.isEmpty {
-                    Section("從常用收藏加入中途點") {
+                    Section(theme.tr("從常用收藏加入中途點", "Add Stop from Saved Places")) {
                         ForEach(favoriteModels.prefix(8)) { fav in
                             Button {
                                 addStop(
@@ -289,15 +289,15 @@ public struct WaypointManagerSheetView: View {
                     }
                 }
             }
-            .navigationTitle("加入中途點")
+            .navigationTitle(theme.tr("加入中途點", "Add Stop"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("完成") { dismiss() }
+                    Button(theme.tr("完成", "Done")) { dismiss() }
                 }
                 if !nav.waypoints.isEmpty {
                     ToolbarItem(placement: .destructiveAction) {
-                        Button("清除全部") {
+                        Button(theme.tr("清除全部", "Clear All")) {
                             Task {
                                 isUpdatingRoute = true
                                 await nav.clearWaypoints()

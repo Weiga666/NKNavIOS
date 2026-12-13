@@ -12,13 +12,16 @@ struct BottomNavigationControlBarView: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 let mins = max(1, Int(nav.remainingDurationSeconds / 60))
-                Text("預計 \(mins) 分鐘 • 剩餘 \(NavigationHUDView.formatDistance(nav.remainingDistanceMeters))")
+                Text(theme.tr(
+                    "預計 \(mins) 分鐘 • 剩餘 \(NavigationHUDView.formatDistance(nav.remainingDistanceMeters))",
+                    "\(mins) min • \(NavigationHUDView.formatDistance(nav.remainingDistanceMeters))"
+                ))
                     .font(.subheadline.bold().monospacedDigit())
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
                 HStack(spacing: 4) {
                     if !nav.waypoints.isEmpty {
-                        Text("含 \(nav.waypoints.count) 中途點 •")
+                        Text(theme.tr("含 \(nav.waypoints.count) 中途點 •", "\(nav.waypoints.count) stop(s) •"))
                             .font(.caption2.bold())
                             .foregroundStyle(.orange)
                     }
@@ -49,11 +52,11 @@ struct BottomNavigationControlBarView: View {
                     if nav.isSimulating {
                         // Bug #93 (v1.0.27): Live HUD menu to adjust BOTH simulated km/h speed & time multiplier mid-drive!
                         Menu {
-                            Section("模擬車速 (km/h)") {
+                            Section(theme.tr("模擬車速 (km/h)", "Sim Speed (km/h)")) {
                                 Button {
                                     nav.setSimulationCustomSpeed(enabled: false)
                                 } label: {
-                                    Label("自動依道路速限", systemImage: nav.simulationUseCustomSpeed ? "speedometer" : "checkmark")
+                                    Label(theme.tr("自動依道路速限", "Auto Road Speed"), systemImage: nav.simulationUseCustomSpeed ? "speedometer" : "checkmark")
                                 }
                                 ForEach([40.0, 60.0, 80.0, 100.0, 120.0], id: \.self) { spd in
                                     let selected = nav.simulationUseCustomSpeed && Swift.abs(nav.simulationCustomSpeedKmh - spd) < 2.5
@@ -64,7 +67,7 @@ struct BottomNavigationControlBarView: View {
                                     }
                                 }
                             }
-                            Section("時間倍速") {
+                            Section(theme.tr("時間倍速", "Time Speed")) {
                                 ForEach([0.5, 1.0, 2.0, 3.0], id: \.self) { mul in
                                     let label = (mul == 0.5) ? "0.5x" : "\(Int(mul))x"
                                     let selected = Swift.abs(nav.simulationSpeedMultiplier - mul) < 0.1
@@ -87,7 +90,7 @@ struct BottomNavigationControlBarView: View {
                                 .background(theme.routeGlowColor.opacity(0.28), in: Capsule())
                         }
 
-                        Button("停止模擬") {
+                        Button(theme.tr("停止模擬", "Stop Sim")) {
                             nav.stopSimulation(restoreRealLocation: true, playEndPrompt: true)
                         }
                         .font(.caption.bold())
@@ -95,7 +98,7 @@ struct BottomNavigationControlBarView: View {
                         .padding(.vertical, 8)
                         .background(Color.white.opacity(0.16), in: Capsule())
                     } else {
-                        Button("模擬 1x") {
+                        Button(theme.tr("模擬 1x", "Sim 1x")) {
                             nav.startSimulation(multiplier: 1.0)
                         }
                         .font(.caption.bold())
@@ -110,7 +113,9 @@ struct BottomNavigationControlBarView: View {
                             Image(systemName: "plus.circle.fill")
                                 .font(.caption.bold())
                                 .foregroundStyle(.orange)
-                            Text(nav.waypoints.isEmpty ? "加入中途點" : "中途點 (\(nav.waypoints.count))")
+                            Text(nav.waypoints.isEmpty
+                                 ? theme.tr("加入中途點", "Add Stop")
+                                 : theme.tr("中途點 (\(nav.waypoints.count))", "Stops (\(nav.waypoints.count))"))
                                 .font(.caption.bold())
                         }
                         .padding(.horizontal, 10)
@@ -123,7 +128,7 @@ struct BottomNavigationControlBarView: View {
                     .buttonStyle(.plain)
                 }
 
-                Button("結束") { nav.stopSession() }
+                Button(theme.tr("結束", "End")) { nav.stopSession() }
                     .font(.subheadline.bold())
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)

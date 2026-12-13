@@ -12,6 +12,13 @@ public struct DualSearchSheetView: View {
         case offlineTaiwan = "地址與收藏"
         case embeddedGoogle = "內嵌 Google 地圖"
         public var id: String { rawValue }
+        public func localizedTitle(_ lang: NKAppLanguage) -> String {
+            guard lang == .english else { return rawValue }
+            switch self {
+            case .offlineTaiwan: return "Offline & Saved"
+            case .embeddedGoogle: return "Google Maps"
+            }
+        }
     }
 
     public enum OfflineSubMode: String, CaseIterable, Identifiable, Equatable {
@@ -20,6 +27,15 @@ public struct DualSearchSheetView: View {
         case intersection = "交叉路口"
         case favorites = "常用收藏"
         public var id: String { rawValue }
+        public func localizedTitle(_ lang: NKAppLanguage) -> String {
+            guard lang == .english else { return rawValue }
+            switch self {
+            case .doorplate: return "Address"
+            case .poi: return "Places"
+            case .intersection: return "Crossroad"
+            case .favorites: return "Saved"
+            }
+        }
     }
 
     private struct OfflineQueryTrigger: Equatable {
@@ -120,7 +136,10 @@ public struct DualSearchSheetView: View {
                     coordinate: res.coordinate
                 )
             } else {
-                linkErrorBanner = "無法從此連結解析座標，請確認網路連線正常並貼上完整的 Google 地圖連結或座標。"
+                linkErrorBanner = theme.tr(
+                    "無法從此連結解析座標，請確認網路連線正常並貼上完整的 Google 地圖連結或座標。",
+                    "Could not resolve coordinates. Check your connection and paste a full Google Maps link or lat, lon."
+                )
             }
         }
     }
@@ -152,9 +171,9 @@ public struct DualSearchSheetView: View {
                 // New Req #4: Built-in Vehicle Switcher right inside Search!
                 vehicleSelectorStrip
 
-                Picker("搜尋引擎", selection: $activeTab) {
+                Picker(theme.tr("搜尋引擎", "Search Engine"), selection: $activeTab) {
                     ForEach(SearchTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
+                        Text(tab.localizedTitle(theme.appLanguage)).tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -184,15 +203,15 @@ public struct DualSearchSheetView: View {
                     }
                 }
             }
-            .navigationTitle("搜尋目的地")
+            .navigationTitle(theme.tr("搜尋目的地", "Search Destination"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("關閉") { dismiss() }
+                    Button(theme.tr("關閉", "Close")) { dismiss() }
                 }
                 if selectedCoord != nil {
                     ToolbarItem(placement: .primaryAction) {
-                        Button("重選地點") {
+                        Button(theme.tr("重選地點", "Change")) {
                             selectedCoord = nil
                             selectedTitle = nil
                             selectedAddress = ""
@@ -204,24 +223,24 @@ public struct DualSearchSheetView: View {
             .task(id: currentQueryTrigger) {
                 await performDebouncedOfflineQuery(trigger: currentQueryTrigger)
             }
-            .alert("貼上 Google Maps／LINE 連結", isPresented: $showingLinkPasteAlert) {
+            .alert(theme.tr("貼上 Google Maps／LINE 連結", "Paste Google Maps / LINE Link"), isPresented: $showingLinkPasteAlert) {
                 TextField("https://maps.app.goo.gl/...", text: $sharedLinkInput)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .writingToolsBehavior(.disabled)
-                Button("解析導航") {
+                Button(theme.tr("解析導航", "Resolve")) {
                     let raw = sharedLinkInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !raw.isEmpty else { return }
                     resolvePastedLinkAndPreview(raw)
                 }
-                Button("取消", role: .cancel) {}
+                Button(theme.tr("取消", "Cancel"), role: .cancel) {}
             } message: {
-                Text("支援 Google 地圖分享短網址、座標或 LINE 位置連結。")
+                Text(theme.tr("支援 Google 地圖分享短網址、座標或 LINE 位置連結。", "Supports Google Maps share links, coordinates, or LINE location links."))
             }
-            .alert("新增收藏資料夾", isPresented: $showingNewFolderAlert) {
-                TextField("資料夾名稱（如：美食、車聚點、客戶）", text: $newFolderName)
+            .alert(theme.tr("新增收藏資料夾", "New Folder"), isPresented: $showingNewFolderAlert) {
+                TextField(theme.tr("資料夾名稱（如：美食、車聚點、客戶）", "Folder name (e.g. Food, Work, Rides)"), text: $newFolderName)
                     .writingToolsBehavior(.disabled)
-                Button("建立") {
+                Button(theme.tr("建立", "Create")) {
                     let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty && !folderModels.contains(where: { $0.name == trimmed }) {
                         modelContext.insert(NKFavoriteFolderModel(name: trimmed))
@@ -230,15 +249,15 @@ public struct DualSearchSheetView: View {
                     }
                     newFolderName = ""
                 }
-                Button("取消", role: .cancel) { newFolderName = "" }
+                Button(theme.tr("取消", "Cancel"), role: .cancel) { newFolderName = "" }
             }
-            .alert("重新命名收藏地點", isPresented: Binding(
+            .alert(theme.tr("重新命名收藏地點", "Rename Saved Place"), isPresented: Binding(
                 get: { renamingFavorite != nil },
                 set: { if !$0 { renamingFavorite = nil } }
             )) {
-                TextField("輸入自訂名稱", text: $renameDraftTitle)
+                TextField(theme.tr("輸入自訂名稱", "Enter custom name"), text: $renameDraftTitle)
                     .writingToolsBehavior(.disabled)
-                Button("儲存") {
+                Button(theme.tr("儲存", "Save")) {
                     let trimmed = renameDraftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                     if let fav = renamingFavorite, !trimmed.isEmpty {
                         // Original address (`fav.subtitle`) remains strictly unchanged!
@@ -247,14 +266,14 @@ public struct DualSearchSheetView: View {
                     }
                     renamingFavorite = nil
                 }
-                Button("取消", role: .cancel) { renamingFavorite = nil }
+                Button(theme.tr("取消", "Cancel"), role: .cancel) { renamingFavorite = nil }
             } message: {
                 if let fav = renamingFavorite {
-                    Text("原始地址保留不變：\(fav.subtitle)")
+                    Text(theme.tr("原始地址保留不變：\(fav.subtitle)", "Original address preserved: \(fav.subtitle)"))
                 }
             }
             .confirmationDialog(
-                "移動至資料夾",
+                theme.tr("移動至資料夾", "Move to Folder"),
                 isPresented: Binding(
                     get: { movingFavorite != nil },
                     set: { if !$0 { movingFavorite = nil } }
@@ -262,7 +281,7 @@ public struct DualSearchSheetView: View {
                 titleVisibility: .visible
             ) {
                 ForEach(allFolderNames, id: \.self) { folder in
-                    Button(folder) {
+                    Button(folder == "預設收藏" ? theme.tr("預設收藏", "Default") : folder) {
                         if let fav = movingFavorite {
                             fav.categoryTag = folder
                             try? modelContext.save()
@@ -270,7 +289,7 @@ public struct DualSearchSheetView: View {
                         movingFavorite = nil
                     }
                 }
-                Button("取消", role: .cancel) { movingFavorite = nil }
+                Button(theme.tr("取消", "Cancel"), role: .cancel) { movingFavorite = nil }
             }
             .sheet(isPresented: $showingSaveFavoriteSheet) {
                 saveFavoriteSheet
@@ -294,7 +313,7 @@ public struct DualSearchSheetView: View {
                     HStack(spacing: 6) {
                         Image(systemName: mode.sfSymbolName)
                             .font(.subheadline.bold())
-                        Text(mode.displayName)
+                        Text(mode.localizedName(theme.appLanguage))
                             .font(.caption.bold())
                     }
                     .frame(maxWidth: .infinity)
@@ -315,9 +334,9 @@ public struct DualSearchSheetView: View {
 
     private var offlineSearchContent: some View {
         VStack(spacing: 10) {
-            Picker("檢索類別", selection: $subMode) {
+            Picker(theme.tr("檢索類別", "Category"), selection: $subMode) {
                 ForEach(OfflineSubMode.allCases) { m in
-                    Text(m.rawValue).tag(m)
+                    Text(m.localizedTitle(theme.appLanguage)).tag(m)
                 }
             }
             .pickerStyle(.segmented)
@@ -330,7 +349,9 @@ public struct DualSearchSheetView: View {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
                         TextField(
-                            subMode == .doorplate ? "搜尋地址、門牌或直接貼上 Google 地圖連結" : "搜尋地標、店名或直接貼上 Google 地圖連結",
+                            subMode == .doorplate
+                                ? theme.tr("搜尋地址、門牌或直接貼上 Google 地圖連結", "Search address or paste Google Maps link")
+                                : theme.tr("搜尋地標、店名或直接貼上 Google 地圖連結", "Search places or paste Google Maps link"),
                             text: $queryText
                         )
                         .autocorrectionDisabled()
@@ -369,7 +390,7 @@ public struct DualSearchSheetView: View {
                             .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("貼上地圖連結搜尋")
+                    .accessibilityLabel(theme.tr("貼上地圖連結搜尋", "Paste Map Link"))
                 }
                 .padding(.horizontal)
 
@@ -383,10 +404,10 @@ public struct DualSearchSheetView: View {
                                 .font(.title3)
                                 .foregroundStyle(.white)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("解析 Google 地圖連結／座標並規劃路線")
+                                Text(theme.tr("解析 Google 地圖連結／座標並規劃路線", "Resolve Google Maps Link / Coordinates"))
                                     .font(.subheadline.bold())
                                     .foregroundStyle(.white)
-                                Text("點此立即解析目標位置")
+                                Text(theme.tr("點此立即解析目標位置", "Tap to locate destination now"))
                                     .font(.caption2)
                                     .foregroundStyle(.white.opacity(0.85))
                             }
@@ -412,13 +433,13 @@ public struct DualSearchSheetView: View {
 
             case .intersection:
                 HStack(spacing: 8) {
-                    TextField("道路 A (如：信義路五段)", text: $crossRoadA)
+                    TextField(theme.tr("道路 A (如：信義路五段)", "Road A (e.g. Xinyi Rd Sec 5)"), text: $crossRoadA)
                         .autocorrectionDisabled()
                         .writingToolsBehavior(.disabled)
                         .padding(10)
                         .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                     Text("×").font(.headline)
-                    TextField("道路 B (如：松仁路)", text: $crossRoadB)
+                    TextField(theme.tr("道路 B (如：松仁路)", "Road B (e.g. Songren Rd)"), text: $crossRoadB)
                         .autocorrectionDisabled()
                         .writingToolsBehavior(.disabled)
                         .padding(10)
@@ -454,7 +475,7 @@ public struct DualSearchSheetView: View {
                             }
                         }
                         if !poiResults.isEmpty {
-                            Section("相符地標") {
+                            Section(theme.tr("相符地標", "Matching Places")) {
                                 ForEach(poiResults) { poi in
                                     poiRow(poi)
                                 }
@@ -489,9 +510,11 @@ public struct DualSearchSheetView: View {
                 case .favorites:
                     if filteredFavorites.isEmpty {
                         ContentUnavailableView(
-                            selectedFolderFilter == "全部" ? "尚無常用收藏地點" : "「\(selectedFolderFilter)」資料夾尚無地點",
+                            selectedFolderFilter == "全部"
+                                ? theme.tr("尚無常用收藏地點", "No Saved Places Yet")
+                                : theme.tr("「\(selectedFolderFilter)」資料夾尚無地點", "No places in \"\(selectedFolderFilter == "預設收藏" ? "Default" : selectedFolderFilter)\""),
                             systemImage: "folder.badge.questionmark",
-                            description: Text("搜尋目的地並點選「收藏」，即可歸類至自訂資料夾並重新命名。")
+                            description: Text(theme.tr("搜尋目的地並點選「收藏」，即可歸類至自訂資料夾並重新命名。", "Search a place and tap Save to organize and rename your favorites."))
                         )
                     } else {
                         ForEach(filteredFavorites) { fav in
@@ -514,7 +537,9 @@ public struct DualSearchSheetView: View {
                                                 Text(fav.title)
                                                     .font(.headline)
                                                     .foregroundStyle(.primary)
-                                                Text(fav.categoryTag.isEmpty || fav.categoryTag == "收藏" ? "預設收藏" : fav.categoryTag)
+                                                Text(fav.categoryTag.isEmpty || fav.categoryTag == "收藏" || fav.categoryTag == "預設收藏"
+                                                    ? theme.tr("預設收藏", "Default")
+                                                    : fav.categoryTag)
                                                     .font(.caption2.bold())
                                                     .padding(.horizontal, 6)
                                                     .padding(.vertical, 2)
@@ -543,21 +568,21 @@ public struct DualSearchSheetView: View {
                                         .padding(4)
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("重新命名 \(fav.title)")
+                                .accessibilityLabel(theme.tr("重新命名 \(fav.title)", "Rename \(fav.title)"))
                             }
                             .swipeActions(edge: .leading, allowsFullSwipe: false) {
                                 Button {
                                     renameDraftTitle = fav.title
                                     renamingFavorite = fav
                                 } label: {
-                                    Label("改名", systemImage: "pencil")
+                                    Label(theme.tr("改名", "Rename"), systemImage: "pencil")
                                 }
                                 .tint(.blue)
 
                                 Button {
                                     movingFavorite = fav
                                 } label: {
-                                    Label("資料夾", systemImage: "folder")
+                                    Label(theme.tr("資料夾", "Folder"), systemImage: "folder")
                                 }
                                 .tint(.orange)
                             }
@@ -566,7 +591,7 @@ public struct DualSearchSheetView: View {
                                     modelContext.delete(fav)
                                     try? modelContext.save()
                                 } label: {
-                                    Label("刪除", systemImage: "trash")
+                                    Label(theme.tr("刪除", "Delete"), systemImage: "trash")
                                 }
                             }
                             .contextMenu {
@@ -574,18 +599,18 @@ public struct DualSearchSheetView: View {
                                     renameDraftTitle = fav.title
                                     renamingFavorite = fav
                                 } label: {
-                                    Label("重新命名（保留原地址）", systemImage: "pencil")
+                                    Label(theme.tr("重新命名（保留原地址）", "Rename (Keep Address)"), systemImage: "pencil")
                                 }
                                 Button {
                                     movingFavorite = fav
                                 } label: {
-                                    Label("移動至其他資料夾", systemImage: "folder")
+                                    Label(theme.tr("移動至其他資料夾", "Move to Folder"), systemImage: "folder")
                                 }
                                 Button(role: .destructive) {
                                     modelContext.delete(fav)
                                     try? modelContext.save()
                                 } label: {
-                                    Label("刪除收藏", systemImage: "trash")
+                                    Label(theme.tr("刪除收藏", "Delete Saved Place"), systemImage: "trash")
                                 }
                             }
                         }
@@ -617,7 +642,7 @@ public struct DualSearchSheetView: View {
                     saveFavFolder = (selectedFolderFilter != "全部") ? selectedFolderFilter : "預設收藏"
                     showingSaveFavoriteSheet = true
                 } label: {
-                    Label("收藏目前位置", systemImage: "star.circle.fill")
+                    Label(theme.tr("收藏目前位置", "Save Here"), systemImage: "star.circle.fill")
                         .font(.caption.bold())
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
@@ -630,7 +655,7 @@ public struct DualSearchSheetView: View {
                     newFolderName = ""
                     showingNewFolderAlert = true
                 } label: {
-                    Label("新增資料夾", systemImage: "folder.badge.plus")
+                    Label(theme.tr("新增資料夾", "New Folder"), systemImage: "folder.badge.plus")
                         .font(.caption.bold())
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
@@ -644,13 +669,18 @@ public struct DualSearchSheetView: View {
 
     private func folderChip(name: String, isCustom: Bool) -> some View {
         let active = (selectedFolderFilter == name)
+        let displayName: String = {
+            if name == "全部" { return theme.tr("全部", "All") }
+            if name == "預設收藏" { return theme.tr("預設收藏", "Default") }
+            return name
+        }()
         return Button {
             selectedFolderFilter = name
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: name == "全部" ? "tray.full.fill" : "folder.fill")
                     .font(.caption2)
-                Text(name)
+                Text(displayName)
                     .font(.caption.bold())
             }
             .padding(.horizontal, 12)
@@ -664,7 +694,7 @@ public struct DualSearchSheetView: View {
                 Button(role: .destructive) {
                     deleteCustomFolder(named: name)
                 } label: {
-                    Label("刪除「\(name)」資料夾", systemImage: "trash")
+                    Label(theme.tr("刪除「\(name)」資料夾", "Delete Folder \"\(name)\""), systemImage: "trash")
                 }
             }
         }
@@ -674,9 +704,9 @@ public struct DualSearchSheetView: View {
     private var recentSearchHistorySection: some View {
         if recentSearches.isEmpty {
             ContentUnavailableView(
-                "輸入門牌地址開始搜尋",
+                theme.tr("輸入門牌地址開始搜尋", "Search Taiwan Addresses & Places"),
                 systemImage: "clock.arrow.circlepath",
-                description: Text("搜尋並選取過的地點會自動儲存在「最近搜尋紀錄」中。")
+                description: Text(theme.tr("搜尋並選取過的地點會自動儲存在「最近搜尋紀錄」中。", "Places you search and select will appear here automatically."))
             )
         } else {
             Section {
@@ -717,9 +747,9 @@ public struct DualSearchSheetView: View {
                 }
             } header: {
                 HStack {
-                    Text("最近搜尋紀錄")
+                    Text(theme.tr("最近搜尋紀錄", "Recent Searches"))
                     Spacer()
-                    Button("清除全部") {
+                    Button(theme.tr("清除全部", "Clear All")) {
                         for rec in recentSearches {
                             modelContext.delete(rec)
                         }
@@ -757,13 +787,15 @@ public struct DualSearchSheetView: View {
             ? saveFavTargetAddress
             : (selectedAddress.isEmpty ? (selectedTitle ?? "") : selectedAddress)
         let effectiveCoord = saveFavTargetCoord ?? selectedCoord
-        let quickNames = ["住家", "公司", "車行", "車聚點", "常去地點"]
+        let quickNames = theme.isEnglishUI
+            ? ["Home", "Work", "Shop", "Meetup", "Frequent"]
+            : ["住家", "公司", "車行", "車聚點", "常去地點"]
 
         return NavigationStack {
             Form {
-                Section("自訂地點名稱（原始地址保留不變）") {
+                Section(theme.tr("自訂地點名稱（原始地址保留不變）", "Custom Name (original address preserved)")) {
                     HStack(spacing: 8) {
-                        TextField("輸入自訂名稱（如：家、公司、車行）", text: $saveFavCustomName)
+                        TextField(theme.tr("輸入自訂名稱（如：家、公司、車行）", "Enter custom name (e.g. Home, Work)"), text: $saveFavCustomName)
                             .writingToolsBehavior(.disabled)
                         if !saveFavCustomName.isEmpty {
                             Button {
@@ -789,25 +821,25 @@ public struct DualSearchSheetView: View {
                         }
                     }
 
-                    LabeledContent("原始地址", value: effectiveAddr)
+                    LabeledContent(theme.tr("原始地址", "Original Address"), value: effectiveAddr)
                         .font(.caption)
                 }
-                Section("歸類至資料夾") {
-                    Picker("收藏資料夾", selection: $saveFavFolder) {
+                Section(theme.tr("歸類至資料夾", "Folder")) {
+                    Picker(theme.tr("收藏資料夾", "Save to Folder"), selection: $saveFavFolder) {
                         ForEach(allFolderNames, id: \.self) { f in
-                            Text(f).tag(f)
+                            Text(f == "預設收藏" ? theme.tr("預設收藏", "Default") : f).tag(f)
                         }
                     }
                 }
             }
-            .navigationTitle("收藏並命名地點")
+            .navigationTitle(theme.tr("收藏並命名地點", "Save & Name Place"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showingSaveFavoriteSheet = false }
+                    Button(theme.tr("取消", "Cancel")) { showingSaveFavoriteSheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("儲存") {
+                    Button(theme.tr("儲存", "Save")) {
                         if let coord = effectiveCoord {
                             let displayName = saveFavCustomName.trimmingCharacters(in: .whitespacesAndNewlines)
                             let fallbackTitle = !effectiveAddr.isEmpty ? effectiveAddr : (selectedTitle ?? "收藏地點")
@@ -845,7 +877,10 @@ public struct DualSearchSheetView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        Text("目前車種：\(nav.preferences.vehicle.displayName)")
+                        Text(theme.tr(
+                            "目前車種：\(nav.preferences.vehicle.displayName)",
+                            "Vehicle: \(nav.preferences.vehicle.localizedName(.english))"
+                        ))
                             .font(.caption.bold())
                             .foregroundStyle(theme.routeGlowColor)
                     }
@@ -857,7 +892,7 @@ public struct DualSearchSheetView: View {
                         saveFavFolder = (selectedFolderFilter != "全部") ? selectedFolderFilter : "預設收藏"
                         showingSaveFavoriteSheet = true
                     } label: {
-                        Label("收藏", systemImage: "star.fill")
+                        Label(theme.tr("收藏", "Save"), systemImage: "star.fill")
                             .font(.caption.bold())
                     }
                     .buttonStyle(.bordered)
@@ -865,16 +900,16 @@ public struct DualSearchSheetView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        Toggle("少紅綠燈優先", isOn: $nav.preferences.fewerTrafficLights)
+                        Toggle(theme.tr("少紅綠燈優先", "Fewer Lights"), isOn: $nav.preferences.fewerTrafficLights)
                             .toggleStyle(.button)
-                        Toggle("避開極窄小巷", isOn: $nav.preferences.avoidNarrowAlleys)
+                        Toggle(theme.tr("避開極窄小巷", "Avoid Alleys"), isOn: $nav.preferences.avoidNarrowAlleys)
                             .toggleStyle(.button)
                         if nav.preferences.vehicle == .car {
-                            Toggle("避開收費國道", isOn: $nav.preferences.avoidTolls)
+                            Toggle(theme.tr("避開收費國道", "Avoid Tolls"), isOn: $nav.preferences.avoidTolls)
                                 .toggleStyle(.button)
                         }
                         if nav.preferences.vehicle == .bigBike {
-                            Toggle("重機國道解鎖", isOn: $nav.preferences.unlockBigBikeFreeway)
+                            Toggle(theme.tr("重機國道解鎖", "Freeway Unlock"), isOn: $nav.preferences.unlockBigBikeFreeway)
                                 .toggleStyle(.button)
                                 .tint(.orange)
                         }
@@ -890,9 +925,16 @@ public struct DualSearchSheetView: View {
                             .font(.title2)
                             .foregroundStyle(.cyan)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("預計抵達時目的地天氣：\(w.conditionText) \(Int(w.temperatureCelsius.rounded()))°C")
+                            let cond = NKAppLocalizer.weatherCondition(w.conditionText, lang: theme.appLanguage)
+                            Text(theme.tr(
+                                "預計抵達時目的地天氣：\(cond) \(Int(w.temperatureCelsius.rounded()))°C",
+                                "ETA Weather: \(cond) \(Int(w.temperatureCelsius.rounded()))°C"
+                            ))
                                 .font(.subheadline.bold())
-                            Text("降雨機率 \(w.precipitationProbabilityPercent)% • 風速 \(Int(w.windSpeedKmh.rounded())) km/h")
+                            Text(theme.tr(
+                                "降雨機率 \(w.precipitationProbabilityPercent)% • 風速 \(Int(w.windSpeedKmh.rounded())) km/h",
+                                "Rain \(w.precipitationProbabilityPercent)% • Wind \(Int(w.windSpeedKmh.rounded())) km/h"
+                            ))
                                 .font(.caption)
                                 .foregroundStyle(w.precipitationProbabilityPercent >= 60 ? Color.orange : Color.secondary)
                         }
@@ -903,20 +945,24 @@ public struct DualSearchSheetView: View {
                 }
 
                 if isCalculatingRoutes {
-                    ProgressView("正在依 \(nav.preferences.vehicle.displayName) 路權規劃多方案路線...")
+                    ProgressView(theme.tr(
+                        "正在依 \(nav.preferences.vehicle.displayName) 路權規劃多方案路線...",
+                        "Calculating \(nav.preferences.vehicle.localizedName(.english)) routes..."
+                    ))
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 24)
                 } else {
                     ForEach(routeAlternatives) { route in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Text(route.strategyLabel)
+                                Text(NKAppLocalizer.routeStrategyLabel(route.strategyLabel, lang: theme.appLanguage))
                                     .font(.caption.bold())
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
                                     .background(theme.routeGlowColor, in: Capsule())
                                     .foregroundStyle(.black)
-                                Text("\(max(1, Int(route.expectedTravelTimeSeconds / 60))) 分鐘")
+                                let mins = max(1, Int(route.expectedTravelTimeSeconds / 60))
+                                Text(theme.tr("\(mins) 分鐘", "\(mins) min"))
                                     .font(.title3.bold())
                                 Text(String(format: "• %.1f km", route.totalDistanceMeters / 1000.0))
                                     .font(.subheadline)
@@ -927,10 +973,10 @@ public struct DualSearchSheetView: View {
                                     .foregroundStyle(.secondary)
                             }
                             HStack(spacing: 14) {
-                                Label("紅綠燈 \(route.trafficLightCount) 處", systemImage: "light.beacon.max")
+                                Label(theme.tr("紅綠燈 \(route.trafficLightCount) 處", "\(route.trafficLightCount) lights"), systemImage: "light.beacon.max")
                                     .font(.caption)
                                 if route.vehicle == .scooter {
-                                    Label("兩段式待轉 \(route.twoStageLeftTurnCount) 處", systemImage: "2.square")
+                                    Label(theme.tr("兩段式待轉 \(route.twoStageLeftTurnCount) 處", "\(route.twoStageLeftTurnCount) 2-stage"), systemImage: "2.square")
                                         .font(.caption)
                                         .foregroundStyle(.orange)
                                 }
@@ -943,7 +989,7 @@ public struct DualSearchSheetView: View {
                                             dismiss()
                                         }
                                     } label: {
-                                        Text("開始導航")
+                                        Text(theme.tr("開始導航", "Start"))
                                             .font(.subheadline.bold())
                                             .padding(.horizontal, 14)
                                             .padding(.vertical, 8)
@@ -964,7 +1010,7 @@ public struct DualSearchSheetView: View {
                                         )
                                         dismiss()
                                     } label: {
-                                        Text("預覽路線")
+                                        Text(theme.tr("預覽路線", "Preview"))
                                             .font(.subheadline.bold())
                                             .padding(.horizontal, 15)
                                             .padding(.vertical, 9)

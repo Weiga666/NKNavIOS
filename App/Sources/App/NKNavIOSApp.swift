@@ -237,7 +237,7 @@ public struct RootNavigationShellView: View {
             if let sharedDest = clipboardResolvedLink, hasCompletedWelcomeIntro {
                 ClipboardDestinationBanner(
                     destination: sharedDest,
-                    vehicleDisplayName: nav.preferences.vehicle.displayName,
+                    vehicleDisplayName: nav.preferences.vehicle.localizedName(theme.appLanguage),
                     theme: theme,
                     onStartNavigation: {
                         let target = sharedDest
@@ -308,7 +308,7 @@ public struct RootNavigationShellView: View {
                 case .voiceStudio:
                     VoicePackStudioView(audioManager: audio, theme: theme)
                 case .cctvNearMe:
-                    CctvPlayerSheet(centerCoordinate: nav.currentCoordinate)
+                    CctvPlayerSheet(centerCoordinate: nav.currentCoordinate, theme: theme)
                 case .settings:
                     SettingsAndThemeSheetView(
                         theme: theme,
@@ -577,7 +577,7 @@ public struct RootNavigationShellView: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .tint(theme.routeGlowColor)
-                    Text("正在載入離線地圖...")
+                    Text(theme.tr("正在載入離線地圖...", "Loading offline map..."))
                         .font(.caption.bold())
                 }
                 .padding(.horizontal, 14)
@@ -592,7 +592,7 @@ public struct RootNavigationShellView: View {
                     ProgressView(value: progress)
                         .frame(width: 72)
                         .tint(theme.routeGlowColor)
-                    Text("圖資匯入 \(Int(progress * 100))%")
+                    Text(theme.tr("圖資匯入 \(Int(progress * 100))%", "Importing Map \(Int(progress * 100))%"))
                         .font(.caption.bold().monospacedDigit())
                 }
                 .padding(.horizontal, 14)
@@ -607,9 +607,9 @@ public struct RootNavigationShellView: View {
                     HStack(spacing: 10) {
                         Image(systemName: "map.fill")
                             .foregroundStyle(theme.routeGlowColor)
-                        Text("尚未載入離線圖資")
+                        Text(theme.tr("尚未載入離線圖資", "Offline map not installed"))
                             .font(.caption.bold())
-                        Button("前往設定") {
+                        Button(theme.tr("前往設定", "Settings")) {
                             activeSheet = .settings
                         }
                         .font(.caption.bold())
@@ -656,11 +656,11 @@ public struct RootNavigationShellView: View {
                         .foregroundStyle(theme.routeGlowColor.gradient)
                         .shadow(color: theme.routeGlowColor.opacity(0.45), radius: 18, y: 6)
 
-                    Text("歡迎使用 NKNav")
+                    Text(theme.tr("歡迎使用 NKNav", "Welcome to NKNav"))
                         .font(.largeTitle.bold())
                         .foregroundStyle(.white)
 
-                    Text("專為台灣道路打造的三車種離線導航與測速守護")
+                    Text(theme.tr("專為台灣道路打造的三車種離線導航與測速守護", "Offline 3-Vehicle Taiwan Navigation & Speed Camera Guard"))
                         .font(.subheadline)
                         .multilineTextAlignment(.center)
                         .foregroundStyle(Color.white.opacity(0.75))
@@ -671,26 +671,26 @@ public struct RootNavigationShellView: View {
                     introFeatureRow(
                         icon: "moped.fill",
                         tint: .cyan,
-                        title: "汽車・大型重機・白牌機車專屬路權",
-                        description: "自動區分快慢車道、高架平面與兩段式待轉，並支援禁轉時段規則。"
+                        title: theme.tr("汽車・大型重機・白牌機車專屬路權", "Car, Big Bike & Scooter Road Rights"),
+                        description: theme.tr("自動區分快慢車道、高架平面與兩段式待轉，並支援禁轉時段規則。", "Smart fast/slow lanes, viaduct/surface separation & two-stage left turns.")
                     )
                     introFeatureRow(
                         icon: "camera.metering.spot",
                         tint: .orange,
-                        title: "精準車道測速與科技執法預警",
-                        description: "辨識行駛方向與車道，整合固定測速、區間測速與科技執法提醒。"
+                        title: theme.tr("精準車道測速與科技執法預警", "Directional Speed & AI Camera Alerts"),
+                        description: theme.tr("辨識行駛方向與車道，整合固定測速、區間測速與科技執法提醒。", "Direction-aware fixed cameras, average speed zones & AI enforcement.")
                     )
                     introFeatureRow(
                         icon: "map.fill",
                         tint: .mint,
-                        title: "全台離線 3D 地圖與 668 萬門牌",
-                        description: "零網路也能秒速搜尋台灣門牌地址、交叉路口與常用收藏資料夾。"
+                        title: theme.tr("全台離線 3D 地圖與 668 萬門牌", "Full Offline 3D Taiwan Map & 6.68M Addresses"),
+                        description: theme.tr("零網路也能秒速搜尋台灣門牌地址、交叉路口與常用收藏資料夾。", "Instant offline search for addresses, intersections & organized favorites.")
                     )
                     introFeatureRow(
                         icon: "sparkles",
                         tint: .purple,
-                        title: "Liquid Glass 極簡駕馭介面",
-                        description: "動態島即時指引、行車黑盒子紀錄與可自訂語音包一次到位。"
+                        title: theme.tr("Liquid Glass 極簡駕馭介面", "Minimalist Liquid Glass Driving UI"),
+                        description: theme.tr("動態島即時指引、行車黑盒子紀錄與可自訂語音包一次到位。", "Live Activities, Trip BlackBox recorder & custom voice studio.")
                     )
                 }
                 .padding(20)
@@ -709,7 +709,7 @@ public struct RootNavigationShellView: View {
                     }
                     nav.startBrowseLocationUpdates()
                 } label: {
-                    Text("開始使用")
+                    Text(theme.tr("開始使用", "Get Started"))
                         .font(.headline.bold())
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 16)
@@ -850,15 +850,15 @@ private struct ClipboardDestinationBanner: View {
                     .font(.title2)
                     .foregroundStyle(theme.routeGlowColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("偵測到複製的地圖地點：\(destination.title)")
+                    Text(theme.tr("偵測到複製的地圖地點：\(destination.title)", "Detected Copied Map Place: \(destination.title)"))
                         .font(.subheadline.bold())
                         .lineLimit(1)
-                    Text("依 \(vehicleDisplayName) 路權直接導航？")
+                    Text(theme.tr("依 \(vehicleDisplayName) 路權直接導航？", "Navigate using \(vehicleDisplayName) routing?"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("導航", action: onStartNavigation)
+                Button(theme.tr("導航", "Go"), action: onStartNavigation)
                     .font(.caption.bold())
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)

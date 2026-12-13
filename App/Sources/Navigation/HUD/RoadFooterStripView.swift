@@ -39,12 +39,13 @@ struct CurrentRoadFooterStripView: View {
         for opt in nav.availableParallelRoadOptions {
             if seenLocks.insert(opt.targetLock).inserted {
                 let roadPrefix = opt.roadName.isEmpty ? "" : "\(opt.roadName) • "
-                let suffix = opt.isCurrent ? "（目前）" : ""
-                list.append(LaneWheelEntry(lock: opt.targetLock, displayTitle: "\(roadPrefix)\(opt.label)\(suffix)"))
+                let suffix = opt.isCurrent ? theme.tr("（目前）", " (Current)") : ""
+                let locLabel = NKAppLocalizer.laneLabel(opt.label, lang: theme.appLanguage)
+                list.append(LaneWheelEntry(lock: opt.targetLock, displayTitle: "\(roadPrefix)\(locLabel)\(suffix)"))
             }
         }
         if nav.preferences.startLayer != .automatic || !list.isEmpty {
-            list.append(LaneWheelEntry(lock: .automatic, displayTitle: "智慧自動判別"))
+            list.append(LaneWheelEntry(lock: .automatic, displayTitle: theme.tr("智慧自動判別", "Smart Auto")))
         }
         return list
     }
@@ -60,7 +61,7 @@ struct CurrentRoadFooterStripView: View {
                     Image(systemName: "info.circle.fill")
                         .font(.caption)
                         .foregroundStyle(.yellow)
-                    Text("此路段無平行高架或快慢車道可切換")
+                    Text(theme.tr("此路段無平行高架或快慢車道可切換", "No parallel elevated or fast/slow lanes here"))
                         .font(.caption.weight(.semibold))
                 }
                 .padding(.horizontal, 14)
@@ -72,7 +73,7 @@ struct CurrentRoadFooterStripView: View {
             if showingWheelPicker && !wheelEntries.isEmpty {
                 VStack(spacing: 6) {
                     HStack {
-                        Button("取消") {
+                        Button(theme.tr("取消", "Cancel")) {
                             withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
                                 showingWheelPicker = false
                             }
@@ -82,12 +83,12 @@ struct CurrentRoadFooterStripView: View {
 
                         Spacer()
 
-                        Text("滾動切換行駛車道")
+                        Text(theme.tr("滾動切換行駛車道", "Switch Road Layer"))
                             .font(.subheadline.weight(.bold))
 
                         Spacer()
 
-                        Button("套用") {
+                        Button(theme.tr("套用", "Apply")) {
                             let chosen = pickerSelection
                             withAnimation(.spring(response: 0.30, dampingFraction: 0.84)) {
                                 showingWheelPicker = false
@@ -157,7 +158,7 @@ struct CurrentRoadFooterStripView: View {
                         }
                     }
 
-                    Text(nav.currentRoadName.isEmpty ? "定位道路中..." : nav.currentRoadName)
+                    Text(nav.currentRoadName.isEmpty ? theme.tr("定位道路中...", "Locating road...") : nav.currentRoadName)
                         .font(.caption.weight(.bold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
@@ -165,7 +166,7 @@ struct CurrentRoadFooterStripView: View {
                         .allowsTightening(true)
 
                     if !nav.currentLaneLabel.isEmpty {
-                        Text(nav.currentLaneLabel)
+                        Text(NKAppLocalizer.laneLabel(nav.currentLaneLabel, lang: theme.appLanguage))
                             .font(.system(size: 11, weight: .bold))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
@@ -229,7 +230,7 @@ struct CurrentRoadFooterStripView: View {
     private var routeDirectionAndMileageText: String? {
         var parts: [String] = []
         if !nav.currentRouteDirection.isEmpty {
-            parts.append(nav.currentRouteDirection)
+            parts.append(NKAppLocalizer.directionLabel(nav.currentRouteDirection, lang: theme.appLanguage))
         }
         if let km = nav.currentRouteMileageKm {
             parts.append(String(format: "%.1fK", km))

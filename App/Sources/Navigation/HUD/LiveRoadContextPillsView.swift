@@ -25,7 +25,10 @@ struct LiveRoadContextPillsView: View {
                         Image(systemName: "road.lanes.curved.right")
                             .font(.caption.bold())
                             .foregroundStyle(.green)
-                        Text("開放路肩 限速 \(nav.openShoulderSpeedKmh > 0 ? nav.openShoulderSpeedKmh : 60)")
+                        Text(theme.tr(
+                            "開放路肩 限速 \(nav.openShoulderSpeedKmh > 0 ? nav.openShoulderSpeedKmh : 60)",
+                            "Open Shoulder \(nav.openShoulderSpeedKmh > 0 ? nav.openShoulderSpeedKmh : 60) km/h"
+                        ))
                             .font(.caption.bold())
                             .foregroundStyle(.white)
                         if !nav.openShoulderHours.isEmpty {
@@ -48,7 +51,10 @@ struct LiveRoadContextPillsView: View {
                         Image(systemName: "pawprint.fill")
                             .font(.caption.bold())
                             .foregroundStyle(.yellow)
-                        Text("注意動物出沒 • \(NavigationHUDView.formatDistance(nav.roadkillDistanceMeters))")
+                        Text(theme.tr(
+                            "注意動物出沒 • \(NavigationHUDView.formatDistance(nav.roadkillDistanceMeters))",
+                            "Wildlife Ahead • \(NavigationHUDView.formatDistance(nav.roadkillDistanceMeters))"
+                        ))
                             .font(.caption.bold().monospacedDigit())
                             .foregroundStyle(.yellow)
                     }
@@ -66,7 +72,7 @@ struct LiveRoadContextPillsView: View {
                         Image(systemName: "arrow.up.and.down.square.fill")
                             .font(.caption.bold())
                             .foregroundStyle(.orange)
-                        Text(String(format: "限高 %.1f m", nav.currentHeightLimitMeters))
+                        Text(String(format: theme.tr("限高 %.1f m", "Height %.1f m"), nav.currentHeightLimitMeters))
                             .font(.caption.bold().monospacedDigit())
                             .foregroundStyle(.orange)
                     }

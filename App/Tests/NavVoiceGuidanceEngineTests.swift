@@ -350,6 +350,34 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertNil(emDup)
     }
 
+    /// Req #74 (v1.0.32): English voice guidance generates natural English grammar across P4/P3/P2/P1
+    /// and hot-switches independently of UI language.
+    func testEnglishVoiceGuidancePhrasing() {
+        let stepLeft = makeStep(
+            routeIdx: 1, distFromPrev: 600, atSignal: true,
+            actionSlot: 900002, actionText: "左轉",
+            laneSlot: 800202, laneText: "請行駛左側兩車道"
+        )
+        let prevTokens = NavVoiceGuidanceEngine.buildPreviewAnnouncement(
+            step: stepLeft, nextStep: nil, remainingMeters: 500, nearPreviousSignal: false, dCloseMeters: 70, language: .english
+        )
+        let prevText = prevTokens.map(\.text).joined(separator: " ")
+        XCTAssertTrue(prevText.contains("In 500 meters"))
+        XCTAssertTrue(prevText.contains("Use the left two lanes"))
+        XCTAssertTrue(prevText.contains("turn left"))
+        XCTAssertTrue(prevText.contains("at the traffic light"))
+
+        let postTokens = NavVoiceGuidanceEngine.buildPostDistanceAnnouncement(step: stepLeft, remainingMeters: 1000, language: .english)
+        let postText = postTokens.map(\.text).joined(separator: " ")
+        XCTAssertTrue(postText.contains("Continue for"))
+        XCTAssertTrue(postText.contains("1 kilometer"))
+        XCTAssertTrue(postText.contains("turn left"))
+
+        let arrTokens = NavVoiceGuidanceEngine.buildArrivalAnnouncement(side: .right, language: .english)
+        let arrText = arrTokens.map(\.text).joined(separator: ", ")
+        XCTAssertEqual(arrText, "you have arrived at your destination, on your right")
+    }
+
     /// Bug #69 & Req #22: Roundabout exit numbering + exit announcement & dual-signal spacing gating.
     func testRoundaboutAndDualSignalSpacingV17() {
         // Bug #69: Enter roundabout -> 2nd exit -> slow lane

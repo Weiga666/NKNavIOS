@@ -1,7 +1,24 @@
 import Foundation
 
+/// Req #74 (v1.0.32): Independent Navigation Voice Language (configurable separately from UI language!).
+public enum NKVoiceLanguage: String, CaseIterable, Codable, Sendable, Identifiable {
+    case traditionalChinese = "zh-TW"
+    case english = "en-US"
+
+    public var id: String { rawValue }
+
+    public var bcp47Code: String { rawValue }
+
+    public var nativeLabel: String {
+        switch self {
+        case .traditionalChinese: return "繁體中文"
+        case .english: return "English"
+        }
+    }
+}
+
 /// Categories for the Custom Voice Pack Studio (`VoicePackKit`).
-/// Default voice uses native zh-TW TTS for every slot; once the user records or imports an audio file
+/// Default voice uses native zh-TW or en-US TTS for every slot; once the user records or imports an audio file
 /// for a slot, `AudioPromptManager` seamlessly plays the custom clip instead of TTS for that slot.
 public enum NKVoiceCategory: String, Sendable, CaseIterable, Codable {
     case turnAndLane = "轉彎與車道指引"
@@ -14,9 +31,19 @@ public struct NKVoiceSlot: Identifiable, Sendable, Codable, Hashable {
     public let id: UInt32               // Stable semantic slot ID (backwards-compatible with existing .nvpack)
     public let slotNumber: Int          // 1...N human-friendly index
     public let category: NKVoiceCategory
-    public let title: String            // Short label shown in studio list
+    public let title: String            // Short label shown in studio list (zh-TW)
     public let teleprompterLine: String // Default zh-TW TTS script & recording teleprompter prompt
     public let fallbackVawFile: String? // Optional legacy alert chime reference
+
+    public func teleprompterLine(for language: NKVoiceLanguage) -> String {
+        switch language {
+        case .traditionalChinese:
+            return teleprompterLine
+        case .english:
+            let en = NKVoiceSlotCatalog.defaultText(for: id, language: .english)
+            return en.isEmpty ? teleprompterLine : en
+        }
+    }
 }
 
 /// Atomic voice token combining an optional customizable `slotID` with its canonical default TTS text.
@@ -70,7 +97,7 @@ public enum NKVoiceSlotCatalog {
         .init(id: 800205, slotNumber: 30, category: .turnAndLane, title: "請行駛中間車道",          teleprompterLine: "請行駛中間車道", fallbackVawFile: nil),
         .init(id: 800206, slotNumber: 31, category: .turnAndLane, title: "請行駛中間兩車道",        teleprompterLine: "請行駛中間兩車道", fallbackVawFile: nil),
 
-        // 2. 高架、匝道與圓環 (14 句)
+        // 2. 高架、匝道與圓環 (20 句)
         .init(id: 500101, slotNumber: 32, category: .rampAndTunnel, title: "進入高架道路",          teleprompterLine: "進入高架道路", fallbackVawFile: nil),
         .init(id: 500511, slotNumber: 33, category: .rampAndTunnel, title: "靠右上匝道",            teleprompterLine: "靠右上匝道", fallbackVawFile: nil),
         .init(id: 500522, slotNumber: 34, category: .rampAndTunnel, title: "靠左上匝道",            teleprompterLine: "靠左上匝道", fallbackVawFile: nil),
@@ -123,8 +150,118 @@ public enum NKVoiceSlotCatalog {
 
     private static let slotMap: [UInt32: NKVoiceSlot] = Dictionary(uniqueKeysWithValues: allSlots.map { ($0.id, $0) })
 
-    /// Default zh-TW TTS text for any semantic slot ID (including extended distance/speed-limit codes).
-    public static func defaultText(for slotID: UInt32) -> String {
+    private static let englishTextMap: [UInt32: String] = [
+        // Distances
+        300210: "In 100 meters",
+        300215: "In 150 meters",
+        300220: "In 200 meters",
+        300300: "In 300 meters",
+        300400: "In 400 meters",
+        300500: "In 500 meters",
+        300600: "In 600 meters",
+        300700: "In 700 meters",
+        300800: "In 800 meters",
+        300900: "In 900 meters",
+        301000: "In 1 kilometer",
+        301500: "In 1.5 kilometers",
+        302000: "In 2 kilometers",
+        // Prefixes & connectors
+        800111: "at the traffic light",
+        800112: "after the next traffic light, at the second light",
+        800113: "at the next intersection after the traffic light",
+        800114: "at the intersection ahead",
+        800115: "ahead",
+        800116: "then",
+        800117: "Continue for",
+        // Turns & lanes
+        900002: "turn left",
+        900001: "turn right",
+        900007: "bear left",
+        900004: "bear right",
+        900009: "make a sharp left",
+        900006: "make a sharp right",
+        400300: "make a U-turn",
+        900050: "make a two-stage left turn",
+        900003: "continue straight",
+        400200: "Use the left lane",
+        400100: "Use the right lane",
+        800201: "Use the leftmost lane",
+        800202: "Use the left two lanes",
+        800203: "Use the rightmost lane",
+        800204: "Use the right two lanes",
+        800205: "Use the middle lane",
+        800206: "Use the middle two lanes",
+        // Ramps, highways, tunnels, roundabouts
+        500101: "enter the viaduct",
+        500511: "keep right onto the ramp",
+        500522: "keep left onto the ramp",
+        500526: "turn right onto the ramp",
+        500525: "turn left onto the ramp",
+        500502: "take the exit on the right",
+        500503: "enter the expressway",
+        500501: "enter the freeway",
+        500500: "exit the freeway",
+        500518: "keep left to exit the freeway",
+        500519: "keep right to exit the freeway",
+        500529: "keep left to enter the expressway",
+        500530: "keep right to enter the expressway",
+        500533: "keep left to enter the freeway",
+        500534: "keep right to enter the freeway",
+        500540: "exit the expressway",
+        500541: "keep left to exit the expressway",
+        500542: "keep right to exit the expressway",
+        400201: "keep left",
+        400101: "keep right",
+        500504: "enter the fast lane",
+        500505: "enter the slow lane",
+        500300: "enter the tunnel",
+        500201: "enter the underpass",
+        200009: "enter the roundabout",
+        200010: "exit the roundabout",
+        // Cameras & speed enforcement
+        700800: "fixed speed camera ahead",
+        700804: "average speed zone ahead",
+        700803: "red light and speed camera ahead",
+        700805: "red light camera ahead",
+        700806: "automated enforcement camera ahead",
+        700801: "mobile speed trap zone ahead",
+        700010: "speed limit 15",
+        700020: "speed limit 20",
+        700030: "speed limit 30",
+        700040: "speed limit 40",
+        700050: "speed limit 50",
+        700060: "speed limit 60",
+        700070: "speed limit 70",
+        700080: "speed limit 80",
+        700090: "speed limit 90",
+        700100: "speed limit 100",
+        700110: "speed limit 110",
+        700006: "please slow down",
+        800401: "entering average speed zone",
+        800402: "approaching end of average speed zone",
+        800403: "average speed zone ended",
+        800404: "overspeeding, slow down to",
+        // Session events
+        700007: "drive safely",
+        900013: "off route, recalculating",
+        900018: "waypoint reached",
+        800301: "arrive at your destination",
+        800302: "your destination is on the left",
+        800303: "your destination is on the right",
+        800304: "your destination is ahead",
+        900016: "you have arrived at your destination",
+        900039: "please turn on your headlights",
+        900070: "simulation started",
+        900071: "simulation ended"
+    ]
+
+    /// Default TTS text for any semantic slot ID in Traditional Chinese (`zh-TW`) or English (`en-US`).
+    public static func defaultText(for slotID: UInt32, language: NKVoiceLanguage = .traditionalChinese) -> String {
+        if language == .english {
+            if let en = englishTextMap[slotID] {
+                return en
+            }
+        }
         if let slot = slotMap[slotID] {
             return slot.teleprompterLine
         }
@@ -151,6 +288,27 @@ public enum NKVoiceSlotCatalog {
         case 700110: return "限速 110 公里"
         case 900039: return "請開啟大燈"
         default: return ""
+        }
+    }
+
+    /// Translates official Taiwan AI Tech Enforcement item labels decoded from `net.camera` into English.
+    public static func translateTechEnforcementItem(_ zhItem: String, to language: NKVoiceLanguage) -> String {
+        guard language == .english else { return zhItem }
+        let trimmed = zhItem.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch trimmed {
+        case "闖紅燈": return "running a red light"
+        case "未依標誌標線號誌行駛": return "disobeying traffic signs or markings"
+        case "車輛未禮讓行人": return "failure to yield to pedestrians"
+        case "跨越雙白實線": return "crossing double solid white lines"
+        case "轉彎未依規定": return "improper turning"
+        case "機車未兩段式左轉": return "scooter two-stage left turn violation"
+        case "佔用機車停等區": return "occupying scooter waiting box"
+        case "未保持路口淨空": return "blocking the intersection"
+        case "違規迴轉": return "illegal U-turn"
+        case "噪音": return "vehicle noise enforcement"
+        case "跨越雙黃線": return "crossing double yellow lines"
+        case "跨越槽化線": return "crossing channelization markings"
+        default: return "automated traffic enforcement"
         }
     }
 

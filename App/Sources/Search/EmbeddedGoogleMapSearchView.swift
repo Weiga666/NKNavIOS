@@ -19,7 +19,7 @@ public struct EmbeddedGoogleMapSearchView: View {
 
     @State private var searchInput: String = ""
     @State private var submittedSearchURL: URL?
-    @State private var currentWebTitle: String = "Google 地圖目前選點"
+    @State private var currentWebTitle: String = ""
     @State private var detectedPinCoordinate: CLLocationCoordinate2D?
 
     public init(
@@ -39,7 +39,7 @@ public struct EmbeddedGoogleMapSearchView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
-                    TextField("在 Google 地圖搜尋店家、景點或地址", text: $searchInput)
+                    TextField(theme.tr("在 Google 地圖搜尋店家、景點或地址", "Search places or addresses on Google Maps"), text: $searchInput)
                         .autocorrectionDisabled()
                         .writingToolsBehavior(.disabled)
                         .submitLabel(.search)
@@ -60,7 +60,7 @@ public struct EmbeddedGoogleMapSearchView: View {
                 .padding(.vertical, 9)
                 .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
 
-                Button("搜尋") {
+                Button(theme.tr("搜尋", "Search")) {
                     submitEmbeddedSearch()
                 }
                 .font(.subheadline.bold())
@@ -74,6 +74,7 @@ public struct EmbeddedGoogleMapSearchView: View {
             ZStack(alignment: .bottom) {
                 GoogleMapsInteractiveWebView(
                     initialCenter: initialCenter,
+                    languageCode: theme.isEnglishUI ? "en" : "zh-TW",
                     requestedURL: submittedSearchURL,
                     onDetectedPlace: { title, coord in
                         currentWebTitle = title
@@ -83,20 +84,27 @@ public struct EmbeddedGoogleMapSearchView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
                 if let coord = detectedPinCoordinate {
+                    let effectiveTitle = currentWebTitle.isEmpty
+                        ? theme.tr("Google 地圖目前選點", "Selected Google Maps Pin")
+                        : currentWebTitle
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(currentWebTitle)
+                            Text(effectiveTitle)
                                 .font(.subheadline.bold())
                                 .lineLimit(1)
-                            Text(String(format: "%.5f, %.5f • 可看評論與街景後直導", coord.latitude, coord.longitude))
+                            Text(String(
+                                format: theme.isEnglishUI ? "%.5f, %.5f • Reviews & Street View" : "%.5f, %.5f • 可看評論與街景後直導",
+                                coord.latitude,
+                                coord.longitude
+                            ))
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
                         Button {
-                            onSelectDestination(currentWebTitle, coord)
+                            onSelectDestination(effectiveTitle, coord)
                         } label: {
-                            Label("路線預覽", systemImage: "arrow.triangle.turn.up.right.circle.fill")
+                            Label(theme.tr("路線預覽", "Preview"), systemImage: "arrow.triangle.turn.up.right.circle.fill")
                                 .font(.subheadline.bold())
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 10)
@@ -121,10 +129,12 @@ public struct EmbeddedGoogleMapSearchView: View {
                 if let resolved = await GoogleMapsLinkParser.resolveSharedInput(trimmed) {
                     currentWebTitle = resolved.title
                     detectedPinCoordinate = resolved.coordinate
+                    let hl = theme.isEnglishUI ? "en" : "zh-TW"
                     let urlStr = String(
-                        format: "https://www.google.com/maps/place/%.6f,%.6f/@%.6f,%.6f,17z?hl=zh-TW",
+                        format: "https://www.google.com/maps/place/%.6f,%.6f/@%.6f,%.6f,17z?hl=%@",
                         resolved.coordinate.latitude, resolved.coordinate.longitude,
-                        resolved.coordinate.latitude, resolved.coordinate.longitude
+                        resolved.coordinate.latitude, resolved.coordinate.longitude,
+                        hl
                     )
                     submittedSearchURL = URL(string: urlStr)
                 }
@@ -132,11 +142,13 @@ public struct EmbeddedGoogleMapSearchView: View {
             return
         }
         let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trimmed
+        let hl = theme.isEnglishUI ? "en" : "zh-TW"
         let urlStr = String(
-            format: "https://www.google.com/maps/search/%@/@%.5f,%.5f,15z?hl=zh-TW",
+            format: "https://www.google.com/maps/search/%@/@%.5f,%.5f,15z?hl=%@",
             encoded,
             initialCenter.latitude,
-            initialCenter.longitude
+            initialCenter.longitude,
+            hl
         )
         if let url = URL(string: urlStr) {
             submittedSearchURL = url
@@ -146,6 +158,7 @@ public struct EmbeddedGoogleMapSearchView: View {
 
 private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
     let initialCenter: CLLocationCoordinate2D
+    let languageCode: String
     let requestedURL: URL?
     var onDetectedPlace: @MainActor (String, CLLocationCoordinate2D) -> Void
 
@@ -180,9 +193,10 @@ private struct GoogleMapsInteractiveWebView: UIViewRepresentable {
         webView.uiDelegate = context.coordinator
 
         let urlStr = String(
-            format: "https://www.google.com/maps/@%.5f,%.5f,16z?hl=zh-TW",
+            format: "https://www.google.com/maps/@%.5f,%.5f,16z?hl=%@",
             initialCenter.latitude,
-            initialCenter.longitude
+            initialCenter.longitude,
+            languageCode
         )
         if let url = URL(string: urlStr) {
             webView.load(URLRequest(url: url))

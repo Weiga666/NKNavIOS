@@ -293,14 +293,14 @@ private struct TopSpeedAndLimitClusterView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
 
-                        Text("均速/建議")
+                        Text(theme.tr("均速/建議", "Avg / Rec"))
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(.secondary)
                     } else {
                         Text("\(roundedAvg)")
                             .font(.system(size: (compact ? 20 : 24) * btnScale, weight: .black, design: .rounded).monospacedDigit())
                             .foregroundStyle(avgColor)
-                        Text("均速")
+                        Text(theme.tr("均速", "Avg"))
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(.secondary)
                     }
@@ -338,7 +338,7 @@ private struct TopLeftTurnGuidanceView: View {
                             .font(.system(size: compact ? 20 : 24, weight: .heavy, design: .rounded).monospacedDigit())
                             .lineLimit(1)
                         if step.maneuver == .twoStageLeftTurn {
-                            Text("兩段式")
+                            Text(theme.tr("兩段式", "2-Stage"))
                                 .font(.caption2.bold())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
@@ -353,7 +353,7 @@ private struct TopLeftTurnGuidanceView: View {
                         }
                     }
 
-                    Text(step.roadName.isEmpty ? "繼續行駛" : step.roadName)
+                    Text(step.roadName.isEmpty ? theme.tr("繼續行駛", "Continue") : step.roadName)
                         .font(compact ? .subheadline.bold() : .headline.bold())
                         .lineLimit(2)
                         .minimumScaleFactor(0.78)
@@ -373,14 +373,16 @@ private struct TopLeftTurnGuidanceView: View {
                     laneArrowGuidanceBar(
                         masks: step.laneArrowMasks,
                         recommendedMask: step.recommendedLaneMask,
-                        hint: NavSessionController.laneGuidanceText(
+                        hint: NKAppLocalizer.laneGuidanceHint(
                             laneCount: step.laneCount,
-                            mask: step.recommendedLaneMask
+                            mask: step.recommendedLaneMask,
+                            lang: theme.appLanguage
                         )
                     )
-                } else if let laneHint = NavSessionController.laneGuidanceText(
+                } else if let laneHint = NKAppLocalizer.laneGuidanceHint(
                     laneCount: step.laneCount,
-                    mask: step.recommendedLaneMask
+                    mask: step.recommendedLaneMask,
+                    lang: theme.appLanguage
                 ) {
                     Label(laneHint, systemImage: "road.lanes")
                         .font(.caption2.weight(.bold))
@@ -578,7 +580,7 @@ private struct TopCameraAlertRowView: View {
                     )
 
                 HStack(spacing: 6) {
-                    Text(cam.categoryLabel)
+                    Text(cam.localizedCategoryLabel(theme.appLanguage))
                         .font(.subheadline.weight(.heavy))
                         .foregroundStyle(isCamOverspeed ? Color.white : Color.primary)
                         .lineLimit(1)
@@ -587,7 +589,7 @@ private struct TopCameraAlertRowView: View {
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(isCamOverspeed ? Color.yellow : theme.routeGlowColor)
                     if cam.speedLimitKmh > 0 {
-                        Text("• 限\(cam.speedLimitKmh)")
+                        Text(theme.tr("• 限\(cam.speedLimitKmh)", "• \(cam.speedLimitKmh)"))
                             .font(.caption.bold())
                             .foregroundStyle(isCamOverspeed ? Color.white.opacity(0.92) : Color.secondary)
                     }
@@ -634,7 +636,9 @@ private struct TopSectionSpeedLeftTimerRow: View {
                 Text("•")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                Text("餘 \(NavigationHUDView.formatDistance(zone.remainingMeters))")
+                Text(theme.isEnglishUI
+                     ? "\(NavigationHUDView.formatDistance(zone.remainingMeters)) left"
+                     : "餘 \(NavigationHUDView.formatDistance(zone.remainingMeters))")
                     .font(.caption.weight(.bold).monospacedDigit())
                     .foregroundStyle(theme.routeGlowColor)
             }

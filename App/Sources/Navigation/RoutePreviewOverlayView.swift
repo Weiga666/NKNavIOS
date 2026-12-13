@@ -50,9 +50,11 @@ public struct RoutePreviewOverlayView: View {
 
     private var originLabel: String {
         if nav.isDeveloperDebugMode && !nav.developerVirtualOriginLabel.isEmpty {
-            return "虛擬起點：\(nav.developerVirtualOriginLabel)"
+            return theme.tr("虛擬起點：\(nav.developerVirtualOriginLabel)", "Virtual Origin: \(nav.developerVirtualOriginLabel)")
         }
-        return nav.currentRoadName.isEmpty ? "目前位置" : "目前位置（\(nav.currentRoadName)）"
+        return nav.currentRoadName.isEmpty
+            ? theme.tr("目前位置", "Current Location")
+            : theme.tr("目前位置（\(nav.currentRoadName)）", "Current Location (\(nav.currentRoadName))")
     }
 
     private var actionableSteps: [NKRouteStep] {
@@ -111,7 +113,7 @@ public struct RoutePreviewOverlayView: View {
                         .background(Color.secondary.opacity(0.16), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("退出路線預覽")
+                .accessibilityLabel(theme.tr("退出路線預覽", "Exit Route Preview"))
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -127,7 +129,7 @@ public struct RoutePreviewOverlayView: View {
                         Image(systemName: "mappin.circle.fill")
                             .font(.caption)
                             .foregroundStyle(.red)
-                        Text(nav.destinationName.isEmpty ? "目的地" : nav.destinationName)
+                        Text(nav.destinationName.isEmpty ? theme.tr("目的地", "Destination") : nav.destinationName)
                             .font(.subheadline.bold())
                             .foregroundStyle(.primary)
                             .lineLimit(1)
@@ -156,7 +158,9 @@ public struct RoutePreviewOverlayView: View {
                         .background((isSaved ? Color.yellow : theme.routeGlowColor).opacity(0.16), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(existingFavoriteAtDestination != nil ? "編輯收藏名稱" : "收藏並命名此地點")
+                .accessibilityLabel(existingFavoriteAtDestination != nil
+                    ? theme.tr("編輯收藏名稱", "Edit Saved Name")
+                    : theme.tr("收藏並命名此地點", "Save & Name Place"))
 
                 Button {
                     nav.fitEntirePreviewRoute()
@@ -168,7 +172,7 @@ public struct RoutePreviewOverlayView: View {
                         .background(theme.routeGlowColor.opacity(0.14), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("全覽完整路線")
+                .accessibilityLabel(theme.tr("全覽完整路線", "Fit Entire Route"))
             }
 
             // Google Maps-style Vehicle Mode Switcher Row
@@ -181,7 +185,7 @@ public struct RoutePreviewOverlayView: View {
                         HStack(spacing: 5) {
                             Image(systemName: mode.sfSymbolName)
                                 .font(.caption.bold())
-                            Text(mode.displayName)
+                            Text(mode.localizedName(theme.appLanguage))
                                 .font(.caption.bold())
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
@@ -210,20 +214,20 @@ public struct RoutePreviewOverlayView: View {
                         .foregroundStyle(showOptionsRow ? theme.routeGlowColor : Color.primary)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("路線偏好選項")
+                .accessibilityLabel(theme.tr("路線偏好選項", "Route Preferences"))
             }
 
             if showOptionsRow {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        optionChip("結合離線路況", isOn: $nav.preferences.useOfflineTraffic)
-                        optionChip("少紅綠燈", isOn: $nav.preferences.fewerTrafficLights)
-                        optionChip("避開小巷", isOn: $nav.preferences.avoidNarrowAlleys)
+                        optionChip(theme.tr("結合離線路況", "Offline Traffic"), isOn: $nav.preferences.useOfflineTraffic)
+                        optionChip(theme.tr("少紅綠燈", "Fewer Lights"), isOn: $nav.preferences.fewerTrafficLights)
+                        optionChip(theme.tr("避開小巷", "Avoid Alleys"), isOn: $nav.preferences.avoidNarrowAlleys)
                         if nav.preferences.vehicle == .car {
-                            optionChip("避開收費國道", isOn: $nav.preferences.avoidTolls)
+                            optionChip(theme.tr("避開收費國道", "Avoid Tolls"), isOn: $nav.preferences.avoidTolls)
                         }
                         if nav.preferences.vehicle == .bigBike {
-                            optionChip("重機國道解鎖", isOn: $nav.preferences.unlockBigBikeFreeway)
+                            optionChip(theme.tr("重機國道解鎖", "Freeway Unlock"), isOn: $nav.preferences.unlockBigBikeFreeway)
                         }
                     }
                 }
@@ -267,12 +271,16 @@ public struct RoutePreviewOverlayView: View {
                     Image(systemName: weather.sfSymbolName)
                         .font(.caption.bold())
                         .foregroundStyle(.cyan)
-                    Text("抵達時 \(Int(weather.temperatureCelsius.rounded()))°C • 降雨 \(weather.precipitationProbabilityPercent)%")
+                    Text(theme.tr(
+                        "抵達時 \(Int(weather.temperatureCelsius.rounded()))°C • 降雨 \(weather.precipitationProbabilityPercent)%",
+                        "ETA \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%"
+                    ))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                     Spacer()
                     if let r = selectedRoute {
-                        Text("預計 \(formattedArrivalTime(secondsFromNow: r.expectedTravelTimeSeconds)) 抵達")
+                        let etaStr = formattedArrivalTime(secondsFromNow: r.expectedTravelTimeSeconds)
+                        Text(theme.tr("預計 \(etaStr) 抵達", "Arrive \(etaStr)"))
                             .font(.caption.bold().monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -285,7 +293,10 @@ public struct RoutePreviewOverlayView: View {
             if nav.isRecalculatingPreview {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("正在重新計算 \(nav.preferences.vehicle.displayName) 預覽路線...")
+                    Text(theme.tr(
+                        "正在重新計算 \(nav.preferences.vehicle.displayName) 預覽路線...",
+                        "Recalculating \(nav.preferences.vehicle.localizedName(.english)) route..."
+                    ))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
@@ -300,7 +311,10 @@ public struct RoutePreviewOverlayView: View {
                     }
                 }
             } else {
-                Text("找不到符合目前車種條件的路線，請切換車種或路線選項。")
+                Text(theme.tr(
+                    "找不到符合目前車種條件的路線，請切換車種或路線選項。",
+                    "No route found for this vehicle mode. Try switching vehicle or options."
+                ))
                     .font(.caption.bold())
                     .foregroundStyle(.orange)
                     .padding(.vertical, 8)
@@ -333,7 +347,7 @@ public struct RoutePreviewOverlayView: View {
                                                 .font(.caption2)
                                                 .foregroundStyle(.secondary)
                                             if step.hasTrafficLight {
-                                                Text("• 紅綠燈")
+                                                Text(theme.tr("• 紅綠燈", "• Signal"))
                                                     .font(.caption2.bold())
                                                     .foregroundStyle(.orange)
                                             }
@@ -363,7 +377,7 @@ public struct RoutePreviewOverlayView: View {
                 Button {
                     onStartNavigation()
                 } label: {
-                    Label("開始導航", systemImage: "location.fill")
+                    Label(theme.tr("開始導航", "Start"), systemImage: "location.fill")
                         .font(.subheadline.bold())
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
@@ -376,7 +390,7 @@ public struct RoutePreviewOverlayView: View {
                 Button {
                     onStartSimulation()
                 } label: {
-                    Label("模擬", systemImage: "play.fill")
+                    Label(theme.tr("模擬", "Sim"), systemImage: "play.fill")
                         .font(.subheadline.bold())
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
@@ -389,7 +403,10 @@ public struct RoutePreviewOverlayView: View {
                 Button {
                     showStepsDrawer.toggle()
                 } label: {
-                    Label(showStepsDrawer ? "收合" : "步驟", systemImage: showStepsDrawer ? "chevron.down" : "list.bullet")
+                    Label(
+                        showStepsDrawer ? theme.tr("收合", "Hide") : theme.tr("步驟", "Steps"),
+                        systemImage: showStepsDrawer ? "chevron.down" : "list.bullet"
+                    )
                         .font(.subheadline.bold())
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
@@ -415,14 +432,16 @@ public struct RoutePreviewOverlayView: View {
             if let c = destCoord { return String(format: "%.5f, %.5f", c.latitude, c.longitude) }
             return ""
         }()
-        let quickNames = ["住家", "公司", "車行", "車聚點", "常去地點"]
+        let quickNames = theme.isEnglishUI
+            ? ["Home", "Work", "Shop", "Meetup", "Frequent"]
+            : ["住家", "公司", "車行", "車聚點", "常去地點"]
         let existing = existingFavoriteAtDestination
 
         return NavigationStack {
             Form {
-                Section("自訂收藏名稱（原始地址保留不變）") {
+                Section(theme.tr("自訂收藏名稱（原始地址保留不變）", "Custom Name (original address preserved)")) {
                     HStack(spacing: 8) {
-                        TextField("輸入自訂名稱（如：家、公司、車行）", text: $favoriteDraftName)
+                        TextField(theme.tr("輸入自訂名稱（如：家、公司、車行）", "Enter name (e.g. Home, Work)"), text: $favoriteDraftName)
                             .writingToolsBehavior(.disabled)
                         if !favoriteDraftName.isEmpty {
                             Button {
@@ -448,26 +467,28 @@ public struct RoutePreviewOverlayView: View {
                         }
                     }
 
-                    LabeledContent("原始位置", value: origAddr)
+                    LabeledContent(theme.tr("原始位置", "Original Address"), value: origAddr)
                         .font(.caption)
                 }
 
-                Section("收藏資料夾") {
-                    Picker("歸類資料夾", selection: $favoriteDraftFolder) {
+                Section(theme.tr("收藏資料夾", "Folder")) {
+                    Picker(theme.tr("歸類資料夾", "Save to Folder"), selection: $favoriteDraftFolder) {
                         ForEach(allFolderNames, id: \.self) { folder in
-                            Text(folder).tag(folder)
+                            Text(folder == "預設收藏" ? theme.tr("預設收藏", "Default") : folder).tag(folder)
                         }
                     }
                 }
             }
-            .navigationTitle(existing != nil ? "編輯收藏名稱" : "收藏並命名地點")
+            .navigationTitle(existing != nil
+                ? theme.tr("編輯收藏名稱", "Edit Saved Name")
+                : theme.tr("收藏並命名地點", "Save & Name Place"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showSaveFavoriteSheet = false }
+                    Button(theme.tr("取消", "Cancel")) { showSaveFavoriteSheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("儲存") {
+                    Button(theme.tr("儲存", "Save")) {
                         let trimmed = favoriteDraftName.trimmingCharacters(in: .whitespacesAndNewlines)
                         let finalTitle = trimmed.isEmpty ? (origAddr.isEmpty ? "收藏地點" : origAddr) : trimmed
                         if let existingFav = existing {
@@ -498,7 +519,7 @@ public struct RoutePreviewOverlayView: View {
         } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    Text(route.strategyLabel)
+                    Text(NKAppLocalizer.routeStrategyLabel(route.strategyLabel, lang: theme.appLanguage))
                         .font(.caption2.bold())
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
@@ -507,13 +528,15 @@ public struct RoutePreviewOverlayView: View {
 
                     Spacer(minLength: 4)
 
-                    Text("約 \(formattedArrivalTime(secondsFromNow: route.expectedTravelTimeSeconds))")
+                    let etaClock = formattedArrivalTime(secondsFromNow: route.expectedTravelTimeSeconds)
+                    Text(theme.tr("約 \(etaClock)", "ETA \(etaClock)"))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
 
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(max(1, Int((route.expectedTravelTimeSeconds / 60.0).rounded()))) 分鐘")
+                    let mins = max(1, Int((route.expectedTravelTimeSeconds / 60.0).rounded()))
+                    Text(theme.tr("\(mins) 分鐘", "\(mins) min"))
                         .font(.title3.weight(.heavy).monospacedDigit())
                         .foregroundStyle(isSelected ? theme.routeGlowColor : Color.primary)
                     Text(formatMeters(route.totalDistanceMeters))
@@ -528,21 +551,21 @@ public struct RoutePreviewOverlayView: View {
                     if route.usedOfflineTraffic {
                         let delayMins = Int((route.trafficDelaySeconds / 60.0).rounded())
                         if delayMins >= 1 {
-                            Label("路況 +\(delayMins)分", systemImage: "car.2.fill")
+                            Label(theme.tr("路況 +\(delayMins)分", "Traffic +\(delayMins)m"), systemImage: "car.2.fill")
                                 .font(.caption2.bold())
                                 .foregroundStyle(delayMins >= 5 ? Color.red : Color.orange)
                         } else {
-                            Label("路況順暢", systemImage: "checkmark.circle.fill")
+                            Label(theme.tr("路況順暢", "Smooth"), systemImage: "checkmark.circle.fill")
                                 .font(.caption2.bold())
                                 .foregroundStyle(.mint)
                         }
                     }
                     if route.vehicle == .scooter && route.twoStageLeftTurnCount > 0 {
-                        Label("待轉 \(route.twoStageLeftTurnCount)", systemImage: "2.square")
+                        Label(theme.tr("待轉 \(route.twoStageLeftTurnCount)", "2-Stg \(route.twoStageLeftTurnCount)"), systemImage: "2.square")
                             .font(.caption2.bold())
                             .foregroundStyle(.orange)
                     }
-                    Text("\(route.steps.count) 路段")
+                    Text(theme.tr("\(route.steps.count) 路段", "\(route.steps.count) steps"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -563,24 +586,30 @@ public struct RoutePreviewOverlayView: View {
     }
 
     private func maneuverLabel(for step: NKRouteStep) -> String {
-        let catalog = NKVoiceSlotCatalog.defaultText(for: step.voiceSemanticCode)
-        if !catalog.isEmpty { return catalog }
+        let lang: NKVoiceLanguage = theme.isEnglishUI ? .english : .traditionalChinese
+        let catalog = NKVoiceSlotCatalog.defaultText(for: step.voiceSemanticCode, language: lang)
+        if !catalog.isEmpty {
+            if theme.isEnglishUI, let first = catalog.first {
+                return first.uppercased() + catalog.dropFirst()
+            }
+            return catalog
+        }
         switch step.maneuver {
-        case .depart: return "出發"
-        case .straight: return "繼續行駛"
-        case .slightRight: return "靠右行駛"
-        case .turnRight: return "右轉"
-        case .sharpRight: return "轉右後方"
-        case .slightLeft: return "靠左行駛"
-        case .turnLeft: return "左轉"
-        case .sharpLeft: return "轉左後方"
-        case .uTurn: return "迴轉"
-        case .twoStageLeftTurn: return "兩段式左轉"
-        case .enterRamp: return "靠右上匝道"
-        case .enterRampLeft: return "靠左上匝道"
-        case .enterRoundabout: return "進入圓環"
-        case .enterTunnel: return "進入隧道"
-        case .arrive: return "抵達目的地"
+        case .depart: return theme.tr("出發", "Depart")
+        case .straight: return theme.tr("繼續行駛", "Continue straight")
+        case .slightRight: return theme.tr("靠右行駛", "Keep right")
+        case .turnRight: return theme.tr("右轉", "Turn right")
+        case .sharpRight: return theme.tr("轉右後方", "Sharp right")
+        case .slightLeft: return theme.tr("靠左行駛", "Keep left")
+        case .turnLeft: return theme.tr("左轉", "Turn left")
+        case .sharpLeft: return theme.tr("轉左後方", "Sharp left")
+        case .uTurn: return theme.tr("迴轉", "Make a U-turn")
+        case .twoStageLeftTurn: return theme.tr("兩段式左轉", "Two-stage left turn")
+        case .enterRamp: return theme.tr("靠右上匝道", "Keep right onto ramp")
+        case .enterRampLeft: return theme.tr("靠左上匝道", "Keep left onto ramp")
+        case .enterRoundabout: return theme.tr("進入圓環", "Enter roundabout")
+        case .enterTunnel: return theme.tr("進入隧道", "Enter tunnel")
+        case .arrive: return theme.tr("抵達目的地", "Arrive at destination")
         }
     }
 

@@ -60,9 +60,9 @@ public struct EnforcementDetailSheetView: View {
                             .background(accentColor.gradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(item.title)
+                            Text(item.localizedTitle(theme.appLanguage))
                                 .font(.title3.bold())
-                            Text(item.roadName.isEmpty ? "台灣道路執法監測點" : item.roadName)
+                            Text(item.roadName.isEmpty ? theme.tr("台灣道路執法監測點", "Taiwan Traffic Enforcement Point") : item.roadName)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.secondary)
                         }
@@ -76,7 +76,7 @@ public struct EnforcementDetailSheetView: View {
                                 .frame(width: 48, height: 48)
                                 .background(Circle().fill(.white))
                                 .overlay(Circle().strokeBorder(Color.red, lineWidth: 4.5))
-                                .accessibilityLabel("速限 \(item.speedLimitKmh) 公里")
+                                .accessibilityLabel(theme.tr("速限 \(item.speedLimitKmh) 公里", "Speed limit \(item.speedLimitKmh) km/h"))
                         }
                     }
                     .padding(16)
@@ -85,7 +85,7 @@ public struct EnforcementDetailSheetView: View {
                     // Bug #61 Fix: Exact AI Tech Enforcement violation items decoded from net.camera!
                     if !item.techItemsList.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            Label("本點位取締項目（共 \(item.techItemsList.count) 項）", systemImage: "checklist")
+                            Label(theme.tr("本點位取締項目（共 \(item.techItemsList.count) 項）", "Enforced Violations (\(item.techItemsList.count))"), systemImage: "checklist")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(.orange)
 
@@ -95,7 +95,7 @@ public struct EnforcementDetailSheetView: View {
                                         Image(systemName: "exclamationmark.circle.fill")
                                             .font(.caption.bold())
                                             .foregroundStyle(.orange)
-                                        Text(violation)
+                                        Text(NKAppLocalizer.techViolation(violation, lang: theme.appLanguage))
                                             .font(.subheadline.weight(.bold))
                                             .foregroundStyle(.primary)
                                     }
@@ -113,11 +113,11 @@ public struct EnforcementDetailSheetView: View {
 
                     // Enforcement Description
                     VStack(alignment: .leading, spacing: 8) {
-                        Label("執法說明", systemImage: "info.circle.fill")
+                        Label(theme.tr("執法說明", "Enforcement Details"), systemImage: "info.circle.fill")
                             .font(.subheadline.bold())
                             .foregroundStyle(theme.routeGlowColor)
 
-                        Text(item.descriptionText)
+                        Text(item.localizedDescription(theme.appLanguage))
                             .font(.callout)
                             .foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -129,23 +129,23 @@ public struct EnforcementDetailSheetView: View {
                     // Live Section Speed Readout if active
                     if let zone = matchingLiveSection {
                         VStack(alignment: .leading, spacing: 10) {
-                            Label("目前區間測速即時統計", systemImage: "timer")
+                            Label(theme.tr("目前區間測速即時統計", "Live Average Speed Zone"), systemImage: "timer")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(.purple)
 
                             HStack(spacing: 12) {
                                 statTile(
-                                    label: "平均車速",
+                                    label: theme.tr("平均車速", "Avg Speed"),
                                     value: String(format: "%.1f km/h", zone.averageSpeedKmh),
                                     tint: zone.speedLimitKmh > 0 && Int(zone.averageSpeedKmh.rounded()) > zone.speedLimitKmh ? .orange : .green
                                 )
                                 statTile(
-                                    label: "剩餘距離",
+                                    label: theme.tr("剩餘距離", "Remaining"),
                                     value: "\(max(0, Int(zone.remainingMeters.rounded()))) m",
                                     tint: theme.routeGlowColor
                                 )
                                 statTile(
-                                    label: "已耗時間",
+                                    label: theme.tr("已耗時間", "Elapsed"),
                                     value: formatElapsed(zone.elapsedSeconds),
                                     tint: .cyan
                                 )
@@ -159,17 +159,17 @@ public struct EnforcementDetailSheetView: View {
                     // Metadata Details
                     VStack(spacing: 10) {
                         if let dist = item.distanceMeters, dist > 0 {
-                            detailRow(title: "前方距離", value: dist >= 1000 ? String(format: "%.1f km", dist / 1000.0) : "\(max(10, Int((dist / 10.0).rounded() * 10))) m")
+                            detailRow(title: theme.tr("前方距離", "Distance Ahead"), value: dist >= 1000 ? String(format: "%.1f km", dist / 1000.0) : "\(max(10, Int((dist / 10.0).rounded() * 10))) m")
                         }
                         if item.zoneLengthMeters > 0 {
-                            detailRow(title: "區間執法長度", value: "\(item.zoneLengthMeters) 公尺")
+                            detailRow(title: theme.tr("區間執法長度", "Zone Length"), value: theme.tr("\(item.zoneLengthMeters) 公尺", "\(item.zoneLengthMeters) m"))
                         }
                         detailRow(
-                            title: "執法類型代碼",
+                            title: theme.tr("執法類型代碼", "Enforcement Code"),
                             value: "Cat \(item.category) / Type \(item.camType)"
                         )
                         detailRow(
-                            title: "點位座標",
+                            title: theme.tr("點位座標", "Coordinates"),
                             value: String(format: "%.5f, %.5f", item.latitude, item.longitude)
                         )
                     }
@@ -178,11 +178,11 @@ public struct EnforcementDetailSheetView: View {
                 }
                 .padding(16)
             }
-            .navigationTitle("測速・科技執法詳情")
+            .navigationTitle(theme.tr("測速・科技執法詳情", "Camera & Enforcement"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("關閉") { dismiss() }
+                    Button(theme.tr("關閉", "Close")) { dismiss() }
                         .bold()
                 }
             }

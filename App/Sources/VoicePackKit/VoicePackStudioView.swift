@@ -57,36 +57,36 @@ public struct VoicePackStudioView: View {
             categoryPicker
             slotChecklist
         }
-        .navigationTitle("語音包與播報設定")
+        .navigationTitle(theme.tr("語音包與播報設定", "Voice Packs & Studio"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !embeddedInNavigationStack {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("完成") { dismiss() }
+                    Button(theme.tr("完成", "Done")) { dismiss() }
                 }
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
                     showingNvpackImporter = true
                 } label: {
-                    Label("匯入語音包", systemImage: "square.and.arrow.down")
+                    Label(theme.tr("匯入語音包", "Import Pack"), systemImage: "square.and.arrow.down")
                 }
                 Button {
                     showingNewPackAlert = true
                 } label: {
-                    Label("新增語音包", systemImage: "plus.circle.fill")
+                    Label(theme.tr("新增語音包", "New Pack"), systemImage: "plus.circle.fill")
                 }
             }
         }
-        .alert("建立新自訂語音包", isPresented: $showingNewPackAlert) {
-            TextField("語音包名稱（如：專屬導航語音）", text: $newPackTitle)
+        .alert(theme.tr("建立新自訂語音包", "Create Custom Voice Pack"), isPresented: $showingNewPackAlert) {
+            TextField(theme.tr("語音包名稱（如：專屬導航語音）", "Pack Name (e.g. My Voice)"), text: $newPackTitle)
                 .writingToolsBehavior(.disabled)
-            Button("建立") {
+            Button(theme.tr("建立", "Create")) {
                 let title = newPackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                _ = audioManager.createNewPack(name: title.isEmpty ? "我的自訂語音包" : title)
+                _ = audioManager.createNewPack(name: title.isEmpty ? theme.tr("我的自訂語音包", "My Voice Pack") : title)
                 newPackTitle = ""
             }
-            Button("取消", role: .cancel) {}
+            Button(theme.tr("取消", "Cancel"), role: .cancel) {}
         }
         .fileImporter(
             isPresented: $showingAudioImporter,
@@ -106,7 +106,7 @@ public struct VoicePackStudioView: View {
             if case .success(let urls) = result, let url = urls.first {
                 Task {
                     try? await audioManager.importVoicePack(from: url)
-                    statusBanner = "已成功匯入 .nvpack 語音包！"
+                    statusBanner = theme.tr("已成功匯入 .nvpack 語音包！", "Imported .nvpack voice pack!")
                 }
             }
         }
@@ -117,8 +117,8 @@ public struct VoicePackStudioView: View {
     private var packHeaderAndBluetoothBar: some View {
         VStack(spacing: 8) {
             HStack {
-                Picker("啟用中語音包", selection: $audioManager.activePackID) {
-                    Text("系統預設語音 (TTS)").tag(UUID?.none)
+                Picker(theme.tr("啟用中語音包", "Active Voice Pack"), selection: $audioManager.activePackID) {
+                    Text(theme.tr("系統預設語音 (TTS)", "System Default (TTS)")).tag(UUID?.none)
                     ForEach(audioManager.installedPacks) { pack in
                         Text("\(pack.packName) (\(pack.slotFiles.count)/\(NKVoiceSlotCatalog.allSlots.count))").tag(UUID?.some(pack.id))
                     }
@@ -133,7 +133,7 @@ public struct VoicePackStudioView: View {
                             exportedNvpackURL = try? await audioManager.exportVoicePack(packID: pack.id)
                         }
                     } label: {
-                        Label("打包 .nvpack", systemImage: "square.and.arrow.up")
+                        Label(theme.tr("打包 .nvpack", "Export .nvpack"), systemImage: "square.and.arrow.up")
                             .font(.caption.bold())
                     }
                     .buttonStyle(.bordered)
@@ -141,7 +141,7 @@ public struct VoicePackStudioView: View {
 
                 if let shareURL = exportedNvpackURL {
                     ShareLink(item: shareURL) {
-                        Text("分享")
+                        Text(theme.tr("分享", "Share"))
                             .font(.caption.bold())
                     }
                 }
@@ -150,7 +150,10 @@ public struct VoicePackStudioView: View {
             HStack(spacing: 10) {
                 Image(systemName: "headphones")
                     .foregroundStyle(theme.routeGlowColor)
-                Text("藍牙耳機防吞字前導靜音：\(audioManager.bluetoothLeadInSilenceMs) ms")
+                Text(theme.tr(
+                    "藍牙耳機防吞字前導靜音：\(audioManager.bluetoothLeadInSilenceMs) ms",
+                    "BT Lead-in Silence: \(audioManager.bluetoothLeadInSilenceMs) ms"
+                ))
                     .font(.caption.monospacedDigit())
                 Slider(
                     value: Binding(
@@ -163,7 +166,7 @@ public struct VoicePackStudioView: View {
             }
 
             if isNormalizingAudio {
-                ProgressView("正在背景執行 -16 LUFS 響度平衡與防破音處理...")
+                ProgressView(theme.tr("正在背景執行 -16 LUFS 響度平衡與防破音處理...", "Normalizing audio to -16 LUFS..."))
                     .font(.caption)
             } else if let msg = statusBanner {
                 Text(msg)
@@ -177,24 +180,28 @@ public struct VoicePackStudioView: View {
     // MARK: - Teleprompter Recording Card
 
     private var teleprompterStageCard: some View {
+        let promptLine = activeTeleprompterSlot.teleprompterLine(for: audioManager.voiceLanguage)
         VStack(spacing: 12) {
             HStack {
-                Text("第 \(activeTeleprompterSlot.slotNumber) / \(NKVoiceSlotCatalog.allSlots.count) 句 • \(activeTeleprompterSlot.title)")
+                Text(theme.tr(
+                    "第 \(activeTeleprompterSlot.slotNumber) / \(NKVoiceSlotCatalog.allSlots.count) 句 • \(activeTeleprompterSlot.title)",
+                    "Slot \(activeTeleprompterSlot.slotNumber) / \(NKVoiceSlotCatalog.allSlots.count) • \(activeTeleprompterSlot.title)"
+                ))
                     .font(.caption.bold())
                     .foregroundStyle(.secondary)
                 Spacer()
                 if let pack = activePack, pack.slotFiles[activeTeleprompterSlot.id] != nil {
-                    Label("已自訂 (-16 LUFS)", systemImage: "checkmark.seal.fill")
+                    Label(theme.tr("已自訂 (-16 LUFS)", "Custom (-16 LUFS)"), systemImage: "checkmark.seal.fill")
                         .font(.caption.bold())
                         .foregroundStyle(.green)
                 } else {
-                    Text("未錄製（預設由系統 TTS 唸出）")
+                    Text(theme.tr("未錄製（預設由系統 TTS 唸出）", "Default system TTS"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
             }
 
-            Text("「\(activeTeleprompterSlot.teleprompterLine)」")
+            Text(audioManager.voiceLanguage == .english ? "\"\(promptLine)\"" : "「\(promptLine)」")
                 .font(.title2.bold())
                 .multilineTextAlignment(.center)
                 .padding(.vertical, 6)
@@ -203,7 +210,7 @@ public struct VoicePackStudioView: View {
                 Button {
                     Task { await audioManager.previewDefaultGsdSlot(activeTeleprompterSlot.id) }
                 } label: {
-                    Label("試聽預設 TTS", systemImage: "speaker.wave.2.fill")
+                    Label(theme.tr("試聽預設 TTS", "Preview TTS"), systemImage: "speaker.wave.2.fill")
                         .font(.caption.bold())
                 }
                 .buttonStyle(.bordered)
@@ -212,7 +219,7 @@ public struct VoicePackStudioView: View {
                     toggleMicRecording(for: activeTeleprompterSlot)
                 } label: {
                     Label(
-                        isRecordingMic ? "點擊結束錄音" : "開始錄音",
+                        isRecordingMic ? theme.tr("點擊結束錄音", "Stop Rec") : theme.tr("開始錄音", "Record"),
                         systemImage: isRecordingMic ? "stop.circle.fill" : "mic.circle.fill"
                     )
                     .font(.subheadline.bold())
@@ -227,7 +234,7 @@ public struct VoicePackStudioView: View {
                 Button {
                     showingAudioImporter = true
                 } label: {
-                    Label("匯入音檔", systemImage: "folder.badge.plus")
+                    Label(theme.tr("匯入音檔", "Import"), systemImage: "folder.badge.plus")
                         .font(.caption.bold())
                 }
                 .buttonStyle(.bordered)
@@ -250,9 +257,9 @@ public struct VoicePackStudioView: View {
     }
 
     private var categoryPicker: some View {
-        Picker("分類", selection: $selectedCategory) {
+        Picker(theme.tr("分類", "Category"), selection: $selectedCategory) {
             ForEach(NKVoiceCategory.allCases, id: \.self) { cat in
-                Text(cat.rawValue).tag(cat)
+                Text(cat.localizedName(theme.appLanguage)).tag(cat)
             }
         }
         .pickerStyle(.segmented)
@@ -276,7 +283,7 @@ public struct VoicePackStudioView: View {
                             )
                         VStack(alignment: .leading, spacing: 2) {
                             Text(slot.title).font(.subheadline.bold())
-                            Text(slot.teleprompterLine)
+                            Text(slot.teleprompterLine(for: audioManager.voiceLanguage))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -354,9 +361,15 @@ public struct VoicePackStudioView: View {
             try await LoudnessNormalizer.trimAndNormalizeAsync(sourceURL: sourceURL, destinationWavURL: dstURL)
             pack.slotFiles[slot.id] = outFileName
             audioManager.saveManifest(pack)
-            statusBanner = "已儲存「\(slot.title)」並完成 -16 LUFS 響度平衡"
+            statusBanner = theme.tr(
+                "已儲存「\(slot.title)」並完成 -16 LUFS 響度平衡",
+                "Saved \"\(slot.title)\" (-16 LUFS normalized)"
+            )
         } catch {
-            statusBanner = "音訊處理失敗：\(error.localizedDescription)"
+            statusBanner = theme.tr(
+                "音訊處理失敗：\(error.localizedDescription)",
+                "Audio processing failed: \(error.localizedDescription)"
+            )
         }
     }
 }

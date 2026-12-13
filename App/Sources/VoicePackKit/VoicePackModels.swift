@@ -94,6 +94,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             lastAppliedMixMode = nil
         }
     }
+    /// Req #74 (v1.0.32): Independent navigation voice language (`zh-TW` / `en-US`), decoupled from UI language!
+    public var voiceLanguage: NKVoiceLanguage {
+        didSet { UserDefaults.standard.set(voiceLanguage.rawValue, forKey: "nknav.voice.language") }
+    }
     public var isMuted: Bool = false {
         didSet {
             if isMuted {
@@ -161,6 +165,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let savedVol = UserDefaults.standard.object(forKey: "nknav.voice.volume") as? Double
         self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.1, savedVol!)) : 1.0
         self.voiceLoudnessBoost = UserDefaults.standard.object(forKey: "nknav.voice.loudnessBoost") as? Bool ?? true
+        self.voiceLanguage = UserDefaults.standard.string(forKey: "nknav.voice.language")
+            .flatMap(NKVoiceLanguage.init(rawValue:)) ?? .traditionalChinese
         if let savedStr = UserDefaults.standard.string(forKey: "nknav.voice.activePackID") {
             self.activePackID = UUID(uuidString: savedStr)
         }
@@ -228,6 +234,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let savedVol = UserDefaults.standard.object(forKey: "nknav.voice.volume") as? Double
         self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.1, savedVol!)) : 1.0
         self.voiceLoudnessBoost = UserDefaults.standard.object(forKey: "nknav.voice.loudnessBoost") as? Bool ?? true
+        self.voiceLanguage = UserDefaults.standard.string(forKey: "nknav.voice.language")
+            .flatMap(NKVoiceLanguage.init(rawValue:)) ?? .traditionalChinese
         if let savedStr = UserDefaults.standard.string(forKey: "nknav.voice.activePackID") {
             self.activePackID = UUID(uuidString: savedStr)
         } else {
@@ -364,12 +372,15 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             let clean = currentClause
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "，，", with: "，")
+                .replacingOccurrences(of: ", ,", with: ",")
+                .replacingOccurrences(of: "  ", with: " ")
             currentClause = ""
             if !clean.isEmpty {
                 resolved.append(.speech(clean, pauseAfterSec))
             }
         }
 
+        let isEnglish = (voiceLanguage == .english)
         for (idx, token) in tokens.enumerated() {
             if let slotID = token.slotID,
                let pack = activePack,
@@ -383,9 +394,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             }
             let part = token.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !part.isEmpty {
+                if isEnglish && !currentClause.isEmpty && !currentClause.hasSuffix(" ") && !part.hasPrefix(",") {
+                    currentClause.append(" ")
+                }
                 currentClause.append(part)
                 if token.pauseAfter && idx < tokens.count - 1 {
-                    let delay: Double = (token.slotID == 800116) ? 0.12 : 0.24
+                    let delay: Double = (token.slotID == 800116) ? 0.12 : 0.22
                     flushClause(pauseAfterSec: delay)
                 }
             }
@@ -549,7 +563,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
     public func enqueuePromptSequence(_ slotIDs: [UInt32], urgent: Bool = false) {
         guard !isMuted, !slotIDs.isEmpty else { return }
-        let tokens = slotIDs.map { NKVoiceToken(slotID: $0, text: NKVoiceSlotCatalog.defaultText(for: $0)) }
+        let lang = voiceLanguage
+        let tokens = slotIDs.map { NKVoiceToken(slotID: $0, text: NKVoiceSlotCatalog.defaultText(for: $0, language: lang)) }
         let isSafety = slotIDs.contains(where: { $0 >= 700000 && $0 < 701000 && $0 != 700007 })
         if isSafety {
             enqueueSafetyTokens(tokens, priority: urgent ? .p2PreManeuver : .p3Preview)
@@ -559,10 +574,19 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     public func enqueueTrafficLightTurnPrompt(turnSlotID: UInt32, turnSpeechText: String, urgent: Bool = false) {
-        let tokens: [NKVoiceToken] = [
-            NKVoiceToken(slotID: 800111, text: NKVoiceSlotCatalog.defaultText(for: 800111)),
-            NKVoiceToken(slotID: turnSlotID, text: turnSpeechText.isEmpty ? "轉彎" : turnSpeechText)
-        ]
+        let lang = voiceLanguage
+        let tokens: [NKVoiceToken]
+        if lang == .english {
+            tokens = [
+                NKVoiceToken(slotID: turnSlotID, text: turnSpeechText.isEmpty ? "turn" : turnSpeechText),
+                NKVoiceToken(slotID: 800111, text: NKVoiceSlotCatalog.defaultText(for: 800111, language: .english))
+            ]
+        } else {
+            tokens = [
+                NKVoiceToken(slotID: 800111, text: NKVoiceSlotCatalog.defaultText(for: 800111, language: .traditionalChinese)),
+                NKVoiceToken(slotID: turnSlotID, text: turnSpeechText.isEmpty ? "轉彎" : turnSpeechText)
+            ]
+        }
         enqueueNavigationTokens(tokens, priority: urgent ? .p2PreManeuver : .p3Preview)
     }
 
@@ -647,10 +671,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    /// Previews the default voice (native zh-TW TTS) for a catalog slot in VoicePack Studio.
+    /// Previews the default voice (native zh-TW or en-US TTS) for a catalog slot in VoicePack Studio.
     public func previewDefaultGsdSlot(_ slotID: UInt32) async {
         stopAllPlayback()
-        let text = NKVoiceSlotCatalog.defaultText(for: slotID)
+        let text = NKVoiceSlotCatalog.defaultText(for: slotID, language: voiceLanguage)
         guard !text.isEmpty else { return }
         activePriority = .p2PreManeuver
         activeIsSafetyAlert = false
@@ -791,15 +815,25 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    /// Bug #100 (v1.0.31): Prefers the highest-quality installed `zh-TW` voice (Premium / Enhanced Meijia over tinny compact).
-    private static func bestZhTWVoice() -> AVSpeechSynthesisVoice? {
-        let candidates = AVSpeechSynthesisVoice.speechVoices().filter {
-            $0.language.lowercased().hasPrefix("zh-tw")
+    /// Bug #100 + Req #74 (v1.0.32): Prefers the highest-quality installed voice for the active `voiceLanguage`
+    /// (Enhanced/Premium `en-US` when English voice is selected, or `zh-TW` when Traditional Chinese is selected).
+    private static func bestVoice(for language: NKVoiceLanguage) -> AVSpeechSynthesisVoice? {
+        let targetPrefix = language.bcp47Code.lowercased()
+        let exact = AVSpeechSynthesisVoice.speechVoices().filter {
+            $0.language.lowercased().hasPrefix(targetPrefix)
         }
-        if let best = candidates.max(by: { $0.quality.rawValue < $1.quality.rawValue }) {
+        if let best = exact.max(by: { $0.quality.rawValue < $1.quality.rawValue }) {
             return best
         }
-        return AVSpeechSynthesisVoice(language: "zh-TW")
+        if language == .english {
+            let anyEn = AVSpeechSynthesisVoice.speechVoices().filter {
+                $0.language.lowercased().hasPrefix("en")
+            }
+            if let best = anyEn.max(by: { $0.quality.rawValue < $1.quality.rawValue }) {
+                return best
+            }
+        }
+        return AVSpeechSynthesisVoice(language: language.bcp47Code)
     }
 
     /// Bug #100 (v1.0.31): Renders `AVSpeechUtterance` offscreen via Apple's documented `write(_:toBufferCallback:)`,
@@ -807,7 +841,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// and packs into a ready-to-play 16-bit mono WAV for full-power `AVAudioPlayer` playback!
     private func synthesizeBoostedSpeechWav(phrase: String) async -> Data? {
         let utterance = AVSpeechUtterance(string: phrase)
-        utterance.voice = Self.bestZhTWVoice()
+        utterance.voice = Self.bestVoice(for: voiceLanguage)
         utterance.rate = voiceLoudnessBoost ? 0.51 : 0.52
         utterance.pitchMultiplier = 1.0
         utterance.volume = 1.0
@@ -981,7 +1015,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     ) {
         guard expectedEpoch == playbackEpoch else { return }
         let utterance = AVSpeechUtterance(string: phrase)
-        utterance.voice = Self.bestZhTWVoice()
+        utterance.voice = Self.bestVoice(for: voiceLanguage)
         utterance.rate = voiceLoudnessBoost ? 0.50 : 0.52
         utterance.pitchMultiplier = 1.0
         utterance.volume = targetVol

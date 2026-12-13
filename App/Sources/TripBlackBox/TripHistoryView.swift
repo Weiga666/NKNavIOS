@@ -50,12 +50,14 @@ public struct TripHistoryView: View {
                 tripList
             }
         }
-        .navigationTitle(selectedTrip == nil ? "路線紀錄與黑盒子" : "行程測速戰報")
+        .navigationTitle(selectedTrip == nil
+            ? theme.tr("路線紀錄與黑盒子", "Trip History & BlackBox")
+            : theme.tr("行程測速戰報", "Trip Speed Report"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if selectedTrip != nil {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("返回列表") {
+                    Button(theme.tr("返回列表", "Back")) {
                         selectedTrip = nil
                         selectedPoints = []
                         selectedCameraPasses = []
@@ -64,7 +66,7 @@ public struct TripHistoryView: View {
                 }
             } else if !embeddedInNavigationStack {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("關閉") { dismiss() }
+                    Button(theme.tr("關閉", "Close")) { dismiss() }
                 }
             }
         }
@@ -78,9 +80,12 @@ public struct TripHistoryView: View {
         List {
             if tripRecords.isEmpty {
                 ContentUnavailableView(
-                    "尚無行車紀錄",
+                    theme.tr("尚無行車紀錄", "No Recorded Trips"),
                     systemImage: "car.rear.road.lane.dashed",
-                    description: Text("啟動「正式導航」或「純巡航測速」後，系統將自動以 1Hz 記錄車速與通過每支測速桿的瞬間時速。")
+                    description: Text(theme.tr(
+                        "啟動「正式導航」或「純巡航測速」後，系統將自動以 1Hz 記錄車速與通過每支測速桿的瞬間時速。",
+                        "Active navigation and cruise drives are automatically recorded at 1 Hz along with speed camera pass speeds."
+                    ))
                 )
             } else {
                 ForEach(tripRecords) { record in
@@ -100,14 +105,14 @@ public struct TripHistoryView: View {
                                 Text(summary.startTime, style: .date)
                                     .font(.caption2).foregroundStyle(.secondary)
                             }
-                            Text(summary.destinationTitle ?? "純巡航電子狗守護行程")
+                            Text(summary.destinationTitle ?? theme.tr("純巡航電子狗守護行程", "Cruise Camera Guard Trip"))
                                 .font(.headline)
                             HStack(spacing: 14) {
                                 Text(String(format: "%.1f km", summary.totalDistanceMeters / 1000.0))
-                                Text(String(format: "極速 %.0f km/h", summary.maxSpeedKmh))
-                                Text("經過測速 \(summary.cameraPassCount) 支")
+                                Text(String(format: theme.isEnglishUI ? "Max %.0f km/h" : "極速 %.0f km/h", summary.maxSpeedKmh))
+                                Text(theme.tr("經過測速 \(summary.cameraPassCount) 支", "\(summary.cameraPassCount) cams"))
                                 if summary.overspeedCount > 0 {
-                                    Text("超速 \(summary.overspeedCount) 次")
+                                    Text(theme.tr("超速 \(summary.overspeedCount) 次", "\(summary.overspeedCount) over"))
                                         .foregroundStyle(.red)
                                         .bold()
                                 }
@@ -155,7 +160,7 @@ public struct TripHistoryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if isLoadingTripDetails {
-                    ProgressView("正在載入 1Hz 軌跡與組裝 GPX 檔案...")
+                    ProgressView(theme.tr("正在載入 1Hz 軌跡與組裝 GPX 檔案...", "Loading 1 Hz track & building GPX..."))
                         .frame(maxWidth: .infinity)
                         .frame(height: 220)
                 } else {
@@ -165,14 +170,14 @@ public struct TripHistoryView: View {
                 }
 
                 HStack {
-                    StatTile(title: "總里程", value: String(format: "%.2f km", trip.totalDistanceMeters / 1000.0))
-                    StatTile(title: "最高時速", value: String(format: "%.1f km/h", trip.maxSpeedKmh))
-                    StatTile(title: "測速通過", value: "\(selectedCameraPasses.count) 處")
+                    StatTile(title: theme.tr("總里程", "Distance"), value: String(format: "%.2f km", trip.totalDistanceMeters / 1000.0))
+                    StatTile(title: theme.tr("最高時速", "Max Speed"), value: String(format: "%.1f km/h", trip.maxSpeedKmh))
+                    StatTile(title: theme.tr("測速通過", "Cameras"), value: theme.tr("\(selectedCameraPasses.count) 處", "\(selectedCameraPasses.count)"))
                 }
 
                 if let gpxURL = exportedGpxURL {
                     ShareLink(item: gpxURL) {
-                        Label("匯出標準 .gpx 軌跡與測速點檔", systemImage: "square.and.arrow.up")
+                        Label(theme.tr("匯出標準 .gpx 軌跡與測速點檔", "Export .gpx Track & Cameras"), systemImage: "square.and.arrow.up")
                             .font(.subheadline.bold())
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
@@ -181,11 +186,11 @@ public struct TripHistoryView: View {
                     }
                 }
 
-                Text("經過測速桿瞬間時速明細（Virtual Gate 線性內插）")
+                Text(theme.tr("經過測速桿瞬間時速明細（Virtual Gate 線性內插）", "Speed Camera Pass Log (Virtual Gate)"))
                     .font(.headline)
 
                 if selectedCameraPasses.isEmpty {
-                    Text("本趟行程未經過固定測速或區間測速門檻。")
+                    Text(theme.tr("本趟行程未經過固定測速或區間測速門檻。", "No speed cameras or average-speed zones passed on this trip."))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {
@@ -193,7 +198,9 @@ public struct TripHistoryView: View {
                         let isOver = pass.speedDeltaKmh > 0
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(pass.isSectionAverage ? "區間測速終點 #\(pass.cameraID)" : "測速桿 #\(pass.cameraID)")
+                                Text(pass.isSectionAverage
+                                    ? theme.tr("區間測速終點 #\(pass.cameraID)", "Avg Speed End #\(pass.cameraID)")
+                                    : theme.tr("測速桿 #\(pass.cameraID)", "Camera #\(pass.cameraID)"))
                                     .font(.subheadline.bold())
                                 Text(pass.timestamp, style: .time)
                                     .font(.caption2)
@@ -201,13 +208,17 @@ public struct TripHistoryView: View {
                             }
                             Spacer()
                             VStack(alignment: .trailing, spacing: 2) {
-                                Text(String(format: "通過 %.1f km/h", pass.passSpeedKmh))
+                                Text(String(format: theme.isEnglishUI ? "%.1f km/h" : "通過 %.1f km/h", pass.passSpeedKmh))
                                     .font(.headline.monospacedDigit())
                                     .foregroundStyle(isOver ? .red : .green)
                                 Text(
                                     isOver
-                                    ? String(format: "限速 %d (超速 +%.1f)", pass.speedLimitKmh, pass.speedDeltaKmh)
-                                    : "限速 \(pass.speedLimitKmh) km/h (安全)"
+                                    ? String(
+                                        format: theme.isEnglishUI ? "Limit %d (Over +%.1f)" : "限速 %d (超速 +%.1f)",
+                                        pass.speedLimitKmh,
+                                        pass.speedDeltaKmh
+                                    )
+                                    : theme.tr("限速 \(pass.speedLimitKmh) km/h (安全)", "Limit \(pass.speedLimitKmh) km/h (OK)")
                                 )
                                 .font(.caption2.bold())
                                 .foregroundStyle(isOver ? .red : .secondary)

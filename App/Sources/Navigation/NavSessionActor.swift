@@ -534,6 +534,7 @@ public final class NavSessionController {
         sensorFusion.start()
         tripRecorder.beginTripIfNeeded(modeLabel: "導航行程", vehicle: preferences.vehicle, destinationTitle: title)
         // Bug #71 & Req #25 Fix: Immediately evaluate INIT_CHECK on route start so departure next-maneuver voice fires right away!
+        voiceGuidanceEngine.language = audioManager.voiceLanguage
         if themeManager.enableVoiceGuidance,
            let initialEmission = voiceGuidanceEngine.evaluateWithCurrentSpeed(
                remainingDistanceToStep: { vStep in
@@ -1141,16 +1142,24 @@ public final class NavSessionController {
                     announcedCameraCoords[nearestCam.id] = nearestCam.coordinate
                     activeAnnouncedCamera = nearestCam
                     if themeManager.enableVoiceGuidance {
+                        let vLang = audioManager.voiceLanguage
+                        let limitText: (Int) -> String = { spd in
+                            vLang == .english ? "speed limit \(spd)" : "限速 \(spd) 公里"
+                        }
                         if nearestCam.camType == 4 {
                             // Bug #53 Fix: Section Speed Start Gate approaching uses P2 protected so overspeed NEVER suppresses it!
-                            let distTok = NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true)
+                            let distTok = NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true, language: vLang)
                             var tokens: [NKVoiceToken] = [
                                 distTok,
-                                NKVoiceToken(slotID: 700804, text: "有區間測速起點", pauseAfter: nearestCam.speedLimitKmh > 0)
+                                NKVoiceToken(
+                                    slotID: 700804,
+                                    text: vLang == .english ? "average speed zone start ahead" : "有區間測速起點",
+                                    pauseAfter: nearestCam.speedLimitKmh > 0
+                                )
                             ]
                             if nearestCam.speedLimitKmh > 0 {
                                 let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh)
-                                tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(nearestCam.speedLimitKmh) 公里", pauseAfter: false))
+                                tokens.append(NKVoiceToken(slotID: limitSlot, text: limitText(nearestCam.speedLimitKmh), pauseAfter: false))
                             }
                             audioManager.enqueueSafetyTokens(
                                 tokens,
@@ -1162,15 +1171,24 @@ public final class NavSessionController {
                             // Bug #61 Fix: Speak exact official AI tech-enforcement violation item decoded from net.camera!
                             var tokens: [NKVoiceToken] = []
                             if nearestCam.distanceMeters >= 70.0 {
-                                tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true))
+                                tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true, language: vLang))
                             }
                             if nearestCam.techItemCount == 1 && !nearestCam.techItemsText.isEmpty {
-                                tokens.append(NKVoiceToken(slotID: 700806, text: "有科技執法取締", pauseAfter: true))
-                                tokens.append(NKVoiceToken(slotID: nil, text: nearestCam.techItemsText, pauseAfter: false))
+                                tokens.append(NKVoiceToken(
+                                    slotID: 700806,
+                                    text: vLang == .english ? "automated enforcement ahead" : "有科技執法取締",
+                                    pauseAfter: true
+                                ))
+                                let itemSpoken = NKVoiceSlotCatalog.translateTechEnforcementItem(nearestCam.techItemsText, to: vLang)
+                                tokens.append(NKVoiceToken(slotID: nil, text: itemSpoken, pauseAfter: false))
                             } else if nearestCam.techItemCount >= 2 {
-                                tokens.append(NKVoiceToken(slotID: 700806, text: "有多種科技執法取締", pauseAfter: false))
+                                tokens.append(NKVoiceToken(
+                                    slotID: 700806,
+                                    text: vLang == .english ? "multiple automated enforcement cameras ahead" : "有多種科技執法取締",
+                                    pauseAfter: false
+                                ))
                             } else {
-                                tokens.append(NKVoiceToken(slotID: 700806, text: NKVoiceSlotCatalog.defaultText(for: 700806), pauseAfter: false))
+                                tokens.append(NKVoiceToken(slotID: 700806, text: NKVoiceSlotCatalog.defaultText(for: 700806, language: vLang), pauseAfter: false))
                             }
                             audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
                         } else {
@@ -1192,16 +1210,16 @@ public final class NavSessionController {
 
                             var tokens: [NKVoiceToken] = []
                             if nearestCam.distanceMeters >= 70.0 {
-                                tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true))
+                                tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true, language: vLang))
                             }
                             tokens.append(NKVoiceToken(
                                 slotID: camSlot,
-                                text: NKVoiceSlotCatalog.defaultText(for: camSlot),
+                                text: NKVoiceSlotCatalog.defaultText(for: camSlot, language: vLang),
                                 pauseAfter: nearestCam.speedLimitKmh > 0
                             ))
                             if nearestCam.speedLimitKmh > 0 {
                                 let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh)
-                                tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(nearestCam.speedLimitKmh) 公里", pauseAfter: false))
+                                tokens.append(NKVoiceToken(slotID: limitSlot, text: limitText(nearestCam.speedLimitKmh), pauseAfter: false))
                             }
                             audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
                         }
@@ -1210,7 +1228,7 @@ public final class NavSessionController {
                     if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
                         lastOverspeedVoiceTimestamp = sample.timestamp
                         audioManager.enqueueSafetyTokens(
-                            [NKVoiceToken(slotID: 700006, text: NKVoiceSlotCatalog.defaultText(for: 700006), pauseAfter: false)],
+                            [NKVoiceToken(slotID: 700006, text: NKVoiceSlotCatalog.defaultText(for: 700006, language: audioManager.voiceLanguage), pauseAfter: false)],
                             priority: .p2PreManeuver
                         )
                     }
@@ -1379,7 +1397,7 @@ public final class NavSessionController {
             waypoints.removeFirst()
             if themeManager.enableVoiceGuidance {
                 audioManager.enqueueNavigationTokens(
-                    [NKVoiceToken(slotID: 900018, text: NKVoiceSlotCatalog.defaultText(for: 900018), pauseAfter: false)],
+                    [NKVoiceToken(slotID: 900018, text: NKVoiceSlotCatalog.defaultText(for: 900018, language: audioManager.voiceLanguage), pauseAfter: false)],
                     priority: .p1Arrival,
                     allowSoftYield: false
                 )
@@ -1450,6 +1468,7 @@ public final class NavSessionController {
         distanceToNextManeuverMeters = distToStopLine
 
         // Spec-Compliant Navigation Voice State Machine (`INIT_CHECK -> PREVIEW -> PRE_MANEUVER -> WAIT_COMPLETE -> POST_MANEUVER -> ARRIVED`)
+        voiceGuidanceEngine.language = audioManager.voiceLanguage
         if let voiceEmission = voiceGuidanceEngine.evaluateTick(
             remainingDistanceToStep: { vStep in
                 let vIdx = min(max(0, vStep.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))

@@ -148,6 +148,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
     public private(set) var steps: [NKVoiceGuidanceStep] = []
     public private(set) var activeIndex: Int = 0
     public private(set) var state: NKVoiceGuidanceState = .initCheck
+    /// Req #74 (v1.0.32): Independent spoken voice guidance language (`zh-TW` / `en-US`), dynamically hot-switchable!
+    public var language: NKVoiceLanguage = .traditionalChinese
 
     // 3-second EMA smoothed speed (m/s)
     public private(set) var smoothedSpeedMps: Double = 0.0
@@ -395,7 +397,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     continue
                 } else if rem >= dPreviewVal + Self.defaultBufferMeters {
                     state = .preview
-                    let tokens = Self.buildPostDistanceAnnouncement(step: step, remainingMeters: rem)
+                    let tokens = Self.buildPostDistanceAnnouncement(step: step, remainingMeters: rem, language: language)
                     return NKVoiceGuidanceEmission(priority: .p4PostManeuver, tokens: tokens)
                 } else {
                     state = .preview
@@ -433,7 +435,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                             step: step,
                             nextStep: nextStep,
                             dCloseMeters: dChainCloseVal,
-                            depth: 0
+                            depth: 0,
+                            language: language
                         )
                     } else {
                         tokens = Self.buildPreviewAnnouncement(
@@ -442,7 +445,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                             remainingMeters: rem,
                             nearPreviousSignal: nearPrevSignal,
                             dCloseMeters: dChainCloseVal,
-                            depth: 0
+                            depth: 0,
+                            language: language
                         )
                     }
                     return NKVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
@@ -469,10 +473,10 @@ public struct NavVoiceGuidanceEngine: Sendable {
                             state = .arrived
                             return NKVoiceGuidanceEmission(
                                 priority: .p1Arrival,
-                                tokens: Self.buildArrivalAnnouncement(side: step.destinationSide)
+                                tokens: Self.buildArrivalAnnouncement(side: step.destinationSide, language: language)
                             )
                         }
-                        let tokens = Self.buildDestinationApproachingAnnouncement(side: step.destinationSide)
+                        let tokens = Self.buildDestinationApproachingAnnouncement(side: step.destinationSide, language: language)
                         let prio: NKVoicePriority = (rem < dCloseVal) ? .p1Arrival : .p2PreManeuver
                         return NKVoiceGuidanceEmission(priority: prio, tokens: tokens)
                     } else if step.isStraightLaneKeep {
@@ -480,7 +484,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                             step: step,
                             nextStep: nil,
                             dCloseMeters: dChainCloseVal,
-                            depth: 0
+                            depth: 0,
+                            language: language
                         )
                         return NKVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
                     } else {
@@ -488,7 +493,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                             step: step,
                             nextStep: nextStep,
                             dCloseMeters: dChainCloseVal,
-                            depth: 0
+                            depth: 0,
+                            language: language
                         )
                         return NKVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
                     }
@@ -501,7 +507,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     state = .arrived
                     return NKVoiceGuidanceEmission(
                         priority: .p1Arrival,
-                        tokens: Self.buildArrivalAnnouncement(side: step.destinationSide)
+                        tokens: Self.buildArrivalAnnouncement(side: step.destinationSide, language: language)
                     )
                 }
                 return nil
@@ -534,13 +540,13 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         state = .arrived
                         return NKVoiceGuidanceEmission(
                             priority: .p1Arrival,
-                            tokens: Self.buildArrivalAnnouncement(side: step.destinationSide)
+                            tokens: Self.buildArrivalAnnouncement(side: step.destinationSide, language: language)
                         )
                     } else {
                         state = .waitComplete
                         return NKVoiceGuidanceEmission(
                             priority: .p1Arrival,
-                            tokens: Self.buildDestinationApproachingAnnouncement(side: step.destinationSide)
+                            tokens: Self.buildDestinationApproachingAnnouncement(side: step.destinationSide, language: language)
                         )
                     }
                 }
@@ -554,7 +560,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         step: step,
                         nextStep: nextStep,
                         dCloseMeters: dChainCloseVal,
-                        depth: 0
+                        depth: 0,
+                        language: language
                     )
                     return NKVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
                 }
@@ -576,7 +583,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     steps[activeIndex].previewAnnounced = true
                     state = .preManeuver
                 }
-                let tokens = Self.buildPostDistanceAnnouncement(step: step, remainingMeters: rem)
+                let tokens = Self.buildPostDistanceAnnouncement(step: step, remainingMeters: rem, language: language)
                 return NKVoiceGuidanceEmission(priority: .p4PostManeuver, tokens: tokens)
 
             case .arrived:
@@ -599,30 +606,59 @@ public struct NavVoiceGuidanceEngine: Sendable {
         return next.distanceFromPrevMeters >= 5.0 && next.distanceFromPrevMeters < dCloseMeters
     }
 
-    /// Bug #69 & Item #2 (v1.0.20) Helper: Appends roundabout exit number / fast-slow lane wording with explicit 「然後」.
-    private static func actionTokens(for step: NKVoiceGuidanceStep) -> [NKVoiceToken] {
+    private static func localizedText(slotID: UInt32?, fallbackZh: String, language: NKVoiceLanguage) -> String {
+        guard language == .english else { return fallbackZh }
+        if let sid = slotID {
+            let en = NKVoiceSlotCatalog.defaultText(for: sid, language: .english)
+            if !en.isEmpty { return en }
+        }
+        return fallbackZh
+    }
+
+    private static func englishOrdinal(_ n: UInt8) -> String {
+        switch n {
+        case 1: return "1st"
+        case 2: return "2nd"
+        case 3: return "3rd"
+        default: return "\(n)th"
+        }
+    }
+
+    /// Bug #69 & Item #2 (v1.0.20) + Req #74 (v1.0.32): Appends roundabout exit number / fast-slow lane wording
+    /// with natural zh-TW or en-US grammar.
+    private static func actionTokens(for step: NKVoiceGuidanceStep, language: NKVoiceLanguage = .traditionalChinese) -> [NKVoiceToken] {
         if step.actionSlotID == 200009 && step.roundaboutExitNumber > 0 {
+            let enterTxt = localizedText(slotID: 200009, fallbackZh: "進入圓環", language: language)
+            let exitTxt = (language == .english)
+                ? "take the \(englishOrdinal(step.roundaboutExitNumber)) exit"
+                : "在第 \(step.roundaboutExitNumber) 個出口駛離"
             var toks: [NKVoiceToken] = [
-                NKVoiceToken(slotID: 200009, text: "進入圓環", pauseAfter: true),
-                NKVoiceToken(slotID: nil, text: "在第 \(step.roundaboutExitNumber) 個出口駛離", pauseAfter: step.laneEntryText != nil)
+                NKVoiceToken(slotID: 200009, text: enterTxt, pauseAfter: true),
+                NKVoiceToken(slotID: nil, text: exitTxt, pauseAfter: step.laneEntryText != nil)
             ]
             if let entryText = step.laneEntryText {
-                toks.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: true))
-                toks.append(NKVoiceToken(slotID: step.laneEntrySlotID, text: entryText, pauseAfter: false))
+                let thenTxt = localizedText(slotID: 800116, fallbackZh: "然後", language: language)
+                let locEntry = localizedText(slotID: step.laneEntrySlotID, fallbackZh: entryText, language: language)
+                toks.append(NKVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                toks.append(NKVoiceToken(slotID: step.laneEntrySlotID, text: locEntry, pauseAfter: false))
             }
             return toks
         }
         if step.isRoundaboutExit {
+            let exitRbTxt = localizedText(slotID: 200010, fallbackZh: "請離開圓環", language: language)
             var toks: [NKVoiceToken] = [
-                NKVoiceToken(slotID: 200010, text: "請離開圓環", pauseAfter: step.laneEntryText != nil)
+                NKVoiceToken(slotID: 200010, text: exitRbTxt, pauseAfter: step.laneEntryText != nil)
             ]
             if let entryText = step.laneEntryText {
-                toks.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: true))
-                toks.append(NKVoiceToken(slotID: step.laneEntrySlotID, text: entryText, pauseAfter: false))
+                let thenTxt = localizedText(slotID: 800116, fallbackZh: "然後", language: language)
+                let locEntry = localizedText(slotID: step.laneEntrySlotID, fallbackZh: entryText, language: language)
+                toks.append(NKVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                toks.append(NKVoiceToken(slotID: step.laneEntrySlotID, text: locEntry, pauseAfter: false))
             }
             return toks
         }
-        return [NKVoiceToken(slotID: step.actionSlotID, text: step.actionText, pauseAfter: false)]
+        let actTxt = localizedText(slotID: step.actionSlotID, fallbackZh: step.actionText, language: language)
+        return [NKVoiceToken(slotID: step.actionSlotID, text: actTxt, pauseAfter: false)]
     }
 
     /// Section 5.1: `buildPreviewAnnouncement(step, nextStep, depth = 0)` (P3)
@@ -632,83 +668,84 @@ public struct NavVoiceGuidanceEngine: Sendable {
         remainingMeters: Double,
         nearPreviousSignal: Bool,
         dCloseMeters: Double,
-        depth: Int = 0
+        depth: Int = 0,
+        language: NKVoiceLanguage = .traditionalChinese
     ) -> [NKVoiceToken] {
         var tokens: [NKVoiceToken] = []
 
         if step.isDestination {
-            tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true))
-            tokens.append(NKVoiceToken(slotID: 800301, text: "抵達目的地", pauseAfter: false))
+            tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: language))
+            tokens.append(NKVoiceToken(slotID: 800301, text: localizedText(slotID: 800301, fallbackZh: "抵達目的地", language: language), pauseAfter: false))
             return tokens
         }
 
-        // Mutually exclusive 3-way base body (with Bug #74 crisp clause pauses!)
-        if step.atSignal && nearPreviousSignal {
-            if step.isStraightLaneKeep {
-            if let laneText = step.laneText {
-                tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
-            }
-            tokens.append(NKVoiceToken(slotID: 900003, text: "繼續行駛", pauseAfter: false))
-            return tokens
+        let laneTok: NKVoiceToken? = step.laneText.map {
+            NKVoiceToken(slotID: step.laneSlotID, text: localizedText(slotID: step.laneSlotID, fallbackZh: $0, language: language), pauseAfter: true)
         }
 
-        if let laneText = step.laneText {
-                tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
+        if language == .english {
+            // Natural English word order: "[In X meters, ][Use ... lane, ]{action} [at the traffic light / after the next light]"
+            if step.atSignal && nearPreviousSignal {
+                if let laneTok { tokens.append(laneTok) }
+                tokens.append(contentsOf: actionTokens(for: step, language: .english))
+                tokens.append(NKVoiceToken(slotID: 800112, text: NKVoiceSlotCatalog.defaultText(for: 800112, language: .english), pauseAfter: false))
+            } else if !step.atSignal && step.isFirstIntersectionAfterSignal && step.category == .intersectionTurn {
+                if let laneTok { tokens.append(laneTok) }
+                tokens.append(contentsOf: actionTokens(for: step, language: .english))
+                tokens.append(NKVoiceToken(slotID: 800113, text: NKVoiceSlotCatalog.defaultText(for: 800113, language: .english), pauseAfter: false))
+            } else {
+                tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: .english))
+                if let laneTok { tokens.append(laneTok) }
+                tokens.append(contentsOf: actionTokens(for: step, language: .english))
+                if step.atSignal {
+                    tokens.append(NKVoiceToken(slotID: 800111, text: NKVoiceSlotCatalog.defaultText(for: 800111, language: .english), pauseAfter: false))
+                }
             }
-            tokens.append(NKVoiceToken(slotID: 800112, text: "過下個紅綠燈後，在第二個紅綠燈", pauseAfter: false))
-            tokens.append(contentsOf: actionTokens(for: step))
-        } else if !step.atSignal && step.isFirstIntersectionAfterSignal && step.category == .intersectionTurn {
-            if step.isStraightLaneKeep {
-            if let laneText = step.laneText {
-                tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
-            }
-            tokens.append(NKVoiceToken(slotID: 900003, text: "繼續行駛", pauseAfter: false))
-            return tokens
-        }
-
-        if let laneText = step.laneText {
-                tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
-            }
-            tokens.append(NKVoiceToken(slotID: 800113, text: "過紅綠燈後的下個路口", pauseAfter: false))
-            tokens.append(contentsOf: actionTokens(for: step))
         } else {
-            tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true))
-            if step.isStraightLaneKeep {
-            if let laneText = step.laneText {
-                tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
+            // Mutually exclusive 3-way zh-TW base body (with Bug #74 crisp clause pauses!)
+            if step.atSignal && nearPreviousSignal {
+                if let laneTok { tokens.append(laneTok) }
+                tokens.append(NKVoiceToken(slotID: 800112, text: "過下個紅綠燈後，在第二個紅綠燈", pauseAfter: false))
+                tokens.append(contentsOf: actionTokens(for: step, language: .traditionalChinese))
+            } else if !step.atSignal && step.isFirstIntersectionAfterSignal && step.category == .intersectionTurn {
+                if let laneTok { tokens.append(laneTok) }
+                tokens.append(NKVoiceToken(slotID: 800113, text: "過紅綠燈後的下個路口", pauseAfter: false))
+                tokens.append(contentsOf: actionTokens(for: step, language: .traditionalChinese))
+            } else {
+                tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: .traditionalChinese))
+                if let laneTok { tokens.append(laneTok) }
+                if step.atSignal {
+                    tokens.append(NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false))
+                }
+                tokens.append(contentsOf: actionTokens(for: step, language: .traditionalChinese))
             }
-            tokens.append(NKVoiceToken(slotID: 900003, text: "繼續行駛", pauseAfter: false))
-            return tokens
-        }
-
-        if let laneText = step.laneText {
-                tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
-            }
-            if step.atSignal {
-                tokens.append(NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false))
-            }
-            tokens.append(contentsOf: actionTokens(for: step))
         }
 
         // Consecutive maneuver chaining (strictly depth == 0)
         if depth == 0 {
+            let thenTxt = localizedText(slotID: 800116, fallbackZh: "然後", language: language)
             if let next = nextStep, canChainNextStep(from: step, to: next, dCloseMeters: dCloseMeters) {
                 if let last = tokens.popLast() {
                     tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
-                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: true))
+                tokens.append(NKVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
                 tokens.append(contentsOf: buildPreAnnouncement(
                     step: next,
                     nextStep: nil,
                     dCloseMeters: dCloseMeters,
-                    depth: depth + 1
+                    depth: depth + 1,
+                    language: language
                 ))
             } else if !step.isRoundaboutExit && step.actionSlotID != 200009, let entryText = step.laneEntryText {
                 if let last = tokens.popLast() {
                     tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
-                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: true))
-                tokens.append(NKVoiceToken(slotID: step.laneEntrySlotID, text: entryText, pauseAfter: false))
+                tokens.append(NKVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                tokens.append(NKVoiceToken(
+                    slotID: step.laneEntrySlotID,
+                    text: localizedText(slotID: step.laneEntrySlotID, fallbackZh: entryText, language: language),
+                    pauseAfter: false
+                ))
             }
         }
         return tokens
@@ -719,33 +756,61 @@ public struct NavVoiceGuidanceEngine: Sendable {
         step: NKVoiceGuidanceStep,
         nextStep: NKVoiceGuidanceStep?,
         dCloseMeters: Double,
-        depth: Int = 0
+        depth: Int = 0,
+        language: NKVoiceLanguage = .traditionalChinese
     ) -> [NKVoiceToken] {
         var tokens: [NKVoiceToken] = []
 
         if step.isDestination {
             if depth >= 1 {
-                tokens.append(NKVoiceToken(slotID: 800301, text: "抵達目的地", pauseAfter: false))
+                tokens.append(NKVoiceToken(slotID: 800301, text: localizedText(slotID: 800301, fallbackZh: "抵達目的地", language: language), pauseAfter: false))
             } else {
-                tokens.append(contentsOf: buildDestinationApproachingAnnouncement(side: step.destinationSide))
+                tokens.append(contentsOf: buildDestinationApproachingAnnouncement(side: step.destinationSide, language: language))
             }
             return tokens
         }
 
         if step.isStraightLaneKeep {
             if let laneText = step.laneText {
-                tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
+                tokens.append(NKVoiceToken(
+                    slotID: step.laneSlotID,
+                    text: localizedText(slotID: step.laneSlotID, fallbackZh: laneText, language: language),
+                    pauseAfter: true
+                ))
             }
-            tokens.append(NKVoiceToken(slotID: 900003, text: "繼續行駛", pauseAfter: false))
+            tokens.append(NKVoiceToken(
+                slotID: 900003,
+                text: localizedText(slotID: 900003, fallbackZh: "繼續行駛", language: language),
+                pauseAfter: false
+            ))
             return tokens
         }
 
         if let laneText = step.laneText {
-            tokens.append(NKVoiceToken(slotID: step.laneSlotID, text: laneText, pauseAfter: true))
+            tokens.append(NKVoiceToken(
+                slotID: step.laneSlotID,
+                text: localizedText(slotID: step.laneSlotID, fallbackZh: laneText, language: language),
+                pauseAfter: true
+            ))
         }
 
         if step.isRoundaboutExit {
-            tokens.append(contentsOf: actionTokens(for: step))
+            tokens.append(contentsOf: actionTokens(for: step, language: language))
+        } else if language == .english {
+            // Natural English: "[Use ... lane, ]{action} [at the traffic light / at the intersection ahead / ahead]"
+            tokens.append(contentsOf: actionTokens(for: step, language: .english))
+            if step.atSignal {
+                tokens.append(NKVoiceToken(slotID: 800111, text: NKVoiceSlotCatalog.defaultText(for: 800111, language: .english), pauseAfter: false))
+            } else {
+                switch step.category {
+                case .intersectionTurn:
+                    tokens.append(NKVoiceToken(slotID: 800114, text: NKVoiceSlotCatalog.defaultText(for: 800114, language: .english), pauseAfter: false))
+                case .rampOrHighway, .facilityOrSpecial:
+                    tokens.append(NKVoiceToken(slotID: 800115, text: NKVoiceSlotCatalog.defaultText(for: 800115, language: .english), pauseAfter: false))
+                case .destination:
+                    break
+                }
+            }
         } else {
             if step.atSignal {
                 tokens.append(NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false))
@@ -759,116 +824,156 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     break
                 }
             }
-            tokens.append(contentsOf: actionTokens(for: step))
+            tokens.append(contentsOf: actionTokens(for: step, language: .traditionalChinese))
         }
 
         if depth == 0 {
+            let thenTxt = localizedText(slotID: 800116, fallbackZh: "然後", language: language)
             if let next = nextStep, canChainNextStep(from: step, to: next, dCloseMeters: dCloseMeters) {
                 if let last = tokens.popLast() {
                     tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
-                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: true))
+                tokens.append(NKVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
                 tokens.append(contentsOf: buildPreAnnouncement(
                     step: next,
                     nextStep: nil,
                     dCloseMeters: dCloseMeters,
-                    depth: depth + 1
+                    depth: depth + 1,
+                    language: language
                 ))
             } else if !step.isRoundaboutExit && step.actionSlotID != 200009, let entryText = step.laneEntryText {
                 if let last = tokens.popLast() {
                     tokens.append(NKVoiceToken(slotID: last.slotID, text: last.text, pauseAfter: true))
                 }
-                tokens.append(NKVoiceToken(slotID: 800116, text: "然後", pauseAfter: true))
-                tokens.append(NKVoiceToken(slotID: step.laneEntrySlotID, text: entryText, pauseAfter: false))
+                tokens.append(NKVoiceToken(slotID: 800116, text: thenTxt, pauseAfter: true))
+                tokens.append(NKVoiceToken(
+                    slotID: step.laneEntrySlotID,
+                    text: localizedText(slotID: step.laneEntrySlotID, fallbackZh: entryText, language: language),
+                    pauseAfter: false
+                ))
             }
         }
         return tokens
     }
 
-    /// Section 5.3 Branch 3: Unified P4 post-maneuver & departure announcement (`繼續行駛 {L} 後，{動作}`)
+    /// Section 5.3 Branch 3: Unified P4 post-maneuver & departure announcement
     public static func buildPostDistanceAnnouncement(
         step: NKVoiceGuidanceStep,
-        remainingMeters: Double
+        remainingMeters: Double,
+        language: NKVoiceLanguage = .traditionalChinese
     ) -> [NKVoiceToken] {
-        let distStr = formatPostDistanceAfterText(forMeters: remainingMeters)
+        let distStr = formatPostDistanceAfterText(forMeters: remainingMeters, language: language)
         var tokens: [NKVoiceToken] = [
-            NKVoiceToken(slotID: 800117, text: "繼續行駛", pauseAfter: false),
+            NKVoiceToken(slotID: 800117, text: localizedText(slotID: 800117, fallbackZh: "繼續行駛", language: language), pauseAfter: false),
             NKVoiceToken(slotID: nil, text: distStr, pauseAfter: true)
         ]
+        if language == .english {
+            tokens.append(NKVoiceToken(slotID: 800116, text: "then", pauseAfter: false))
+        }
         if step.isDestination {
-            tokens.append(NKVoiceToken(slotID: 800301, text: "抵達目的地", pauseAfter: false))
+            tokens.append(NKVoiceToken(slotID: 800301, text: localizedText(slotID: 800301, fallbackZh: "抵達目的地", language: language), pauseAfter: false))
         } else {
-            tokens.append(contentsOf: actionTokens(for: step))
+            tokens.append(contentsOf: actionTokens(for: step, language: language))
         }
         return tokens
     }
 
     /// Section 5.3 / 5.4: Approaching destination prompt
-    public static func buildDestinationApproachingAnnouncement(side: NKDestinationSide) -> [NKVoiceToken] {
+    public static func buildDestinationApproachingAnnouncement(
+        side: NKDestinationSide,
+        language: NKVoiceLanguage = .traditionalChinese
+    ) -> [NKVoiceToken] {
         switch side {
         case .left:
-            return [NKVoiceToken(slotID: 800302, text: "目的地就在您的左側", pauseAfter: false)]
+            return [NKVoiceToken(slotID: 800302, text: localizedText(slotID: 800302, fallbackZh: "目的地就在您的左側", language: language), pauseAfter: false)]
         case .right:
-            return [NKVoiceToken(slotID: 800303, text: "目的地就在您的右側", pauseAfter: false)]
+            return [NKVoiceToken(slotID: 800303, text: localizedText(slotID: 800303, fallbackZh: "目的地就在您的右側", language: language), pauseAfter: false)]
         case .ahead:
-            return [NKVoiceToken(slotID: 800304, text: "目的地就在前方", pauseAfter: false)]
+            return [NKVoiceToken(slotID: 800304, text: localizedText(slotID: 800304, fallbackZh: "目的地就在前方", language: language), pauseAfter: false)]
         }
     }
 
     /// Section 5.4: Final arrival announcement (P1)
-    public static func buildArrivalAnnouncement(side: NKDestinationSide) -> [NKVoiceToken] {
+    public static func buildArrivalAnnouncement(
+        side: NKDestinationSide,
+        language: NKVoiceLanguage = .traditionalChinese
+    ) -> [NKVoiceToken] {
+        let arrivedTxt = localizedText(slotID: 900016, fallbackZh: "已抵達目的地", language: language)
         switch side {
         case .left:
             return [
-                NKVoiceToken(slotID: 900016, text: "已抵達目的地", pauseAfter: true),
-                NKVoiceToken(slotID: nil, text: "位於您的左側", pauseAfter: false)
+                NKVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: true),
+                NKVoiceToken(slotID: nil, text: language == .english ? "on your left" : "位於您的左側", pauseAfter: false)
             ]
         case .right:
             return [
-                NKVoiceToken(slotID: 900016, text: "已抵達目的地", pauseAfter: true),
-                NKVoiceToken(slotID: nil, text: "位於您的右側", pauseAfter: false)
+                NKVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: true),
+                NKVoiceToken(slotID: nil, text: language == .english ? "on your right" : "位於您的右側", pauseAfter: false)
             ]
         case .ahead:
-            return [NKVoiceToken(slotID: 900016, text: "已抵達目的地", pauseAfter: false)]
+            return [NKVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: false)]
         }
     }
 
     // MARK: - Formatting & Classification Helpers
 
-    public static func distancePrefixToken(forMeters meters: Double, pauseAfter: Bool) -> NKVoiceToken {
+    public static func distancePrefixToken(
+        forMeters meters: Double,
+        pauseAfter: Bool,
+        language: NKVoiceLanguage = .traditionalChinese
+    ) -> NKVoiceToken {
         if meters >= 950.0 {
             let km = (meters / 100.0).rounded() / 10.0
             if Swift.abs(km - 1.0) < 0.05 {
-                return NKVoiceToken(slotID: 301000, text: "1 公里後", pauseAfter: pauseAfter)
+                return NKVoiceToken(
+                    slotID: 301000,
+                    text: language == .english ? "In 1 kilometer" : "1 公里後",
+                    pauseAfter: pauseAfter
+                )
             }
-            let text = (km.truncatingRemainder(dividingBy: 1.0) == 0)
-                ? "\(Int(km)) 公里後"
-                : String(format: "%.1f 公里後", km)
+            let text: String
+            if language == .english {
+                text = (km.truncatingRemainder(dividingBy: 1.0) == 0)
+                    ? "In \(Int(km)) kilometers"
+                    : String(format: "In %.1f kilometers", km)
+            } else {
+                text = (km.truncatingRemainder(dividingBy: 1.0) == 0)
+                    ? "\(Int(km)) 公里後"
+                    : String(format: "%.1f 公里後", km)
+            }
             return NKVoiceToken(slotID: nil, text: text, pauseAfter: pauseAfter)
         }
         let rounded100 = max(100, Int((meters / 100.0).rounded()) * 100)
+        let enText = "In \(rounded100) meters"
+        let zhText = "\(rounded100) 公尺後"
+        let chosen = (language == .english) ? enText : zhText
         switch rounded100 {
-        case 100: return NKVoiceToken(slotID: 300210, text: "100 公尺後", pauseAfter: pauseAfter)
-        case 200: return NKVoiceToken(slotID: 300220, text: "200 公尺後", pauseAfter: pauseAfter)
-        case 300: return NKVoiceToken(slotID: 300300, text: "300 公尺後", pauseAfter: pauseAfter)
-        case 400: return NKVoiceToken(slotID: 300400, text: "400 公尺後", pauseAfter: pauseAfter)
-        case 500: return NKVoiceToken(slotID: 300500, text: "500 公尺後", pauseAfter: pauseAfter)
-        case 600: return NKVoiceToken(slotID: 300600, text: "600 公尺後", pauseAfter: pauseAfter)
-        default:  return NKVoiceToken(slotID: nil, text: "\(rounded100) 公尺後", pauseAfter: pauseAfter)
+        case 100: return NKVoiceToken(slotID: 300210, text: chosen, pauseAfter: pauseAfter)
+        case 200: return NKVoiceToken(slotID: 300220, text: chosen, pauseAfter: pauseAfter)
+        case 300: return NKVoiceToken(slotID: 300300, text: chosen, pauseAfter: pauseAfter)
+        case 400: return NKVoiceToken(slotID: 300400, text: chosen, pauseAfter: pauseAfter)
+        case 500: return NKVoiceToken(slotID: 300500, text: chosen, pauseAfter: pauseAfter)
+        case 600: return NKVoiceToken(slotID: 300600, text: chosen, pauseAfter: pauseAfter)
+        default:  return NKVoiceToken(slotID: nil, text: chosen, pauseAfter: pauseAfter)
         }
     }
 
-    public static func formatPostDistanceAfterText(forMeters meters: Double) -> String {
+    public static func formatPostDistanceAfterText(
+        forMeters meters: Double,
+        language: NKVoiceLanguage = .traditionalChinese
+    ) -> String {
         if meters >= 950.0 {
             let km = (meters / 100.0).rounded() / 10.0
-            if Swift.abs(km - 1.0) < 0.05 { return " 1 公里後" }
-            if km.truncatingRemainder(dividingBy: 1.0) == 0 {
-                return " \(Int(km)) 公里後"
+            if Swift.abs(km - 1.0) < 0.05 {
+                return language == .english ? "1 kilometer" : " 1 公里後"
             }
-            return String(format: " %.1f 公里後", km)
+            if km.truncatingRemainder(dividingBy: 1.0) == 0 {
+                return language == .english ? "\(Int(km)) kilometers" : " \(Int(km)) 公里後"
+            }
+            return language == .english ? String(format: "%.1f kilometers", km) : String(format: " %.1f 公里後", km)
         }
         let rounded100 = max(100, Int((meters / 100.0).rounded()) * 100)
-        return " \(rounded100) 公尺後"
+        return language == .english ? "\(rounded100) meters" : " \(rounded100) 公尺後"
     }
 
     public static func classifyCategory(maneuver: NKManeuverKind, voiceCode: UInt32) -> NKManeuverCategory {

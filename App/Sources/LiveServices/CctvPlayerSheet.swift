@@ -12,6 +12,7 @@ import NKMapCoreSwift
 /// native `URLSessionDataDelegate` MJPEG frame decoder (`0xFF 0xD8 ... 0xFF 0xD9 -> UIImage`)!
 public struct CctvPlayerSheet: View {
     public let centerCoordinate: CLLocationCoordinate2D
+    public let theme: ThemeManager
     @Environment(\.dismiss) private var dismiss
 
     @State private var stations: [NKLiveCctvStation] = []
@@ -21,8 +22,9 @@ public struct CctvPlayerSheet: View {
     @State private var searchFilter: String = ""
     @State private var streamController = LiveMjpegStreamController()
 
-    public init(centerCoordinate: CLLocationCoordinate2D) {
+    public init(centerCoordinate: CLLocationCoordinate2D, theme: ThemeManager) {
         self.centerCoordinate = centerCoordinate
+        self.theme = theme
     }
 
     private var filteredStations: [NKLiveCctvStation] {
@@ -45,7 +47,11 @@ public struct CctvPlayerSheet: View {
                                 Text(st.displayTitle)
                                     .font(.headline)
                                     .lineLimit(2)
-                                Text(String(format: "距目前位置 %.1f km • %@", st.distanceMeters / 1000.0, st.id))
+                                Text(String(
+                                    format: theme.isEnglishUI ? "%.1f km away • %@" : "距目前位置 %.1f km • %@",
+                                    st.distanceMeters / 1000.0,
+                                    st.id
+                                ))
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
@@ -59,7 +65,7 @@ public struct CctvPlayerSheet: View {
                                     .background(Color.secondary.opacity(0.15), in: Circle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("重新連線影像")
+                            .accessibilityLabel(theme.tr("重新連線影像", "Reconnect Stream"))
                         }
 
                         ZStack {
@@ -79,7 +85,7 @@ public struct CctvPlayerSheet: View {
                                 VStack(spacing: 8) {
                                     ProgressView()
                                         .tint(.white)
-                                    Text("連線高公局即時影像串流中...")
+                                    Text(theme.tr("連線高公局即時影像串流中...", "Connecting to live CCTV stream..."))
                                         .font(.caption)
                                         .foregroundStyle(.white.opacity(0.85))
                                 }
@@ -93,7 +99,7 @@ public struct CctvPlayerSheet: View {
                                         .foregroundStyle(.white.opacity(0.85))
                                         .multilineTextAlignment(.center)
                                         .padding(.horizontal)
-                                    Button("重試連線") {
+                                    Button(theme.tr("重試連線", "Retry")) {
                                         streamController.start(url: st.streamURL)
                                     }
                                     .font(.caption.bold())
@@ -108,7 +114,7 @@ public struct CctvPlayerSheet: View {
                                         Circle()
                                             .fill(streamController.currentFrame != nil ? Color.red : Color.orange)
                                             .frame(width: 7, height: 7)
-                                        Text(streamController.currentFrame != nil ? "LIVE • #\(streamController.frameCount)" : "連線中")
+                                        Text(streamController.currentFrame != nil ? "LIVE • #\(streamController.frameCount)" : theme.tr("連線中", "Connecting"))
                                             .font(.caption2.weight(.black).monospacedDigit())
                                             .foregroundStyle(.white)
                                     }
@@ -129,17 +135,17 @@ public struct CctvPlayerSheet: View {
 
                 if isLoadingCatalog {
                     Spacer()
-                    ProgressView("正在載入周邊高公局即時 CCTV 監視器...")
+                    ProgressView(theme.tr("正在載入周邊高公局即時 CCTV 監視器...", "Loading nearby live highway CCTV cameras..."))
                         .font(.subheadline)
                     Spacer()
                 } else if let err = catalogErrorMessage, stations.isEmpty {
                     Spacer()
                     ContentUnavailableView {
-                        Label("無法載入 CCTV 清單", systemImage: "wifi.exclamationmark")
+                        Label(theme.tr("無法載入 CCTV 清單", "Unable to Load CCTV List"), systemImage: "wifi.exclamationmark")
                     } description: {
                         Text(err)
                     } actions: {
-                        Button("重新載入") {
+                        Button(theme.tr("重新載入", "Reload")) {
                             Task { await loadNearbyStations(forceRefresh: true) }
                         }
                         .buttonStyle(.borderedProminent)
@@ -149,7 +155,7 @@ public struct CctvPlayerSheet: View {
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
-                        TextField("篩選國道、快速道路或交流道名稱", text: $searchFilter)
+                        TextField(theme.tr("篩選國道、快速道路或交流道名稱", "Filter highway, expressway, or interchange"), text: $searchFilter)
                             .autocorrectionDisabled()
                             .writingToolsBehavior(.disabled)
                     }
@@ -172,13 +178,17 @@ public struct CctvPlayerSheet: View {
                                         .font(.subheadline.bold())
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
-                                    Text(String(format: "距 %.1f km • %@", st.distanceMeters / 1000.0, st.id))
+                                    Text(String(
+                                        format: theme.isEnglishUI ? "%.1f km • %@" : "距 %.1f km • %@",
+                                        st.distanceMeters / 1000.0,
+                                        st.id
+                                    ))
                                         .font(.caption2.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 if activeStation?.id == st.id {
-                                    Text("播放中")
+                                    Text(theme.tr("播放中", "Live"))
                                         .font(.caption2.bold())
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
@@ -192,11 +202,11 @@ public struct CctvPlayerSheet: View {
                     .listStyle(.plain)
                 }
             }
-            .navigationTitle("周邊國道／快速即時 CCTV")
+            .navigationTitle(theme.tr("周邊國道／快速即時 CCTV", "Nearby Live Highway CCTV"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("關閉") {
+                    Button(theme.tr("關閉", "Close")) {
                         streamController.stop()
                         dismiss()
                     }
@@ -207,7 +217,7 @@ public struct CctvPlayerSheet: View {
                     } label: {
                         Image(systemName: "arrow.triangle.2.circlepath")
                     }
-                    .accessibilityLabel("重新整理監視器清單")
+                    .accessibilityLabel(theme.tr("重新整理監視器清單", "Refresh Camera List"))
                 }
             }
             .task {
@@ -232,10 +242,16 @@ public struct CctvPlayerSheet: View {
                 activeStation = first
                 streamController.start(url: first.streamURL)
             } else {
-                catalogErrorMessage = "周邊 25 公里內找不到高公局 CCTV 監視器。"
+                catalogErrorMessage = theme.tr(
+                    "周邊 25 公里內找不到高公局 CCTV 監視器。",
+                    "No highway CCTV cameras found within 25 km."
+                )
             }
         } catch {
-            catalogErrorMessage = "無法連線至高公局 CCTV 開放資料：\(error.localizedDescription)"
+            catalogErrorMessage = theme.tr(
+                "無法連線至高公局 CCTV 開放資料：\(error.localizedDescription)",
+                "Failed to load CCTV open data: \(error.localizedDescription)"
+            )
         }
         isLoadingCatalog = false
     }
@@ -390,5 +406,8 @@ final class LiveMjpegStreamController {
 }
 
 #Preview("Nearby Freeway CCTV") {
-    CctvPlayerSheet(centerCoordinate: CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468))
+    CctvPlayerSheet(
+        centerCoordinate: CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468),
+        theme: ThemeManager()
+    )
 }

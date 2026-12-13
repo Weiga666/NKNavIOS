@@ -334,7 +334,7 @@ private struct DeveloperDebugStatusPillView: View {
                 Image(systemName: "mappin.and.ellipse")
                     .font(.caption.bold())
                     .foregroundStyle(.orange)
-                Text("長按地圖設定虛擬起點")
+                Text(theme.tr("長按地圖設定虛擬起點", "Long-press map to set virtual origin"))
                     .font(.caption.bold())
                     .foregroundStyle(.orange)
                 Button {
@@ -351,7 +351,9 @@ private struct DeveloperDebugStatusPillView: View {
                         Image(systemName: "wrench.and.screwdriver.fill")
                             .font(.caption2.bold())
                             .foregroundStyle(.orange)
-                        Text(nav.isDeveloperAutoDriving ? "DEV 虛擬巡航中" : "DEV 調試中")
+                        Text(nav.isDeveloperAutoDriving
+                             ? theme.tr("DEV 虛擬巡航中", "DEV Virtual Cruise")
+                             : theme.tr("DEV 調試中", "DEV Debug"))
                             .font(.caption.bold())
                             .foregroundStyle(.orange)
                     }
@@ -412,10 +414,13 @@ private struct EtaWeatherSlotView: View {
                 Image(systemName: rainAlert ? "cloud.heavyrain.fill" : weather.sfSymbolName)
                     .foregroundStyle(rainAlert ? .yellow : .cyan)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("抵達時 \(Int(weather.temperatureCelsius.rounded()))°C • 降雨 \(weather.precipitationProbabilityPercent)%")
+                    Text(theme.tr(
+                        "抵達時 \(Int(weather.temperatureCelsius.rounded()))°C • 降雨 \(weather.precipitationProbabilityPercent)%",
+                        "ETA \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%"
+                    ))
                         .font(.caption.bold())
                     if rainAlert {
-                        Text("建議騎士備妥雨衣")
+                        Text(theme.tr("建議騎士備妥雨衣", "Rain gear recommended"))
                             .font(.caption2.bold())
                             .foregroundStyle(.yellow)
                     }
@@ -440,7 +445,7 @@ private struct RecenterCameraButtonView: View {
                 isFollowingMapCamera = true
             }
         } label: {
-            Label("回到目前位置", systemImage: "location.fill")
+            Label(theme.tr("回到目前位置", "Recenter"), systemImage: "location.fill")
                 .font(.subheadline.bold())
                 .padding(.horizontal, 16 * btnScale)
                 .padding(.vertical, 10 * btnScale)
@@ -485,7 +490,7 @@ private struct EdgeActionIconRailView: View {
                         .font(.system(size: 18 * btnScale, weight: .semibold))
                         .foregroundStyle(nav.isDeveloperDebugMode ? Color.orange : Color.primary)
                     if theme.isGloveLargeButtonMode {
-                        Text("設定").font(.system(size: 9, weight: .bold))
+                        Text(theme.tr("設定", "Settings")).font(.system(size: 9, weight: .bold))
                     }
                 }
                 .frame(width: iconFrameSize, height: iconFrameSize)
@@ -522,7 +527,7 @@ private struct EdgeActionIconRailView: View {
 
             hudIconButton(
                 symbol: "video.fill",
-                label: "路況",
+                label: theme.tr("路況", "CCTV"),
                 tint: .primary,
                 highlighted: false,
                 action: {
@@ -534,7 +539,7 @@ private struct EdgeActionIconRailView: View {
 
             hudIconButton(
                 symbol: "magnifyingglass",
-                label: "搜尋",
+                label: theme.tr("搜尋", "Search"),
                 tint: theme.routeGlowColor,
                 highlighted: false,
                 action: {
@@ -558,7 +563,7 @@ private struct EdgeActionIconRailView: View {
                                 .foregroundStyle(theme.routeGlowColor)
                                 .contentTransition(.symbolEffect(.replace))
                             if theme.isGloveLargeButtonMode {
-                                Text(nav.preferences.vehicle.displayName)
+                                Text(nav.preferences.vehicle.localizedName(theme.appLanguage))
                                     .font(.system(size: 8, weight: .bold))
                             }
                         }
@@ -589,7 +594,7 @@ private struct EdgeActionIconRailView: View {
                                 }
                             } label: {
                                 HStack(spacing: 8) {
-                                    Text(mode.displayName)
+                                    Text(mode.localizedName(theme.appLanguage))
                                         .font(.caption.weight(.bold))
                                         .foregroundStyle(.primary)
                                         .fixedSize()
@@ -623,7 +628,7 @@ private struct EdgeActionIconRailView: View {
                         .font(.system(size: 18 * btnScale, weight: .bold))
                         .foregroundStyle(isNorthUpCamera ? Color.cyan : theme.routeGlowColor)
                         .rotationEffect(.degrees(isNorthUpCamera ? 0.0 : -nav.currentHeading))
-                    Text(isNorthUpCamera ? "正北" : "車頭")
+                    Text(isNorthUpCamera ? theme.tr("正北", "North") : theme.tr("車頭", "Head"))
                         .font(.system(size: 8.5 * btnScale, weight: .heavy))
                         .foregroundStyle(isNorthUpCamera ? Color.cyan : Color.secondary)
                 }

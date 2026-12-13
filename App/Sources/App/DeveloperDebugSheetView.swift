@@ -86,16 +86,16 @@ public struct DeveloperDebugSheetView: View {
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Label("目前虛擬起點", systemImage: "location.viewfinder")
+                            Label(theme.tr("目前虛擬起點", "Virtual Origin"), systemImage: "location.viewfinder")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(.orange)
                             Spacer()
-                            Text(nav.developerVirtualOriginLabel.isEmpty ? "目前位置" : nav.developerVirtualOriginLabel)
+                            Text(nav.developerVirtualOriginLabel.isEmpty ? theme.tr("目前位置", "Current Location") : nav.developerVirtualOriginLabel)
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
-                        Text(String(format: "%.6f, %.6f  •  %@ %@", nav.currentCoordinate.latitude, nav.currentCoordinate.longitude, snap.roadName, snap.laneLabel))
+                        Text(String(format: "%.6f, %.6f  •  %@ %@", nav.currentCoordinate.latitude, nav.currentCoordinate.longitude, snap.roadName, NKAppLocalizer.laneLabel(snap.laneLabel, lang: theme.appLanguage)))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -103,17 +103,17 @@ public struct DeveloperDebugSheetView: View {
                     Button {
                         onPickOriginOnMap()
                     } label: {
-                        Label("返回地圖長按指定新起點", systemImage: "mappin.and.ellipse")
+                        Label(theme.tr("返回地圖長按指定新起點", "Long-Press Map to Pick Origin"), systemImage: "mappin.and.ellipse")
                             .font(.subheadline.bold())
                             .foregroundStyle(.orange)
                     }
 
                     HStack(spacing: 8) {
-                        TextField("輸入 lat, lon 或貼上 Google Maps 連結", text: $coordOrLinkInput)
+                        TextField(theme.tr("輸入 lat, lon 或貼上 Google Maps 連結", "Enter lat, lon or Google Maps link"), text: $coordOrLinkInput)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .font(.caption)
-                        Button("傳送") {
+                        Button(theme.tr("傳送", "Jump")) {
                             Task { await applyCoordinateOrLinkInput() }
                         }
                         .buttonStyle(.borderedProminent)
@@ -128,17 +128,20 @@ public struct DeveloperDebugSheetView: View {
                             .foregroundStyle(.green)
                     }
                 } header: {
-                    Text("自由起點定位（所有導航／巡航／搜尋功能皆以起點執行）")
+                    Text(theme.tr("自由起點定位（所有導航／巡航／搜尋功能皆以起點執行）", "Virtual Origin (used for all nav/cruise/search)"))
                 } footer: {
-                    Text("提示：設定虛擬起點後關閉面板，即可直接搜尋目的地、長按地圖規劃路線、啟動模擬導航或測試巡航測速。再次長按主畫面「設定鍵」即可立即退出並回到真實 GPS 定位點。")
+                    Text(theme.tr(
+                        "提示：設定虛擬起點後關閉面板，即可直接搜尋目的地、長按地圖規劃路線、啟動模擬導航或測試巡航測速。再次長按主畫面「設定鍵」即可立即退出並回到真實 GPS 定位點。",
+                        "Tip: Close this sheet to search, route, or simulate from your virtual origin. Long-press Settings again to exit and return to real GPS."
+                    ))
                 }
 
                 // 2. Offline Search to Set Origin
-                Section("搜尋地址／地標設為虛擬起點") {
+                Section(theme.tr("搜尋地址／地標設為虛擬起點", "Search Address / Place as Origin")) {
                     HStack {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
-                        TextField("輸入地址或地標（如：台北車站、信義路五段7號）", text: $searchQuery)
+                        TextField(theme.tr("輸入地址或地標（如：台北車站、信義路五段7號）", "Search Taiwan address or landmark"), text: $searchQuery)
                             .autocorrectionDisabled()
                         if !searchQuery.isEmpty {
                             Button {
@@ -199,7 +202,7 @@ public struct DeveloperDebugSheetView: View {
                 }
 
                 // 3. Taiwan Field-Test Quick Presets
-                Section("台灣實測熱點一鍵傳送") {
+                Section(theme.tr("台灣實測熱點一鍵傳送", "Taiwan Field-Test Presets")) {
                     ForEach(Self.taiwanPresets) { preset in
                         Button {
                             Task {
@@ -225,10 +228,10 @@ public struct DeveloperDebugSheetView: View {
                 }
 
                 // 4. Virtual Heading, Speed & Free-Drive Cruise
-                Section("虛擬方向、車速與自由巡航") {
+                Section(theme.tr("虛擬方向、車速與自由巡航", "Virtual Kinematics & Simulation")) {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("車頭方位角")
+                            Text(theme.tr("車頭方位角", "Heading"))
                             Spacer()
                             Text("\(Int(nav.developerMockHeadingDeg.rounded()))°")
                                 .monospacedDigit()
@@ -243,7 +246,12 @@ public struct DeveloperDebugSheetView: View {
                             step: 5
                         )
                         HStack(spacing: 8) {
-                            ForEach([("北 0°", 0.0), ("東 90°", 90.0), ("南 180°", 180.0), ("西 270°", 270.0)], id: \.0) { label, deg in
+                            ForEach([
+                                (theme.tr("北 0°", "N 0°"), 0.0),
+                                (theme.tr("東 90°", "E 90°"), 90.0),
+                                (theme.tr("南 180°", "S 180°"), 180.0),
+                                (theme.tr("西 270°", "W 270°"), 270.0)
+                            ], id: \.0) { label, deg in
                                 Button(label) {
                                     nav.applyDeveloperMockKinematics(headingDegrees: deg, speedKmh: nav.developerMockSpeedKmh)
                                 }
@@ -255,7 +263,7 @@ public struct DeveloperDebugSheetView: View {
 
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("虛擬車速")
+                            Text(theme.tr("虛擬車速", "Mock Speed"))
                             Spacer()
                             Text("\(Int(nav.developerMockSpeedKmh.rounded())) km/h")
                                 .monospacedDigit()
@@ -284,7 +292,7 @@ public struct DeveloperDebugSheetView: View {
                         get: { nav.isDeveloperAutoDriving },
                         set: { nav.setDeveloperAutoDriving($0) }
                     )) {
-                        Label("巡航自由行駛（無路線沿道路前進）", systemImage: "car.side.arrowtriangle.up")
+                        Label(theme.tr("巡航自由行駛（無路線沿道路前進）", "Free-Drive Cruise Auto-Move"), systemImage: "car.side.arrowtriangle.up")
                     }
 
                     // Bug #93 (v1.0.27): Dedicated Simulation Navigation Speed (km/h) & Multiplier controls (always accessible!)
@@ -293,12 +301,12 @@ public struct DeveloperDebugSheetView: View {
                             get: { nav.simulationUseCustomSpeed },
                             set: { nav.setSimulationCustomSpeed(enabled: $0) }
                         )) {
-                            Label("模擬導航自訂車速", systemImage: "speedometer")
+                            Label(theme.tr("模擬導航自訂車速", "Custom Simulation Speed"), systemImage: "speedometer")
                         }
 
                         if nav.simulationUseCustomSpeed {
                             HStack {
-                                Text("模擬目標車速")
+                                Text(theme.tr("模擬目標車速", "Target Sim Speed"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 Spacer()
@@ -327,16 +335,19 @@ public struct DeveloperDebugSheetView: View {
                                 }
                             }
                         } else {
-                            Text("目前為「自動依道路速限」模式（市區約 48 km/h、高架／快速約 85 km/h）。開啟後可自由設定 10–140 km/h 實測測速與超速提醒。")
+                            Text(theme.tr(
+                                "目前為「自動依道路速限」模式（市區約 48 km/h、高架／快速約 85 km/h）。開啟後可自由設定 10–140 km/h 實測測速與超速提醒。",
+                                "Auto road-limit mode (~48 km/h city, ~85 km/h expressway). Enable to test 10–140 km/h speed & camera alerts."
+                            ))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("模擬導航時間倍速")
+                            Text(theme.tr("模擬導航時間倍速", "Simulation Speed Multiplier"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Picker("模擬導航倍速", selection: Binding(
+                            Picker(theme.tr("模擬導航倍速", "Sim Multiplier"), selection: Binding(
                                 get: { nav.simulationSpeedMultiplier },
                                 set: { nav.setSimulationSpeedMultiplier($0) }
                             )) {
@@ -351,25 +362,25 @@ public struct DeveloperDebugSheetView: View {
                 }
 
                 // 5. Live Telemetry & Voice State-Machine Diagnostics
-                Section("即時遙測與語音狀態機診斷") {
-                    LabeledContent("路網匹配 Link") {
-                        Text(snap.snappedLinkID.map { "#\($0)" } ?? "無匹配")
+                Section(theme.tr("即時遙測與語音狀態機診斷", "Live Telemetry & Voice FSM")) {
+                    LabeledContent(theme.tr("路網匹配 Link", "Snapped Link")) {
+                        Text(snap.snappedLinkID.map { "#\($0)" } ?? theme.tr("無匹配", "None"))
                             .monospacedDigit()
                     }
-                    LabeledContent("道路與圖層") {
-                        Text("\(snap.roadName.isEmpty ? "-" : snap.roadName) • \(snap.isElevated ? "高架" : "平面") • 限速 \(snap.speedLimitKmh)")
+                    LabeledContent(theme.tr("道路與圖層", "Road & Layer")) {
+                        Text("\(snap.roadName.isEmpty ? "-" : snap.roadName) • \(snap.isElevated ? theme.tr("高架", "Elev") : theme.tr("平面", "Surf")) • \(theme.tr("限速", "Lim")) \(snap.speedLimitKmh)")
                             .font(.caption)
                     }
-                    LabeledContent("語音狀態機") {
+                    LabeledContent(theme.tr("語音狀態機", "Voice FSM")) {
                         Text("\(snap.stateLabel) (\(snap.activeStepIndex)/\(snap.totalEffectiveSteps))")
                             .font(.caption.monospacedDigit())
                     }
-                    LabeledContent("動態門檻 (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)") {
-                        Text("近 \(Int(snap.dCloseMeters))m / 前 \(Int(snap.dPreMeters))m / P4 \(Int(snap.dPostP4MinMeters))m / 預 \(Int(snap.dPreviewMeters))m")
+                    LabeledContent(theme.tr("動態門檻 (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)", "Thresholds (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)")) {
+                        Text("C \(Int(snap.dCloseMeters))m / P2 \(Int(snap.dPreMeters))m / P4 \(Int(snap.dPostP4MinMeters))m / P3 \(Int(snap.dPreviewMeters))m")
                             .font(.caption.monospacedDigit())
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("最後播報紀錄")
+                        Text(theme.tr("最後播報紀錄", "Last Spoken Prompt"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Text(snap.lastVoiceSummary)
@@ -402,17 +413,17 @@ public struct DeveloperDebugSheetView: View {
                     Button(role: .destructive) {
                         onExitAndRestoreRealGPS()
                     } label: {
-                        Label("退出開發者調試並回到真實 GPS 定位點", systemImage: "location.fill")
+                        Label(theme.tr("退出開發者調試並回到真實 GPS 定位點", "Exit Debug Mode & Restore Real GPS"), systemImage: "location.fill")
                             .font(.subheadline.bold())
                             .frame(maxWidth: .infinity, alignment: .center)
                     }
                 }
             }
-            .navigationTitle("開發者調試模式")
+            .navigationTitle(theme.tr("開發者調試模式", "Developer Debug"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("收合面板") { dismiss() }
+                    Button(theme.tr("收合面板", "Done")) { dismiss() }
                 }
             }
             .task(id: searchQuery) {
