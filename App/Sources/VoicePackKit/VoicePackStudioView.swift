@@ -26,6 +26,7 @@ public struct VoicePackStudioView: View {
     @State private var newPackTitle: String = ""
     @State private var showingAudioImporter: Bool = false
     @State private var showingNvpackImporter: Bool = false
+    @State private var showingVoicevoxManager: Bool = false
     @State private var exportedNvpackURL: URL?
     @State private var statusBanner: String?
 
@@ -101,6 +102,9 @@ public struct VoicePackStudioView: View {
                 Task { await importExternalAudioClip(from: url, for: slot) }
             }
         }
+        .sheet(isPresented: $showingVoicevoxManager) {
+            VoicevoxPackManagerView(audioManager: audioManager, theme: theme)
+        }
         .fileImporter(
             isPresented: $showingNvpackImporter,
             allowedContentTypes: [.data, .zip],
@@ -119,6 +123,40 @@ public struct VoicePackStudioView: View {
 
     private var packHeaderAndBluetoothBar: some View {
         VStack(spacing: 8) {
+            // Req #77 (v1.0.34): Native VOICEVOX (.vvm) Character Pack Quick Entry Bar
+            Button {
+                showingVoicevoxManager = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: audioManager.voicevox.isActive ? "waveform.circle.fill" : "sparkles.rectangle.stack")
+                        .font(.title3)
+                        .foregroundStyle(audioManager.voicevox.isActive ? .green : theme.routeGlowColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(audioManager.voicevox.isActive
+                             ? "VOICEVOX：\(audioManager.voicevox.activeCharacterName)（\(audioManager.voicevox.activeStyleName)）"
+                             : theme.tr("VOICEVOX (.vvm) 角色語音包管理", "VOICEVOX (.vvm) Character Packs", "VOICEVOX (.vvm) キャラ音声パック"))
+                            .font(.caption.bold())
+                            .foregroundStyle(.primary)
+                        Text(audioManager.voicevox.isActive
+                             ? theme.tr("點擊切換角色／口調或預先快取全 83 句", "Tap to switch character, tone, or pre-cache", "タップでキャラ切替・口調・事前生成")
+                             : theme.tr("原生支援匯入 .vvm 或一鍵下載ずんだもん (0.vvm)", "Native .vvm import or 1-tap Zundamon (0.vvm)", "任意の.vvm読込・ずんだもん(0.vvm)ワンタップ取得"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    (audioManager.voicevox.isActive ? Color.green : theme.routeGlowColor).opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+
             HStack {
                 Picker(theme.tr("啟用中語音包", "Active Voice Pack"), selection: $audioManager.activePackID) {
                     Text(theme.tr("系統預設語音 (TTS)", "System Default (TTS)")).tag(UUID?.none)

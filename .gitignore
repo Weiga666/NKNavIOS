@@ -18,6 +18,11 @@ MAP.zip
 *.GSD
 *.nkbak
 *.nvpack
+*.vvm
+
+# VOICEVOX Core / ONNX Runtime XCFrameworks & OpenJTalk Dict (fetched automatically in CI)
+ThirdParty/Voicevox/
+App/Resources/open_jtalk_dic_utf_8-1.11/
 
 # OS Junk
 .DS_Store

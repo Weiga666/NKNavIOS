@@ -90,11 +90,13 @@ public struct SettingsAndThemeSheetView: View {
                             tint: .indigo,
                             title: theme.tr("語音設定與自訂語音包", "Voice Guidance & Voice Packs"),
                             subtitle: theme.enableVoiceGuidance
-                                ? theme.tr(
-                                    "語音：\(audio.voiceLanguage.nativeLabel) • \(NKVoiceSlotCatalog.allSlots.count) 槽位自訂與藍牙延遲",
-                                    "Voice: \(audio.voiceLanguage.nativeLabel) • \(NKVoiceSlotCatalog.allSlots.count) customizable slots & BT lead-in",
-                                    "音声：\(audio.voiceLanguage.nativeLabel) • \(NKVoiceSlotCatalog.allSlots.count)スロット＆Bluetooth調整"
-                                )
+                                ? (audio.voiceLanguage == .japanese && audio.voicevox.isActive
+                                    ? "VOICEVOX：\(audio.voicevox.activeCharacterName)（\(audio.voicevox.activeStyleName)）"
+                                    : theme.tr(
+                                        "語音：\(audio.voiceLanguage.nativeLabel) • \(NKVoiceSlotCatalog.allSlots.count) 槽位自訂與藍牙延遲",
+                                        "Voice: \(audio.voiceLanguage.nativeLabel) • \(NKVoiceSlotCatalog.allSlots.count) customizable slots & BT lead-in",
+                                        "音声：\(audio.voiceLanguage.nativeLabel) • \(NKVoiceSlotCatalog.allSlots.count)スロット＆Bluetooth調整"
+                                    ))
                                 : theme.tr("語音播報已靜音", "Voice guidance muted")
                         )
                     }
@@ -189,8 +191,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.33"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "35"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.34"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "36"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",

@@ -69,6 +69,8 @@ public enum NKNavigationMusicMixMode: String, CaseIterable, Codable, Sendable, I
 @MainActor
 @Observable
 public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate {
+    /// Req #77 (v1.0.34): Native on-device VOICEVOX `.vvm` voice engine (ずんだもん & any `.vvm` character pack!).
+    public let voicevox = VoicevoxEngineManager()
     public private(set) var installedPacks: [NKCustomVoicePackManifest] = []
     public var activePackID: UUID? {
         didSet { UserDefaults.standard.set(activePackID?.uuidString, forKey: "nknav.voice.activePackID") }
@@ -251,6 +253,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
         self.lastAppliedMixMode = nil
         reloadInstalledPacks()
+        voicevox.reloadFromUserDefaults()
     }
 
     public func reloadInstalledPacks() {
@@ -814,7 +817,22 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let targetVol = Float(voiceLoudnessBoost ? max(clampedVol, pow(clampedVol, 0.55)) : clampedVol)
         switch nextItem {
         case .speech(let phrase, let pauseAfterSec):
-            // Bug #100 (v1.0.31): Synthesize zh-TW TTS into PCM buffers via `AVSpeechSynthesizer.write`,
+            // Req #77 (v1.0.34): When Japanese voice + a VOICEVOX `.vvm` style (e.g. ずんだもん) is active,
+            // synthesize via native on-device `voicevox_core` (with instant SHA-256 disk cache)!
+            if voiceLanguage == .japanese && voicevox.isActive,
+               let vvmWav = await voicevox.synthesizeLoudnessBoostedWav(phrase: phrase, highBoost: voiceLoudnessBoost),
+               !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted,
+               let player = try? AVAudioPlayer(data: vvmWav) {
+                player.delegate = self
+                player.volume = targetVol
+                currentSpeechPauseAfterSec = pauseAfterSec
+                currentItemStartedAt = Date().timeIntervalSince1970
+                currentItemEstimatedDuration = max(0.45, player.duration + pauseAfterSec)
+                activePlayer = player
+                player.play()
+                return
+            }
+            // Bug #100 (v1.0.31): Synthesize TTS into PCM buffers via `AVSpeechSynthesizer.write`,
             // apply genuine +8~+12 dB RMS loudness boost with soft-clipping limiter, and play through
             // full-headroom `AVAudioPlayer` so 100% volume is unmistakably loud over wind/helmet/music!
             if let boostedWav = await synthesizeBoostedSpeechWav(phrase: phrase),
@@ -966,7 +984,66 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return Self.encodeLoudnessBoostedWav(samples: rawSamples, sampleRate: sr, highBoost: boostEnabled)
     }
 
-    private static func encodeLoudnessBoostedWav(samples: [Float], sampleRate: Double, highBoost: Bool) -> Data {
+    /// Req #77: Parses a 16-bit mono/stereo PCM RIFF WAVE buffer (such as VOICEVOX Core output)
+    /// and applies the same broadcast RMS loudness lift + smooth `tanh` soft-clipping limiter.
+    nonisolated public static func boostWavLoudness(wavData: Data, highBoost: Bool) -> Data {
+        guard wavData.count > 44,
+              String(data: wavData.prefix(4), encoding: .ascii) == "RIFF" else {
+            return wavData
+        }
+        var offset = 12
+        var sampleRate: Double = 24_000.0
+        var channels: Int = 1
+        var bitsPerSample: Int = 16
+        var pcmRange: Range<Int>?
+
+        while offset + 8 <= wavData.count {
+            let chunkID = String(data: wavData[offset..<(offset + 4)], encoding: .ascii) ?? ""
+            let size = Int(wavData[offset + 4]) |
+                       (Int(wavData[offset + 5]) << 8) |
+                       (Int(wavData[offset + 6]) << 16) |
+                       (Int(wavData[offset + 7]) << 24)
+            let bodyStart = offset + 8
+            let bodyEnd = min(wavData.count, bodyStart + max(0, size))
+            if chunkID == "fmt " && bodyEnd - bodyStart >= 16 {
+                channels = Int(wavData[bodyStart + 2]) | (Int(wavData[bodyStart + 3]) << 8)
+                let sr = UInt32(wavData[bodyStart + 4]) |
+                         (UInt32(wavData[bodyStart + 5]) << 8) |
+                         (UInt32(wavData[bodyStart + 6]) << 16) |
+                         (UInt32(wavData[bodyStart + 7]) << 24)
+                if sr >= 8_000 { sampleRate = Double(sr) }
+                bitsPerSample = Int(wavData[bodyStart + 14]) | (Int(wavData[bodyStart + 15]) << 8)
+            } else if chunkID == "data" {
+                pcmRange = bodyStart..<bodyEnd
+                break
+            }
+            offset = bodyStart + max(0, size) + (size & 1)
+        }
+
+        guard let range = pcmRange, bitsPerSample == 16, channels >= 1 else {
+            return wavData
+        }
+        let frameStride = channels * 2
+        let frameCount = (range.upperBound - range.lowerBound) / frameStride
+        guard frameCount > 64 else { return wavData }
+
+        var samples = [Float]()
+        samples.reserveCapacity(frameCount)
+        let inv: Float = 1.0 / 32768.0
+        wavData.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            let ptr = base.advanced(by: range.lowerBound).assumingMemoryBound(to: UInt8.self)
+            for i in 0..<frameCount {
+                let b0 = UInt16(ptr[i * frameStride])
+                let b1 = UInt16(ptr[i * frameStride + 1])
+                let s16 = Int16(bitPattern: b0 | (b1 << 8))
+                samples.append(Float(s16) * inv)
+            }
+        }
+        return encodeLoudnessBoostedWav(samples: samples, sampleRate: sampleRate, highBoost: highBoost)
+    }
+
+    nonisolated private static func encodeLoudnessBoostedWav(samples: [Float], sampleRate: Double, highBoost: Bool) -> Data {
         // Compute active speech RMS (ignoring leading/trailing silence < 0.005)
         var sumSq: Double = 0.0
         var activeCount: Int = 0
