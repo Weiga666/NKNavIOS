@@ -38,38 +38,6 @@ public struct SettingsAndThemeSheetView: View {
         let lang = theme.appLanguage
         return NavigationStack {
             List {
-                // Req #74 (v1.0.32): Independent App UI Language & Voice Guidance Language Controls
-                Section(theme.tr("語言設定", "Language")) {
-                    HStack {
-                        Label(theme.tr("介面語言", "App Language"), systemImage: "globe")
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Picker(theme.tr("介面語言", "App Language"), selection: $theme.appLanguage) {
-                            ForEach(NKAppLanguage.allCases) { item in
-                                Text(item.nativeLabel).tag(item)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: 245)
-                    }
-
-                    HStack {
-                        Label(theme.tr("語音語言", "Voice Language"), systemImage: "waveform")
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Picker(theme.tr("語音語言", "Voice Language"), selection: Binding(
-                            get: { audio.voiceLanguage },
-                            set: { audio.voiceLanguage = $0 }
-                        )) {
-                            ForEach(NKVoiceLanguage.allCases) { item in
-                                Text(item.nativeLabel).tag(item)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: 245)
-                    }
-                }
-
                 Section(theme.tr("導航與行車警示", "Navigation & Safety Alerts")) {
                     NavigationLink {
                         NavAlertSettingsSubView(theme: theme, nav: nav)
@@ -135,6 +103,22 @@ public struct SettingsAndThemeSheetView: View {
                             subtitle: theme.performanceSummaryText
                         )
                     }
+
+                    // Req #79 (v1.0.36): Dedicated Language Settings Sub-Page for UI & Voice Languages
+                    NavigationLink {
+                        LanguageSettingsSubView(theme: theme, audio: audio)
+                    } label: {
+                        settingsCategoryRow(
+                            icon: "globe",
+                            tint: .cyan,
+                            title: theme.tr("語言設定", "Language Settings", "言語設定"),
+                            subtitle: theme.tr(
+                                "介面：\(theme.appLanguage.nativeLabel) • 語音：\(audio.voiceLanguage.nativeLabel)",
+                                "UI: \(theme.appLanguage.nativeLabel) • Voice: \(audio.voiceLanguage.nativeLabel)",
+                                "表示：\(theme.appLanguage.nativeLabel) • 音声：\(audio.voiceLanguage.nativeLabel)"
+                            )
+                        )
+                    }
                 }
 
                 Section(theme.tr("離線圖資與資料管理", "Offline Map & Local Backup")) {
@@ -191,8 +175,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.35"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "37"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.36"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "38"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -259,6 +243,146 @@ public struct SettingsAndThemeSheetView: View {
             }
         }
         .padding(.vertical, 3)
+    }
+}
+
+// MARK: - Sub-Page 0: Dedicated Language Settings (Req #79, v1.0.36)
+
+private struct LanguageSettingsSubView: View {
+    @Bindable var theme: ThemeManager
+    @Bindable var audio: AudioPromptManager
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(NKAppLanguage.allCases) { item in
+                    Button {
+                        theme.appLanguage = item
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.nativeLabel)
+                                    .font(.body.weight(theme.appLanguage == item ? .semibold : .regular))
+                                    .foregroundStyle(.primary)
+                                Text(uiLanguageDescription(item))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if theme.appLanguage == item {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(theme.routeGlowColor)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                Label(
+                    theme.tr("介面語言", "App Display Language", "アプリ表示言語"),
+                    systemImage: "globe"
+                )
+            } footer: {
+                Text(theme.tr(
+                    "變更後立即生效；台灣道路名稱與門牌會維持中文顯示，方便對照實際路牌。",
+                    "Applies immediately. Taiwan road names and addresses stay in Chinese to match local road signs.",
+                    "変更は即時に反映されます。台湾の道路名・住所は現地の標識に合わせて中国語のまま表示されます。"
+                ))
+            }
+
+            Section {
+                ForEach(NKVoiceLanguage.allCases) { item in
+                    Button {
+                        audio.voiceLanguage = item
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.nativeLabel)
+                                    .font(.body.weight(audio.voiceLanguage == item ? .semibold : .regular))
+                                    .foregroundStyle(.primary)
+                                Text(voiceLanguageDescription(item))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if audio.voiceLanguage == item {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(theme.routeGlowColor)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } header: {
+                Label(
+                    theme.tr("播報語音語言", "Voice Guidance Language", "案内音声言語"),
+                    systemImage: "waveform"
+                )
+            } footer: {
+                Text(theme.tr(
+                    "介面語言與語音語言完全獨立，可自由混搭（例如繁體中文介面搭配日文 VOICEVOX 語音）。",
+                    "UI language and voice language are independent and can be freely mixed (e.g. English UI with Japanese VOICEVOX).",
+                    "アプリ表示言語と案内音声言語は独立して設定できます（例：中国語UI＋日本語VOICEVOX音声）。"
+                ))
+            }
+
+            Section(theme.tr("進階語音設定", "Advanced Voice Options", "詳細音声設定")) {
+                NavigationLink {
+                    VoiceSettingsContainerView(theme: theme, audio: audio)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "waveform.badge.mic")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(theme.tr("語音設定、自訂文字與 VOICEVOX", "Voice Packs, Custom Texts & VOICEVOX", "音声パック・テキスト編集・VOICEVOX"))
+                                .font(.subheadline.weight(.semibold))
+                            Text(audio.voiceLanguage == .japanese && audio.voicevox.isActive
+                                 ? "VOICEVOX：\(audio.voicevox.activeCharacterName)（\(audio.voicevox.activeStyleName)）"
+                                 : theme.tr(
+                                     "調整 83 句自訂文字、匯入音檔或下載 .vvm 角色語音",
+                                     "Customize 83 phrase texts, import audio packs or .vvm characters",
+                                     "83フレーズ文字編集・音声パック・.vvmキャラ音声設定"
+                                 ))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .navigationTitle(theme.tr("語言設定", "Language Settings", "言語設定"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func uiLanguageDescription(_ lang: NKAppLanguage) -> String {
+        switch lang {
+        case .traditionalChinese:
+            return theme.tr("繁體中文（台灣）", "Traditional Chinese (Taiwan)", "繁体字中国語（台湾）")
+        case .english:
+            return theme.tr("英文介面（台灣路名維持中文）", "English UI (Taiwan road names in Chinese)", "英語UI（台湾道路名は中国語）")
+        case .japanese:
+            return theme.tr("日文介面（台灣路名維持中文）", "Japanese UI (Taiwan road names in Chinese)", "日本語UI（台湾道路名は中国語）")
+        }
+    }
+
+    private func voiceLanguageDescription(_ lang: NKVoiceLanguage) -> String {
+        switch lang {
+        case .traditionalChinese:
+            return theme.tr("國語導航與執法播報（支援自訂文字與 .nvpack）", "Mandarin Taiwan TTS (custom texts & .nvpack)", "台湾中国語ナビ音声（カスタム文字・.nvpack対応）")
+        case .english:
+            return theme.tr("英文導航與執法播報（en-US）", "English navigation & camera alerts (en-US)", "英語ナビ・取締り音声（en-US）")
+        case .japanese:
+            return theme.tr("日文導航播報（支援 VOICEVOX .vvm ずんだもん）", "Japanese guidance (supports VOICEVOX .vvm Zundamon)", "日本語ナビ音声（VOICEVOX .vvm ずんだもん対応）")
+        }
     }
 }
 

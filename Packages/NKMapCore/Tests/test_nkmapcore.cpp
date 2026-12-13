@@ -1648,17 +1648,17 @@ int main(int argc, char** argv) {
     }
 
     // ------------------------------------------------------------------------
-    // 27. v1.0.31 Zoom-Out Road Smoothing (Req #73)
+    // 27. v1.0.36 Exact Zoom-Out Road Geometry Preservation (Bug #101)
     // ------------------------------------------------------------------------
     {
-        std::cout << "[27] v1.0.31 Zoom-Out Road Simplification & Smoothing:\n";
-        // Encode a winding mountain/suburban Taipei tile at z=12 (x=3430, y=1753) and z=10 (x=857, y=438)
+        std::cout << "[27] v1.0.36 Exact Zoom-Out Road Tile Encoding (No RDP Distortion):\n";
+        // Encode a suburban/arterial Taipei tile at z=12 (x=3430, y=1753) and z=10 (x=857, y=438)
         VectorTileStats st12{}, st10{};
         const auto mvt12 = ctx.tileEncoder().encodeTile(12, 3430, 1753, &st12, 4096, &ctx.speedCameras(), &ctx.roadNetwork());
         const auto mvt10 = ctx.tileEncoder().encodeTile(10, 857, 438, &st10, 4096, &ctx.speedCameras(), &ctx.roadNetwork());
-        CHECK_MSG(!mvt12.empty() && st12.road_features > 100, "z=12 smoothed tile must retain major road network!");
-        CHECK_MSG(!mvt10.empty() && st10.road_features > 50, "z=10 smoothed tile must retain highway/arterial network!");
-        std::cout << "    - [Req #73] z=12 roads=" << st12.road_features << " (" << mvt12.size() << " B)"
+        CHECK_MSG(!mvt12.empty() && st12.road_features > 100, "z=12 exact tile must retain major road network!");
+        CHECK_MSG(!mvt10.empty() && st10.road_features > 50, "z=10 exact tile must retain highway/arterial network!");
+        std::cout << "    - [Bug #101] z=12 roads=" << st12.road_features << " (" << mvt12.size() << " B)"
                   << " | z=10 roads=" << st10.road_features << " (" << mvt10.size() << " B)\n";
     }
 
