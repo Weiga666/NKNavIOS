@@ -22,9 +22,14 @@ public final class NKMapTileURLProtocol: URLProtocol, @unchecked Sendable {
 
     public static func registerProtocol() {
         registrationLock.withLock { alreadyRegistered in
+            if !alreadyRegistered {
+                purgeStaleMapLibreDiskCacheIfBuildChanged()
+            }
             URLProtocol.registerClass(NKMapTileURLProtocol.self)
             #if canImport(MapLibre)
             let sessionConfig = URLSessionConfiguration.default
+            sessionConfig.urlCache = nil
+            sessionConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
             var classes = sessionConfig.protocolClasses ?? []
             if !classes.contains(where: { $0 == NKMapTileURLProtocol.self }) {
                 classes.insert(NKMapTileURLProtocol.self, at: 0)
@@ -33,6 +38,32 @@ public final class NKMapTileURLProtocol: URLProtocol, @unchecked Sendable {
             MLNNetworkConfiguration.sharedManager.sessionConfiguration = sessionConfig
             #endif
             alreadyRegistered = true
+        }
+    }
+
+    /// Bug #103 (v1.0.38): Removes stale MapLibre SQLite `cache.db*` ambient tile caches once on build upgrade
+    /// (BEFORE `MLNMapView` opens SQLite) so old tile geometry from previous builds is never reused!
+    private static func purgeStaleMapLibreDiskCacheIfBuildChanged() {
+        let currentBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "40"
+        let key = "nknav.map.lastPurgedTileCacheBuild"
+        guard UserDefaults.standard.string(forKey: key) != currentBuild else { return }
+        UserDefaults.standard.set(currentBuild, forKey: key)
+        URLCache.shared.removeAllCachedResponses()
+
+        let fm = FileManager.default
+        let searchRoots = [
+            fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+            fm.urls(for: .cachesDirectory, in: .userDomainMask).first
+        ].compactMap { $0 }
+
+        for root in searchRoots {
+            guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: nil) else { continue }
+            for case let fileURL as URL in enumerator {
+                let name = fileURL.lastPathComponent
+                if name == "cache.db" || name == "cache.db-wal" || name == "cache.db-shm" {
+                    try? fm.removeItem(at: fileURL)
+                }
+            }
         }
     }
 
@@ -59,7 +90,7 @@ public final class NKMapTileURLProtocol: URLProtocol, @unchecked Sendable {
         if path.contains("/glyphs/") {
             let glyphTask = Task(priority: .userInitiated) { [weak self] in
                 let pbfData = await Self.resolveGlyphPbfData(for: url)
-                self?.deliverResponse(url: url, data: pbfData, contentType: "application/x-protobuf", statusCode: 200)
+                self?.deliverResponse(url: url, data: pbfData, contentType: "application/x-protobuf", statusCode: 200, allowDiskCache: true)
             }
             storeOrCancel(glyphTask)
             return
@@ -75,9 +106,9 @@ public final class NKMapTileURLProtocol: URLProtocol, @unchecked Sendable {
             let mvtData = await NKMapEngine.shared.vectorTileMvtData(z: z, x: x, y: y)
             if mvtData.isEmpty {
                 // Standard MapLibre / Mapbox HTTP 204 for empty ocean/rural tiles
-                self?.deliverResponse(url: url, data: Data(), contentType: "application/vnd.mapbox-vector-tile", statusCode: 204)
+                self?.deliverResponse(url: url, data: Data(), contentType: "application/vnd.mapbox-vector-tile", statusCode: 204, allowDiskCache: false)
             } else {
-                self?.deliverResponse(url: url, data: mvtData, contentType: "application/vnd.mapbox-vector-tile", statusCode: 200)
+                self?.deliverResponse(url: url, data: mvtData, contentType: "application/vnd.mapbox-vector-tile", statusCode: 200, allowDiskCache: false)
             }
         }
         storeOrCancel(tileTask)
@@ -93,23 +124,33 @@ public final class NKMapTileURLProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
-    private func deliverResponse(url: URL, data: Data, contentType: String, statusCode: Int) {
+    private func deliverResponse(url: URL, data: Data, contentType: String, statusCode: Int, allowDiskCache: Bool) {
         guard !Task.isCancelled else { return }
         let canDeliver = stateMutex.withLock { !$0.isStopped }
         guard canDeliver else { return }
 
-        let headers = [
-            "Content-Type": contentType,
-            "Content-Length": "\(data.count)",
-            "Cache-Control": "max-age=3600"
-        ]
+        // Bug #103 (v1.0.38): Local offline MVT tiles are already served in <3ms from `NKMapEngine`'s
+        // 24MB RAM LRU cache (`mvtTileCache`) with 15-minute traffic buckets; NEVER persist them into
+        // MapLibre's SQLite `cache.db` (which previously served stale v1.0.35 smoothed tiles for 1 hour!).
+        let headers: [String: String] = allowDiskCache
+            ? [
+                "Content-Type": contentType,
+                "Content-Length": "\(data.count)",
+                "Cache-Control": "max-age=86400"
+            ]
+            : [
+                "Content-Type": contentType,
+                "Content-Length": "\(data.count)",
+                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                "Pragma": "no-cache"
+            ]
         if let response = HTTPURLResponse(
             url: url,
             statusCode: statusCode,
             httpVersion: "HTTP/1.1",
             headerFields: headers
         ) {
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .allowedInMemoryOnly)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: allowDiskCache ? .allowedInMemoryOnly : .notAllowed)
             if !data.isEmpty {
                 client?.urlProtocol(self, didLoad: data)
             }

@@ -455,6 +455,10 @@ public enum MapStyleGenerator {
             ]
         ]
 
+        // Bug #103 (v1.0.38): Version-stamp offline MVT tile URLs with CFBundleVersion so upgrading the app
+        // NEVER serves stale tiles from MapLibre's persistent on-disk SQLite ambient cache (`cache.db`)!
+        let tileBuildVer = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "40"
+
         let json: [String: Any] = [
             "version": 8,
             "name": isDark ? "NKNav-LiquidDark" : "NKNav-LiquidLight",
@@ -465,7 +469,7 @@ public enum MapStyleGenerator {
             "sources": [
                 "nkmap": [
                     "type": "vector",
-                    "tiles": ["https://nkmap.local/tiles/{z}/{x}/{y}.mvt"],
+                    "tiles": ["https://nkmap.local/tiles/{z}/{x}/{y}.mvt?v=\(tileBuildVer)"],
                     "minzoom": 5,
                     "maxzoom": 17
                 ]
