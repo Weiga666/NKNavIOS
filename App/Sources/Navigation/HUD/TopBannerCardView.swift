@@ -374,13 +374,13 @@ private struct TopLeftTurnGuidanceView: View {
                         masks: step.laneArrowMasks,
                         recommendedMask: step.recommendedLaneMask,
                         hint: NKAppLocalizer.laneGuidanceHint(
-                            laneCount: step.laneCount,
+                            laneCount: Int(step.laneCount),
                             mask: step.recommendedLaneMask,
                             lang: theme.appLanguage
                         )
                     )
                 } else if let laneHint = NKAppLocalizer.laneGuidanceHint(
-                    laneCount: step.laneCount,
+                    laneCount: Int(step.laneCount),
                     mask: step.recommendedLaneMask,
                     lang: theme.appLanguage
                 ) {
