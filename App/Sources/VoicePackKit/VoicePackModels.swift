@@ -16,6 +16,16 @@ public struct NKCustomVoicePackManifest: Identifiable, Codable, Sendable, Equata
     public var createdAt: Date = Date()
     /// Maps `NKVoiceSlot.id` (`UInt32`) -> relative audio filename inside pack folder (e.g. `"slot_500528.wav"`)
     public var slotFiles: [UInt32: String] = [:]
+    /// Req #78 (v1.0.35): Optional per-language custom TTS text overrides bundled in `.nvpack` (`[bcp47: [slotID: text]]`).
+    public var customTexts: [String: [UInt32: String]]? = nil
+}
+
+/// Req #78 (v1.0.35): Strict 3-tier playback resolution order for every voice slot:
+/// `customAudio` (imported/recorded clip) > `customText` (user-edited TTS script) > `defaultText` (built-in catalog).
+public enum NKVoiceSlotSource: Sendable, Equatable {
+    case customAudio
+    case customText
+    case defaultText
 }
 
 private enum NKQueuedAudioItem: Equatable {
@@ -72,6 +82,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Req #77 (v1.0.34): Native on-device VOICEVOX `.vvm` voice engine (ずんだもん & any `.vvm` character pack!).
     public let voicevox = VoicevoxEngineManager()
     public private(set) var installedPacks: [NKCustomVoicePackManifest] = []
+    /// Req #78 (v1.0.35): Per-language user-edited TTS text overrides (`[NKVoiceLanguage.rawValue: [slotID: customText]]`),
+    /// persisted under `"nknav.voice.customTtsTexts.v1"` so it is automatically included in `.nkbak` backups!
+    public private(set) var customTtsTextsByLanguage: [String: [UInt32: String]] = [:]
     public var activePackID: UUID? {
         didSet { UserDefaults.standard.set(activePackID?.uuidString, forKey: "nknav.voice.activePackID") }
     }
@@ -179,6 +192,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         if let savedStr = UserDefaults.standard.string(forKey: "nknav.voice.activePackID") {
             self.activePackID = UUID(uuidString: savedStr)
         }
+        self.customTtsTextsByLanguage = Self.loadCustomTtsTextsFromDefaults()
         super.init()
         speechSynthesizer.delegate = self
         installAudioSessionObservers()
@@ -252,8 +266,147 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             self.activePackID = nil
         }
         self.lastAppliedMixMode = nil
+        self.customTtsTextsByLanguage = Self.loadCustomTtsTextsFromDefaults()
         reloadInstalledPacks()
         voicevox.reloadFromUserDefaults()
+    }
+
+    // MARK: - Req #78 (v1.0.35): Per-Slot Custom TTS Text Overrides & 3-Tier Source Resolution
+
+    private static let customTtsDefaultsKey = "nknav.voice.customTtsTexts.v1"
+
+    private static func loadCustomTtsTextsFromDefaults() -> [String: [UInt32: String]] {
+        guard let data = UserDefaults.standard.data(forKey: customTtsDefaultsKey),
+              let decoded = try? JSONDecoder().decode([String: [UInt32: String]].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private func persistCustomTtsTexts() {
+        if let data = try? JSONEncoder().encode(customTtsTextsByLanguage) {
+            UserDefaults.standard.set(data, forKey: Self.customTtsDefaultsKey)
+        }
+    }
+
+    public func hasCustomAudioClip(for slotID: UInt32) -> Bool {
+        guard let packID = activePackID,
+              let pack = installedPacks.first(where: { $0.id == packID }),
+              let relFile = pack.slotFiles[slotID] else {
+            return false
+        }
+        let fileURL = folderURL(for: pack.id).appendingPathComponent(relFile)
+        return FileManager.default.fileExists(atPath: fileURL.path)
+    }
+
+    /// Returns the user-edited custom TTS text for `(language, slotID)` if modified, or `nil` when using default text.
+    public func customTtsText(for slotID: UInt32, language: NKVoiceLanguage? = nil) -> String? {
+        let langKey = (language ?? voiceLanguage).rawValue
+        if let packID = activePackID,
+           let pack = installedPacks.first(where: { $0.id == packID }),
+           let packText = pack.customTexts?[langKey]?[slotID]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !packText.isEmpty {
+            return packText
+        }
+        if let text = customTtsTextsByLanguage[langKey]?[slotID]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !text.isEmpty {
+            return text
+        }
+        return nil
+    }
+
+    /// Effective TTS text after applying user custom text override (or built-in default if unchanged).
+    public func effectiveTtsText(for slotID: UInt32, language: NKVoiceLanguage? = nil, fallback: String? = nil) -> String {
+        let lang = language ?? voiceLanguage
+        if let custom = customTtsText(for: slotID, language: lang) {
+            return custom
+        }
+        let catalog = NKVoiceSlotCatalog.defaultText(for: slotID, language: lang)
+        if !catalog.isEmpty {
+            return catalog
+        }
+        return fallback ?? ""
+    }
+
+    /// Reports which tier currently governs playback for `slotID`:
+    /// 1. `.customAudio` (imported/recorded audio clip) > 2. `.customText` (edited TTS text) > 3. `.defaultText`.
+    public func playbackSource(for slotID: UInt32, language: NKVoiceLanguage? = nil) -> NKVoiceSlotSource {
+        if hasCustomAudioClip(for: slotID) {
+            return .customAudio
+        }
+        if customTtsText(for: slotID, language: language) != nil {
+            return .customText
+        }
+        return .defaultText
+    }
+
+    public func setCustomTtsText(_ text: String?, for slotID: UInt32, language: NKVoiceLanguage? = nil) {
+        let lang = language ?? voiceLanguage
+        let langKey = lang.rawValue
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let builtInDefault = NKVoiceSlotCatalog.defaultText(for: slotID, language: lang)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var langDict = customTtsTextsByLanguage[langKey] ?? [:]
+        if trimmed.isEmpty || trimmed == builtInDefault {
+            langDict.removeValue(forKey: slotID)
+        } else {
+            langDict[slotID] = trimmed
+        }
+        if langDict.isEmpty {
+            customTtsTextsByLanguage.removeValue(forKey: langKey)
+        } else {
+            customTtsTextsByLanguage[langKey] = langDict
+        }
+        persistCustomTtsTexts()
+
+        // Also mirror into active custom pack manifest if one is active so `.nvpack` export preserves custom text!
+        if let packID = activePackID, var pack = installedPacks.first(where: { $0.id == packID }) {
+            var allPackTexts = pack.customTexts ?? [:]
+            var pDict = allPackTexts[langKey] ?? [:]
+            if trimmed.isEmpty || trimmed == builtInDefault {
+                pDict.removeValue(forKey: slotID)
+            } else {
+                pDict[slotID] = trimmed
+            }
+            if pDict.isEmpty {
+                allPackTexts.removeValue(forKey: langKey)
+            } else {
+                allPackTexts[langKey] = pDict
+            }
+            pack.customTexts = allPackTexts.isEmpty ? nil : allPackTexts
+            saveManifest(pack)
+        }
+    }
+
+    public func resetAllCustomTtsTexts(for language: NKVoiceLanguage? = nil) {
+        let langKey = (language ?? voiceLanguage).rawValue
+        customTtsTextsByLanguage.removeValue(forKey: langKey)
+        persistCustomTtsTexts()
+        if let packID = activePackID, var pack = installedPacks.first(where: { $0.id == packID }) {
+            pack.customTexts?.removeValue(forKey: langKey)
+            if pack.customTexts?.isEmpty == true {
+                pack.customTexts = nil
+            }
+            saveManifest(pack)
+        }
+    }
+
+    public func customizedTextCount(for language: NKVoiceLanguage? = nil) -> Int {
+        let lang = language ?? voiceLanguage
+        var count = 0
+        for slot in NKVoiceSlotCatalog.allSlots where customTtsText(for: slot.id, language: lang) != nil {
+            count += 1
+        }
+        return count
+    }
+
+    public func customizedAudioCount() -> Int {
+        guard let packID = activePackID,
+              let pack = installedPacks.first(where: { $0.id == packID }) else {
+            return 0
+        }
+        return pack.slotFiles.count
     }
 
     public func reloadInstalledPacks() {
@@ -393,6 +546,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
         let isEnglish = (voiceLanguage == .english)
         for (idx, token) in tokens.enumerated() {
+            // Tier 1 (Highest Priority): Imported or recorded custom audio file for this slot
             if let slotID = token.slotID,
                let pack = activePack,
                let relFile = pack.slotFiles[slotID] {
@@ -403,7 +557,15 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     continue
                 }
             }
-            let part = token.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Tier 2: User-edited custom TTS text for `(voiceLanguage, slotID)`
+            // Tier 3: Built-in default text (`token.text`)
+            let rawText: String = {
+                if let slotID = token.slotID, let edited = customTtsText(for: slotID, language: voiceLanguage) {
+                    return edited
+                }
+                return token.text
+            }()
+            let part = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             if !part.isEmpty {
                 if isEnglish && !currentClause.isEmpty && !currentClause.hasSuffix(" ") && !part.hasPrefix(",") {
                     currentClause.append(" ")
@@ -714,17 +876,35 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    /// Previews the default voice (native zh-TW or en-US TTS) for a catalog slot in VoicePack Studio.
-    public func previewDefaultGsdSlot(_ slotID: UInt32) async {
+    /// Previews the effective output for a catalog slot obeying strict 3-tier priority:
+    /// 1. Custom Audio Clip > 2. User-Edited TTS Text > 3. Built-In Default Text (via VOICEVOX `.vvm` or System TTS).
+    public func previewEffectiveSlot(_ slotID: UInt32) async {
         stopAllPlayback()
-        let text = NKVoiceSlotCatalog.defaultText(for: slotID, language: voiceLanguage)
-        guard !text.isEmpty else { return }
+        if let packID = activePackID, hasCustomAudioClip(for: slotID) {
+            previewCustomSlot(slotID, in: packID)
+            return
+        }
+        let text = effectiveTtsText(for: slotID, language: voiceLanguage)
+        await previewTtsPhrase(text)
+    }
+
+    /// Previews any TTS text immediately (through VOICEVOX `.vvm` if active for Japanese, otherwise boosted System TTS).
+    public func previewTtsPhrase(_ text: String) async {
+        stopAllPlayback()
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
         activePriority = .p2PreManeuver
         activeIsSafetyAlert = false
         activeIsProtected = false
-        promptQueue = [.speech(text, 0.0)]
+        promptQueue = [.speech(clean, 0.0)]
         let epoch = playbackEpoch
         await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: epoch)
+    }
+
+    /// Previews the effective TTS (custom text if edited, else default text) for a catalog slot.
+    public func previewDefaultGsdSlot(_ slotID: UInt32) async {
+        let text = effectiveTtsText(for: slotID, language: voiceLanguage)
+        await previewTtsPhrase(text)
     }
 
     public func previewCustomSlot(_ slotID: UInt32, in packID: UUID) {

@@ -184,7 +184,12 @@ public struct VoicevoxPackManagerView: View {
                             }
                         } else {
                             Button {
-                                vv.startPrecachingAllSlots(highBoost: audioManager.voiceLoudnessBoost)
+                                vv.startPrecachingAllSlots(
+                                    highBoost: audioManager.voiceLoudnessBoost,
+                                    textResolver: { slotID in
+                                        audioManager.effectiveTtsText(for: slotID, language: .japanese)
+                                    }
+                                )
                             } label: {
                                 Label(
                                     theme.tr(

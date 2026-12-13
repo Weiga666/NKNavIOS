@@ -571,12 +571,16 @@ public final class VoicevoxEngineManager {
 
     /// Pre-synthesizes all 83 catalog navigation + Easter Egg slots for the currently selected `.vvm` style
     /// into the persistent disk cache so every driving prompt plays with ZERO latency and ZERO CPU spike!
-    public func startPrecachingAllSlots(highBoost: Bool) {
+    /// Respects any user-customized Japanese TTS text passed via `textResolver`.
+    public func startPrecachingAllSlots(
+        highBoost: Bool,
+        textResolver: ((UInt32) -> String)? = nil
+    ) {
         guard isActive, !isPrecaching else { return }
         precacheTask?.cancel()
         isPrecaching = true
-        let allPhrases = NKVoiceSlotCatalog.allSlots.map {
-            NKVoiceSlotCatalog.defaultText(for: $0.id, language: .japanese)
+        let allPhrases = NKVoiceSlotCatalog.allSlots.map { slot in
+            textResolver?(slot.id) ?? NKVoiceSlotCatalog.defaultText(for: slot.id, language: .japanese)
         }.filter { !$0.isEmpty }
         precacheCompletedCount = 0
         precacheTotalCount = allPhrases.count

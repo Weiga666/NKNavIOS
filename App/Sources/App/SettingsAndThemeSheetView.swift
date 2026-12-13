@@ -191,8 +191,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.34"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "36"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.35"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "37"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -317,21 +317,32 @@ private struct NavAlertSettingsSubView: View {
     }
 }
 
-// MARK: - Sub-Page 2: Voice Toggle + VoicePack Studio
+// MARK: - Sub-Page 2: Redesigned Clean Voice Settings Form (Req #78, v1.0.35)
 
 private struct VoiceSettingsContainerView: View {
     @Bindable var theme: ThemeManager
     @Bindable var audio: AudioPromptManager
 
+    @State private var showingVoicevoxSheet: Bool = false
+    @State private var showingNvpackImporter: Bool = false
+    @State private var showingResetTextsConfirm: Bool = false
+    @State private var importNotice: String?
+
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
+        let customTextCnt = audio.customizedTextCount()
+        let customAudioCnt = audio.customizedAudioCount()
+
+        Form {
+            // 1. Master Toggle & Language
+            Section(theme.tr("語音開關與語言", "Voice & Language", "音声スイッチ・言語")) {
                 Toggle(isOn: $theme.enableVoiceGuidance) {
-                    Label(theme.tr("啟用導航與測速語音播報", "Enable Voice Guidance & Alerts"), systemImage: theme.enableVoiceGuidance ? "speaker.wave.2.fill" : "speaker.slash.fill")
-                        .font(.subheadline.bold())
+                    Label(
+                        theme.tr("啟用導航與測速語音播報", "Enable Voice Guidance & Alerts"),
+                        systemImage: theme.enableVoiceGuidance ? "speaker.wave.2.fill" : "speaker.slash.fill"
+                    )
+                    .font(.subheadline.bold())
                 }
 
-                // Req #74 (v1.0.32): Independent Voice Language picker directly inside Voice Settings too!
                 HStack {
                     Label(theme.tr("播報語音語言", "Voice Language"), systemImage: "waveform")
                         .font(.subheadline)
@@ -344,24 +355,116 @@ private struct VoiceSettingsContainerView: View {
                     .pickerStyle(.segmented)
                     .frame(maxWidth: 245)
                 }
+            }
 
-                // Bug #50 Fix: User-selectable music mixing behavior & uniform navigation voice volume
-                HStack {
-                    Label(theme.tr("同時播放音樂行為", "Music Mixing Behavior"), systemImage: "music.note.list")
-                        .font(.subheadline)
-                    Spacer()
-                    Picker(theme.tr("同時播放音樂行為", "Music Mixing Behavior"), selection: $audio.musicMixMode) {
-                        ForEach(NKNavigationMusicMixMode.allCases) { mode in
-                            Text(mode.localizedName(theme.appLanguage)).tag(mode)
+            // 2. Voice Source: Custom Text Studio, Audio Pack Import (.nvpack), & VOICEVOX (.vvm)
+            Section {
+                NavigationLink {
+                    VoicePackStudioView(
+                        audioManager: audio,
+                        theme: theme,
+                        embeddedInNavigationStack: true
+                    )
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "slider.horizontal.below.square.and.square.filled")
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(theme.tr("自訂語音文字與音檔工坊", "Edit Phrase Texts & Audio Clips", "音声テキスト編集・音檔スタジオ"))
+                                .font(.subheadline.bold())
+                            Text(theme.tr(
+                                "已改文字 \(customTextCnt) 句 • 已匯入音檔 \(customAudioCnt) 句（共 \(NKVoiceSlotCatalog.allSlots.count) 句）",
+                                "\(customTextCnt) custom texts • \(customAudioCnt) audio clips (\(NKVoiceSlotCatalog.allSlots.count) total)",
+                                "文字変更 \(customTextCnt)件 • 音声 \(customAudioCnt)件（全 \(NKVoiceSlotCatalog.allSlots.count)件）"
+                            ))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .pickerStyle(.menu)
-                    .labelsHidden()
+                    .padding(.vertical, 2)
                 }
-                Text(audio.musicMixMode.localizedDescription(theme.appLanguage))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
 
+                Button {
+                    showingVoicevoxSheet = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: audio.voicevox.isActive ? "waveform.circle.fill" : "sparkles.rectangle.stack")
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background((audio.voicevox.isActive ? Color.green : Color.orange).gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(audio.voicevox.isActive
+                                 ? "VOICEVOX：\(audio.voicevox.activeCharacterName)（\(audio.voicevox.activeStyleName)）"
+                                 : theme.tr("VOICEVOX (.vvm) 角色語音包", "VOICEVOX (.vvm) Character Packs", "VOICEVOX (.vvm) キャラ音声パック"))
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.primary)
+                            Text(audio.voicevox.isActive
+                                 ? theme.tr("已啟用離線神經網路語音（點擊切換角色／口調／快取）", "Active on-device neural voice (tap to configure)", "オフライン音声有効（タップで設定・切替）")
+                                 : theme.tr("原生支援匯入 .vvm 或一鍵下載ずんだもん (0.vvm)", "Native .vvm import or 1-tap Zundamon (0.vvm)", "任意の.vvm読込・ずんだもん(0.vvm)取得"))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.bold())
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.vertical, 2)
+                }
+                .buttonStyle(.plain)
+
+                Picker(theme.tr("啟用中音檔語音包", "Active Audio Pack", "使用中の音声パック"), selection: $audio.activePackID) {
+                    Text(theme.tr("僅使用 TTS／VOICEVOX 文字語音", "TTS / VOICEVOX Text Only", "TTS・VOICEVOXテキストのみ")).tag(UUID?.none)
+                    ForEach(audio.installedPacks) { pack in
+                        Text("\(pack.packName) (\(pack.slotFiles.count)/\(NKVoiceSlotCatalog.allSlots.count))").tag(UUID?.some(pack.id))
+                    }
+                }
+
+                Button {
+                    showingNvpackImporter = true
+                } label: {
+                    Label(theme.tr("從「檔案」匯入 .nvpack 語音包", "Import .nvpack Voice Pack from Files", "ファイルから .nvpack を読み込む"), systemImage: "square.and.arrow.down")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(theme.routeGlowColor)
+                }
+
+                if customTextCnt > 0 {
+                    Button(role: .destructive) {
+                        showingResetTextsConfirm = true
+                    } label: {
+                        Label(
+                            theme.tr(
+                                "重設目前語系全部自訂文字（\(customTextCnt) 句）",
+                                "Reset All Custom Texts for Current Language (\(customTextCnt))",
+                                "現在の言語のカスタム文字を全てリセット（\(customTextCnt)件）"
+                            ),
+                            systemImage: "arrow.uturn.backward.circle"
+                        )
+                        .font(.caption.bold())
+                    }
+                }
+
+                if let note = importNotice {
+                    Text(note)
+                        .font(.caption.bold())
+                        .foregroundStyle(.green)
+                }
+            } header: {
+                Text(theme.tr("語音內容與語音包", "Voice Script & Packs", "音声内容・パック設定"))
+            } footer: {
+                Text(theme.tr(
+                    "播報優先順序：匯入音檔 ＞ 自訂 TTS 文字 ＞ 系統預設文字。未匯入音檔且未修改文字時自動使用預設文字。",
+                    "Playback priority: Imported Audio > Custom TTS Text > Default Text.",
+                    "再生優先順位：音声ファイル ＞ カスタムTTS文字 ＞ 標準テキスト。"
+                ))
+            }
+
+            // 3. Volume, Bluetooth & Audio Mixing
+            Section(theme.tr("音量、藍牙延遲與混音", "Volume, Bluetooth & Mixing", "音量・Bluetooth・ミキシング")) {
                 HStack(spacing: 10) {
                     Label(theme.tr("語音播報音量", "Voice Volume"), systemImage: "speaker.wave.3.fill")
                         .font(.subheadline)
@@ -372,29 +475,76 @@ private struct VoiceSettingsContainerView: View {
                         .frame(width: 40, alignment: .trailing)
                 }
 
-                // Bug #50 & #100 Fix: Loud clarity boost + Req #26 optional reroute announcement toggle (default OFF)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Label(theme.tr("藍牙防吞字前導靜音", "BT Lead-in Silence", "Bluetooth頭切れ防止無音"), systemImage: "headphones")
+                            .font(.subheadline)
+                        Spacer()
+                        Text("\(audio.bluetoothLeadInSilenceMs) ms")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(audio.bluetoothLeadInSilenceMs) },
+                            set: { audio.bluetoothLeadInSilenceMs = Int($0.rounded()) }
+                        ),
+                        in: 0...500,
+                        step: 20
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker(theme.tr("同時播放音樂行為", "Music Mixing Behavior"), selection: $audio.musicMixMode) {
+                        ForEach(NKNavigationMusicMixMode.allCases) { mode in
+                            Text(mode.localizedName(theme.appLanguage)).tag(mode)
+                        }
+                    }
+                    Text(audio.musicMixMode.localizedDescription(theme.appLanguage))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
                 Toggle(isOn: $audio.voiceLoudnessBoost) {
                     Label(theme.tr("語音響度增強（數位增益＋防破音）", "Loudness Boost (Digital Gain + Limiter)"), systemImage: "waveform.path.ecg")
-                        .font(.caption.bold())
-                }
-                Toggle(isOn: $theme.enableRerouteVoicePrompt) {
-                    Label(theme.tr("偏離時播報「重新規劃路線」語音", "Announce \"Recalculating\" When Off-Route"), systemImage: "arrow.triangle.branch")
-                        .font(.caption.bold())
+                        .font(.subheadline)
                 }
                 Toggle(isOn: $audio.enableEasterEggVoices) {
                     Label(theme.tr("彩蛋語音（ずんだもん口調／VOICEVOX 音檔）", "Easter Egg Voices (Zundamon / VOICEVOX)"), systemImage: "sparkles")
-                        .font(.caption.bold())
+                        .font(.subheadline)
+                }
+                Toggle(isOn: $theme.enableRerouteVoicePrompt) {
+                    Label(theme.tr("偏離時播報「重新規劃路線」語音", "Announce \"Recalculating\" When Off-Route"), systemImage: "arrow.triangle.branch")
+                        .font(.subheadline)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(Color.secondary.opacity(0.08))
-
-            VoicePackStudioView(
-                audioManager: audio,
-                theme: theme,
-                embeddedInNavigationStack: true
-            )
+        }
+        .navigationTitle(theme.tr("語音設定與語音包", "Voice Settings & Packs", "音声設定・パック"))
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showingVoicevoxSheet) {
+            VoicevoxPackManagerView(audioManager: audio, theme: theme)
+        }
+        .fileImporter(
+            isPresented: $showingNvpackImporter,
+            allowedContentTypes: [.data, .zip],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                Task {
+                    try? await audio.importVoicePack(from: url)
+                    importNotice = theme.tr("已成功匯入 .nvpack 語音包！", "Imported .nvpack voice pack!")
+                }
+            }
+        }
+        .confirmationDialog(
+            theme.tr("確定要重設目前語系的全部自訂文字？", "Reset all custom TTS texts for this language?", "現在の言語のカスタム文字をすべて標準に戻しますか？"),
+            isPresented: $showingResetTextsConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(theme.tr("重設全部自訂文字", "Reset All Custom Texts", "すべてリセット"), role: .destructive) {
+                audio.resetAllCustomTtsTexts()
+            }
+            Button(theme.tr("取消", "Cancel"), role: .cancel) {}
         }
     }
 }
