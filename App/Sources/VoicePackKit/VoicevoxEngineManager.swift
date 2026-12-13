@@ -14,9 +14,20 @@ public struct NKVoicevoxStyle: Identifiable, Codable, Sendable, Hashable {
     public let type: String?
 
     public var isTalkStyle: Bool {
-        guard let t = type?.lowercased() else { return true }
-        return t == "talk"
+        guard let t = type?.lowercased(), !t.isEmpty else { return true }
+        // Bug #102 (v1.0.37): VOICEVOX Core 0.17.1 VVM v2 (`0.vvm` etc.) uses `"type": "streaming_talk"`!
+        // Accept both legacy `"talk"` and v2 `"streaming_talk"` while still filtering out singing-only styles.
+        return t == "talk" || t == "streaming_talk" || t.contains("talk")
     }
+}
+
+public struct NKVoicevoxStyleChoice: Identifiable, Hashable, Sendable {
+    public let packFileName: String
+    public let character: NKVoicevoxCharacter
+    public let style: NKVoicevoxStyle
+
+    public var id: String { "\(packFileName)|\(style.id)" }
+    public var displayName: String { "\(character.name)（\(style.name)）" }
 }
 
 public struct NKVoicevoxCharacter: Identifiable, Codable, Sendable, Hashable {
@@ -133,6 +144,40 @@ public final class VoicevoxEngineManager {
     public var activeCreditText: String? {
         guard isActive, !activeCharacterName.isEmpty else { return nil }
         return "VOICEVOX:\(activeCharacterName)"
+    }
+
+    /// Req #80 (v1.0.37): Flattened list of all selectable talk styles across all installed `.vvm` packs
+    /// for 1-tap switching directly from Voice Settings!
+    public var selectableStyleChoices: [NKVoicevoxStyleChoice] {
+        installedPacks.flatMap { pack in
+            pack.characters.flatMap { char in
+                char.talkStyles.map { style in
+                    NKVoicevoxStyleChoice(packFileName: pack.fileName, character: char, style: style)
+                }
+            }
+        }
+    }
+
+    public var activeSelectionKey: String {
+        guard let file = activeVvmFileName, let sid = activeStyleID else { return "" }
+        return "\(file)|\(sid)"
+    }
+
+    public func selectStyleByKey(_ key: String) {
+        if key.isEmpty {
+            deactivateVoicevox()
+            return
+        }
+        for pack in installedPacks {
+            for char in pack.characters {
+                for style in char.talkStyles {
+                    if "\(pack.fileName)|\(style.id)" == key {
+                        selectStyle(pack: pack, character: char, style: style)
+                        return
+                    }
+                }
+            }
+        }
     }
 
     /// Stored in `Documents/VoicevoxModels/` so users can ALSO drag & drop `.vvm` files directly via iOS Files App
@@ -264,13 +309,18 @@ public final class VoicevoxEngineManager {
                 var modelIdHex = ""
                 var chars: [NKVoicevoxCharacter] = []
 
-                if NKVoicevoxBridge.isRuntimeAvailable,
-                   let info = try? NKVoicevoxBridge.shared().inspectVvm(atPath: fileURL.path),
-                   let jsonStr = info["metasJson"],
-                   let jsonData = jsonStr.data(using: .utf8),
-                   let decoded = try? JSONDecoder().decode([NKVoicevoxCharacter].self, from: jsonData) {
-                    modelIdHex = info["modelIdHex"] ?? ""
-                    chars = decoded.filter { !$0.talkStyles.isEmpty }
+                if NKVoicevoxBridge.isRuntimeAvailable {
+                    do {
+                        let info = try NKVoicevoxBridge.shared().inspectVvm(atPath: fileURL.path)
+                        modelIdHex = info["modelIdHex"] ?? ""
+                        if let jsonStr = info["metasJson"],
+                           let jsonData = jsonStr.data(using: .utf8) {
+                            let decoded = try JSONDecoder().decode([NKVoicevoxCharacter].self, from: jsonData)
+                            chars = decoded.filter { !$0.talkStyles.isEmpty }
+                        }
+                    } catch {
+                        // Surface parse/load failure only if no characters decoded
+                    }
                 }
 
                 packs.append(NKVoicevoxVvmPack(
@@ -287,7 +337,16 @@ public final class VoicevoxEngineManager {
         installedPacks = scanned
         // Validate active selection still exists on disk
         if let activeName = activeVvmFileName, !scanned.contains(where: { $0.fileName == activeName }) {
-            deactivateVoicevox()
+            deactivateVoicevox(markUserDisabled: false)
+        }
+        // Bug #102 (v1.0.37): If the user already has `.vvm` packs on disk and hasn't explicitly turned VOICEVOX off,
+        // auto-activate the preferred talk style (e.g. ずんだもん ノーマル in 0.vvm) so it works immediately!
+        let userDisabled = UserDefaults.standard.bool(forKey: "nknav.voicevox.userDisabled")
+        if !userDisabled, activeStyleID == nil {
+            if let preferredPack = scanned.first(where: { $0.characters.contains(where: { $0.name.contains("ずんだもん") }) })
+                ?? scanned.first(where: { !$0.characters.isEmpty }) {
+                autoSelectPreferredStyle(in: preferredPack)
+            }
         }
     }
 
@@ -407,6 +466,7 @@ public final class VoicevoxEngineManager {
     }
 
     public func selectStyle(pack: NKVoicevoxVvmPack, character: NKVoicevoxCharacter, style: NKVoicevoxStyle) {
+        UserDefaults.standard.set(false, forKey: "nknav.voicevox.userDisabled")
         activeVvmFileName = pack.fileName
         activeStyleID = style.id
         activeCharacterName = character.name
@@ -416,7 +476,10 @@ public final class VoicevoxEngineManager {
         lastErrorMessage = nil
     }
 
-    public func deactivateVoicevox() {
+    public func deactivateVoicevox(markUserDisabled: Bool = true) {
+        if markUserDisabled {
+            UserDefaults.standard.set(true, forKey: "nknav.voicevox.userDisabled")
+        }
         activeVvmFileName = nil
         activeStyleID = nil
         activeCharacterName = ""

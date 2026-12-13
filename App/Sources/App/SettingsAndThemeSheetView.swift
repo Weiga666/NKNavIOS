@@ -175,8 +175,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.36"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "38"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.37"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "39"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -541,8 +541,29 @@ private struct VoiceSettingsContainerView: View {
                 }
                 .buttonStyle(.plain)
 
-                Picker(theme.tr("啟用中音檔語音包", "Active Audio Pack", "使用中の音声パック"), selection: $audio.activePackID) {
-                    Text(theme.tr("僅使用 TTS／VOICEVOX 文字語音", "TTS / VOICEVOX Text Only", "TTS・VOICEVOXテキストのみ")).tag(UUID?.none)
+                // Req #80 (v1.0.37): Direct 1-tap VOICEVOX `.vvm` character/style switcher right inside Voice Settings!
+                if !audio.voicevox.selectableStyleChoices.isEmpty {
+                    Picker(
+                        theme.tr("VOICEVOX 角色語音", "VOICEVOX Character Voice", "VOICEVOXキャラ音声"),
+                        selection: Binding(
+                            get: { audio.voicevox.activeSelectionKey },
+                            set: { newKey in
+                                audio.voicevox.selectStyleByKey(newKey)
+                                if !newKey.isEmpty {
+                                    audio.voiceLanguage = .japanese
+                                }
+                            }
+                        )
+                    ) {
+                        Text(theme.tr("停用（改用系統 TTS）", "Off (System TTS)", "オフ（標準TTS）")).tag("")
+                        ForEach(audio.voicevox.selectableStyleChoices) { choice in
+                            Text(choice.displayName).tag(choice.id)
+                        }
+                    }
+                }
+
+                Picker(theme.tr("自訂音檔包 (.nvpack)", "Custom Audio Pack (.nvpack)", "音声ファイルパック (.nvpack)"), selection: $audio.activePackID) {
+                    Text(theme.tr("不使用音檔包（走文字／VOICEVOX）", "None (Use Text / VOICEVOX)", "未使用（テキスト／VOICEVOX）")).tag(UUID?.none)
                     ForEach(audio.installedPacks) { pack in
                         Text("\(pack.packName) (\(pack.slotFiles.count)/\(NKVoiceSlotCatalog.allSlots.count))").tag(UUID?.some(pack.id))
                     }
@@ -645,6 +666,9 @@ private struct VoiceSettingsContainerView: View {
         }
         .navigationTitle(theme.tr("語音設定與語音包", "Voice Settings & Packs", "音声設定・パック"))
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await audio.voicevox.reloadInstalledPacks()
+        }
         .sheet(isPresented: $showingVoicevoxSheet) {
             VoicevoxPackManagerView(audioManager: audio, theme: theme)
         }
