@@ -24,12 +24,13 @@ targets:
       - path: App/Sources
         excludes:
           - "**/*.plist"
+      - path: App/Resources/open_jtalk_dic_utf_8-1.11
+        type: folder
+        buildPhase: resources
+        optional: true
     resources:
       - path: App/Resources/Assets.xcassets
       - path: App/Resources/PrivacyInfo.xcprivacy
-      - path: App/Resources/open_jtalk_dic_utf_8-1.11
-        type: folder
-        optional: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.nknav.app

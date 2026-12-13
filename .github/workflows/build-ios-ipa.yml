@@ -78,6 +78,11 @@ jobs:
           if [ ! -d "$APP/Frameworks/voicevox_onnxruntime.framework" ]; then
             cp -R ThirdParty/Voicevox/voicevox_onnxruntime.xcframework/ios-arm64/voicevox_onnxruntime.framework "$APP/Frameworks/"
           fi
+          if [ ! -f "$APP/open_jtalk_dic_utf_8-1.11/sys.dic" ]; then
+            echo "Copying open_jtalk_dic_utf_8-1.11 into NKNavIOS.app bundle..."
+            rm -rf "$APP/open_jtalk_dic_utf_8-1.11"
+            cp -R App/Resources/open_jtalk_dic_utf_8-1.11 "$APP/"
+          fi
           ls -la "$APP/Frameworks"
           test -d "$APP/Frameworks/MapLibre.framework"
           test -d "$APP/Frameworks/voicevox_core.framework"
