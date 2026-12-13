@@ -107,6 +107,24 @@ public struct DualSearchSheetView: View {
         )
     }
 
+    private func resolvePastedLinkAndPreview(_ raw: String) {
+        linkErrorBanner = nil
+        Task {
+            if let res = await GoogleMapsLinkParser.resolveSharedInput(raw) {
+                linkErrorBanner = nil
+                sharedLinkInput = ""
+                queryText = ""
+                await prepareRoutePreview(
+                    title: res.title,
+                    address: String(format: "%.5f, %.5f", res.coordinate.latitude, res.coordinate.longitude),
+                    coordinate: res.coordinate
+                )
+            } else {
+                linkErrorBanner = "無法從此連結解析座標，請確認網路連線正常並貼上完整的 Google 地圖連結或座標。"
+            }
+        }
+    }
+
     private var allFolderNames: [String] {
         var names = ["預設收藏"]
         for f in folderModels where !names.contains(f.name) {
@@ -194,19 +212,7 @@ public struct DualSearchSheetView: View {
                 Button("解析導航") {
                     let raw = sharedLinkInput.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !raw.isEmpty else { return }
-                    Task {
-                        if let res = await GoogleMapsLinkParser.resolveSharedInput(raw) {
-                            linkErrorBanner = nil
-                            sharedLinkInput = ""
-                            await prepareRoutePreview(
-                                title: res.title,
-                                address: String(format: "%.5f, %.5f", res.coordinate.latitude, res.coordinate.longitude),
-                                coordinate: res.coordinate
-                            )
-                        } else {
-                            linkErrorBanner = "無法從此連結解析座標，請確認是否為 Google 地圖連結。"
-                        }
-                    }
+                    resolvePastedLinkAndPreview(raw)
                 }
                 Button("取消", role: .cancel) {}
             } message: {
@@ -324,11 +330,19 @@ public struct DualSearchSheetView: View {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
                         TextField(
-                            subMode == .doorplate ? "搜尋台灣地址或門牌（如：仁愛路四段100號）" : "搜尋地標或店名（如：加油站、7-ELEVEN）",
+                            subMode == .doorplate ? "搜尋地址、門牌或直接貼上 Google 地圖連結" : "搜尋地標、店名或直接貼上 Google 地圖連結",
                             text: $queryText
                         )
                         .autocorrectionDisabled()
                         .writingToolsBehavior(.disabled)
+                        .submitLabel(.search)
+                        .onSubmit {
+                            let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if GoogleMapsLinkParser.containsGoogleMapsLink(trimmed) ||
+                               GoogleMapsLinkParser.looksLikeCoordinatePair(trimmed) {
+                                resolvePastedLinkAndPreview(trimmed)
+                            }
+                        }
                         if !queryText.isEmpty {
                             Button {
                                 queryText = ""
@@ -358,6 +372,36 @@ public struct DualSearchSheetView: View {
                     .accessibilityLabel("貼上地圖連結搜尋")
                 }
                 .padding(.horizontal)
+
+                if GoogleMapsLinkParser.containsGoogleMapsLink(queryText) ||
+                   GoogleMapsLinkParser.looksLikeCoordinatePair(queryText) {
+                    Button {
+                        resolvePastedLinkAndPreview(queryText.trimmingCharacters(in: .whitespacesAndNewlines))
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "link.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(.white)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("解析 Google 地圖連結／座標並規劃路線")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.white)
+                                Text("點此立即解析目標位置")
+                                    .font(.caption2)
+                                    .foregroundStyle(.white.opacity(0.85))
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.bold())
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal)
+                }
 
                 if let err = linkErrorBanner {
                     Text(err)

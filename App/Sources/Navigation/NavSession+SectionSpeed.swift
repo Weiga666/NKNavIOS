@@ -93,11 +93,13 @@ extension NavSessionController {
             }
             tripRecorder.syncActiveSectionZoneAverage(zone.averageSpeedKmh)
 
-            // Req #53 (v1.0.24) + Req #68 & #69 (v1.0.30): Section Speed Recommended Recovery Speed Calculation
-            // - Exact integer recommended speed is ALWAYS computed & capped at `zone.speedLimitKmh` for HUD `均速/建議`.
+            // Req #53 (v1.0.24) + Req #68/#69 (v1.0.30) + Req #71 (v1.0.31): Section Speed Recommended Recovery Speed
+            // - Upper cap is `speedLimitKmh + overspeedToleranceKmh` (e.g. 速限 + 10 km/h grace tolerance!).
+            // - Exact integer recommended speed is ALWAYS computed for HUD `均速/建議`.
             // - Overspeed voice TTS (`slotID: 800404`) continues to floor to multiples of 10 km/h ("可報低不可報高"),
-            //   now capped at `zone.speedLimitKmh` instead of `speedLimitKmh - 10`.
+            //   capped at `speedLimitKmh + overspeedToleranceKmh`.
             let tol = Double(themeManager.overspeedToleranceKmh)
+            let graceLimitKmh = zone.speedLimitKmh + themeManager.overspeedToleranceKmh
             let rawTargetKmh: Double
             if zone.speedLimitKmh > 0 {
                 let remM = max(1.0, zone.remainingMeters)
@@ -106,9 +108,9 @@ extension NavSessionController {
                 let remTimeBudgetSec = minLegalTimeSec - elapsed
                 rawTargetKmh = (remTimeBudgetSec > 1.0) ? ((remM / remTimeBudgetSec) * 3.6) : 10.0
                 if zone.traveledMeters >= 20.0 {
-                    zone.recommendedExactSpeedKmh = min(zone.speedLimitKmh, max(10, Int(floor(rawTargetKmh))))
+                    zone.recommendedExactSpeedKmh = min(graceLimitKmh, max(10, Int(floor(rawTargetKmh))))
                 } else {
-                    zone.recommendedExactSpeedKmh = zone.speedLimitKmh
+                    zone.recommendedExactSpeedKmh = graceLimitKmh
                 }
             } else {
                 rawTargetKmh = 0.0
@@ -123,7 +125,7 @@ extension NavSessionController {
 
             if isAvgOverGrace {
                 let floored10 = max(10, Int(floor(rawTargetKmh / 10.0)) * 10)
-                let targetKmh = min(zone.speedLimitKmh, floored10)
+                let targetKmh = min(graceLimitKmh, floored10)
                 zone.recommendedTargetSpeedKmh = targetKmh
 
                 // Adaptive cadence: repeat every 20s while overspeeding, or earlier after 10s if target drops another >=10 km/h
@@ -225,7 +227,7 @@ extension NavSessionController {
             elapsedSeconds: 0.5,
             averageSpeedKmh: currentSpeedKmh,
             remainingMeters: Double(zoneLengthMeters),
-            recommendedExactSpeedKmh: speedLimitKmh > 0 ? speedLimitKmh : nil,
+            recommendedExactSpeedKmh: speedLimitKmh > 0 ? (speedLimitKmh + themeManager.overspeedToleranceKmh) : nil,
             coordinate: coordinate
         )
         tripRecorder.syncActiveSectionZoneAverage(currentSpeedKmh)

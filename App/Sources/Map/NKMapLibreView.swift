@@ -425,6 +425,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             hasSyncedActiveSectionStyle = false
             renderedAltRouteSignature = -1
             renderedWasPreviewMode = false
+            lastAppliedPreviewFitTrigger = -1
             lastRenderedPuckCoord = kCLLocationCoordinate2DInvalid
             lastRenderedPuckHeading = .nan
             lastAppliedCamCoord = kCLLocationCoordinate2DInvalid
@@ -807,18 +808,26 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             }
         }
 
+        /// Bug #96 (v1.0.31): Exact pitch=0 North-Up Web Mercator camera fitting for Route Preview!
+        /// MapLibre's `setVisibleCoordinateBounds` preserves active 3D tilt (46°) & rotated heading, which zoomed
+        /// way too close and shifted routes off-center. Computing exact flat Mercator zoom + offset center guarantees
+        /// the entire route + alternatives sit pixel-perfect centered in the open window between top & bottom cards!
         func updatePreviewCameraIfNeeded(on mapView: MLNMapView) {
-            guard parent.isRoutePreviewMode, mapView.bounds.width > 10 else {
+            guard parent.isRoutePreviewMode else {
                 lastAppliedPreviewFocusLat = nil
                 lastAppliedPreviewFocusLon = nil
+                lastAppliedPreviewFitTrigger = -1
+                return
+            }
+            guard mapView.bounds.width > 50, mapView.bounds.height > 100 else {
                 return
             }
             if let focus = parent.previewFocusCoordinate, CLLocationCoordinate2DIsValid(focus) {
                 if lastAppliedPreviewFocusLat != focus.latitude || lastAppliedPreviewFocusLon != focus.longitude {
                     lastAppliedPreviewFocusLat = focus.latitude
                     lastAppliedPreviewFocusLon = focus.longitude
-                    let cam = MLNMapCamera(lookingAtCenter: focus, acrossDistance: 240.0, pitch: 30.0, heading: 0.0)
-                    mapView.setCamera(cam, withDuration: 0.5, animationTimingFunction: CAMediaTimingFunction(name: .easeInEaseOut))
+                    let cam = MLNMapCamera(lookingAtCenter: focus, acrossDistance: 240.0, pitch: 24.0, heading: 0.0)
+                    mapView.setCamera(cam, withDuration: 0.45, animationTimingFunction: CAMediaTimingFunction(name: .easeInEaseOut))
                 }
                 return
             }
@@ -830,11 +839,13 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 for alt in parent.alternativeRoutePolylines {
                     allPts.append(contentsOf: alt)
                 }
-                if CLLocationCoordinate2DIsValid(parent.userCoordinate) {
-                    allPts.append(parent.userCoordinate)
-                }
-                if let d = parent.destinationCoordinate, CLLocationCoordinate2DIsValid(d) {
-                    allPts.append(d)
+                if allPts.isEmpty {
+                    if CLLocationCoordinate2DIsValid(parent.userCoordinate) {
+                        allPts.append(parent.userCoordinate)
+                    }
+                    if let d = parent.destinationCoordinate, CLLocationCoordinate2DIsValid(d) {
+                        allPts.append(d)
+                    }
                 }
                 guard allPts.count >= 2 else { return }
                 lastAppliedPreviewFitTrigger = parent.previewFitBoundsTrigger
@@ -850,22 +861,64 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                     maxLon = max(maxLon, c.longitude)
                 }
                 guard minLat <= maxLat, minLon <= maxLon else { return }
-                if (maxLat - minLat) < 0.0025 {
-                    let mid = (minLat + maxLat) / 2.0
-                    minLat = mid - 0.0015
-                    maxLat = mid + 0.0015
+
+                // Add generous 14% geographic margin (and minimum span for very short routes)
+                let latSpanRaw = max(0.0028, maxLat - minLat)
+                let lonSpanRaw = max(0.0028, maxLon - minLon)
+                let minLatPad = max(-85.0, minLat - latSpanRaw * 0.14)
+                let maxLatPad = min(85.0, maxLat + latSpanRaw * 0.14)
+                let minLonPad = minLon - lonSpanRaw * 0.14
+                let maxLonPad = maxLon + lonSpanRaw * 0.14
+
+                func latToMercY(_ latDeg: Double) -> Double {
+                    let rad = max(-85.0, min(85.0, latDeg)) * .pi / 180.0
+                    return (1.0 - log(tan(rad) + 1.0 / cos(rad)) / .pi) * 0.5
                 }
-                if (maxLon - minLon) < 0.0025 {
-                    let mid = (minLon + maxLon) / 2.0
-                    minLon = mid - 0.0015
-                    maxLon = mid + 0.0015
+                func mercYToLat(_ my: Double) -> Double {
+                    let n = .pi * (1.0 - 2.0 * my)
+                    return atan(sinh(n)) * 180.0 / .pi
                 }
-                let bounds = MLNCoordinateBounds(
-                    sw: CLLocationCoordinate2D(latitude: minLat, longitude: minLon),
-                    ne: CLLocationCoordinate2D(latitude: maxLat, longitude: maxLon)
+
+                let mxMin = (minLonPad + 180.0) / 360.0
+                let mxMax = (maxLonPad + 180.0) / 360.0
+                let myMin = latToMercY(maxLatPad) // North -> smaller Mercator Y
+                let myMax = latToMercY(minLatPad) // South -> larger Mercator Y
+
+                let w = Double(mapView.bounds.width)
+                let h = Double(mapView.bounds.height)
+                let topInset = Double(mapView.safeAreaInsets.top) + 148.0
+                let bottomInset = Double(mapView.safeAreaInsets.bottom) + 272.0
+                let sideInset = 36.0
+                let availW = max(120.0, w - sideInset * 2.0)
+                let availH = max(140.0, h - topInset - bottomInset)
+
+                let spanX = max(1e-6, mxMax - mxMin)
+                let spanY = max(1e-6, myMax - myMin)
+                let zoomX = log2(availW / (512.0 * spanX))
+                let zoomY = log2(availH / (512.0 * spanY))
+                let targetZoom = max(5.6, min(16.2, min(zoomX, zoomY)))
+
+                // Offset camera center vertically so the route sits dead-center in the visible gap between top & bottom overlays!
+                let worldPx = 512.0 * pow(2.0, targetZoom)
+                let midMx = (mxMin + mxMax) * 0.5
+                let midMy = (myMin + myMax) * 0.5
+                let verticalShiftPx = (bottomInset - topInset) * 0.5
+                let centerMy = max(0.01, min(0.99, midMy + verticalShiftPx / worldPx))
+                let centerCoord = CLLocationCoordinate2D(
+                    latitude: mercYToLat(centerMy),
+                    longitude: midMx * 360.0 - 180.0
                 )
-                let insets = UIEdgeInsets(top: 175, left: 48, bottom: 325, right: 48)
-                mapView.setVisibleCoordinateBounds(bounds, edgePadding: insets, animated: true, completionHandler: nil)
+
+                // Cancel any leftover following camera animation, then glide smoothly to flat North-Up full-route framing!
+                recenterAnimationUntil = CACurrentMediaTime() + 0.55
+                let targetAltitude = MLNAltitudeForZoomLevel(targetZoom, 0.0, centerCoord.latitude, mapView.bounds.size)
+                let cam = MLNMapCamera(
+                    lookingAtCenter: centerCoord,
+                    altitude: targetAltitude,
+                    pitch: 0.0,
+                    heading: 0.0
+                )
+                mapView.setCamera(cam, withDuration: 0.45, animationTimingFunction: CAMediaTimingFunction(name: .easeInEaseOut))
             }
         }
 
@@ -1029,7 +1082,9 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 applyThermalAwareFrameRate(to: mapView)
                 syncActiveSectionZoneHighlight(on: mapView, activeStartCamID: parent.activeSectionStartCameraID, force: true)
                 syncOverlaysIfNeeded(on: mapView, force: true)
-                if parent.isFollowingUser && !isPausedForBackground &&
+                if parent.isRoutePreviewMode {
+                    updatePreviewCameraIfNeeded(on: mapView)
+                } else if parent.isFollowingUser && !isPausedForBackground &&
                    CLLocationCoordinate2DIsValid(parent.userCoordinate) &&
                    CACurrentMediaTime() >= recenterAnimationUntil {
                     let coord = hasInitialPosition ? displayedCoordinate : parent.userCoordinate
@@ -1471,16 +1526,17 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                     let farSrc = MLNShapeSource(identifier: "nk-route-far-src", shape: fShape, options: nil)
                     style.addSource(farSrc)
 
+                    // Req #72 (v1.0.31): Replace distracting 15pt translucent outer glow halo with a crisp slim 1.25pt dark edge casing!
                     let farGlow = MLNLineStyleLayer(identifier: "nk-route-far-glow", source: farSrc)
-                    farGlow.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)).withAlphaComponent(0.38))
-                    farGlow.lineWidth = NSExpression(forConstantValue: 15)
+                    farGlow.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.isDarkMap ? "#090F1A" : "#334155")).withAlphaComponent(0.78))
+                    farGlow.lineWidth = NSExpression(forConstantValue: 9.0)
                     farGlow.lineCap = NSExpression(forConstantValue: "round")
                     farGlow.lineJoin = NSExpression(forConstantValue: "round")
                     style.addLayer(farGlow)
 
                     let farCore = MLNLineStyleLayer(identifier: "nk-route-far-core", source: farSrc)
                     farCore.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)))
-                    farCore.lineWidth = NSExpression(forConstantValue: 7.5)
+                    farCore.lineWidth = NSExpression(forConstantValue: 6.5)
                     farCore.lineCap = NSExpression(forConstantValue: "round")
                     farCore.lineJoin = NSExpression(forConstantValue: "round")
                     style.addLayer(farCore)
@@ -1494,16 +1550,17 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 let src = MLNShapeSource(identifier: "nk-route-src", shape: shape, options: nil)
                 style.addSource(src)
 
+                // Req #72 (v1.0.31): Crisp slim edge casing instead of blurry outer halo so surrounding lanes remain 100% legible!
                 let glow = MLNLineStyleLayer(identifier: "nk-route-glow", source: src)
-                glow.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)).withAlphaComponent(0.38))
-                glow.lineWidth = NSExpression(forConstantValue: 15)
+                glow.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.isDarkMap ? "#090F1A" : "#334155")).withAlphaComponent(0.78))
+                glow.lineWidth = NSExpression(forConstantValue: 9.0)
                 glow.lineCap = NSExpression(forConstantValue: "round")
                 glow.lineJoin = NSExpression(forConstantValue: "round")
                 style.addLayer(glow)
 
                 let core = MLNLineStyleLayer(identifier: "nk-route-core", source: src)
                 core.lineColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)))
-                core.lineWidth = NSExpression(forConstantValue: 7.5)
+                core.lineWidth = NSExpression(forConstantValue: 6.5)
                 core.lineCap = NSExpression(forConstantValue: "round")
                 core.lineJoin = NSExpression(forConstantValue: "round")
                 style.addLayer(core)
@@ -1547,8 +1604,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 style.addSource(puckSrc)
 
                 let halo = MLNCircleStyleLayer(identifier: "nk-user-puck-halo", source: puckSrc)
-                halo.circleRadius = NSExpression(forConstantValue: 20)
-                halo.circleColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)).withAlphaComponent(0.24))
+                halo.circleRadius = NSExpression(forConstantValue: 11)
+                halo.circleColor = NSExpression(forConstantValue: UIColor(Color(hex: parent.routeGlowHex)).withAlphaComponent(0.14))
                 style.addLayer(halo)
 
                 // New Req #14: Directional navigation arrowhead aligned strictly on geographic map plane

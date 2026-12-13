@@ -1105,7 +1105,7 @@ public final class NavSessionController {
             return nil
         }()
 
-        if driveMode != .idle && driveMode != .routePreview, themeManager.enableVoiceGuidance, !audioManager.isSpeakingNavigationPostManeuver {
+        if driveMode != .idle && driveMode != .routePreview, !audioManager.isSpeakingNavigationPostManeuver {
             let targetCam: NKSpeedCameraAlert?
             if let lockedCam = activeAnnouncedCamera {
                 targetCam = cams.first(where: { $0.id == lockedCam.id })
@@ -1132,76 +1132,81 @@ public final class NavSessionController {
                 let exceedsWithTol = nearestCam.speedLimitKmh > 0 &&
                     currentSpeedKmh > (Double(nearestCam.speedLimitKmh) + tol)
 
-                // Item #5 Strict Rule: Each enforcement camera ID is announced STRICTLY ONCE!
+                // Item #5 Strict Rule + v1.0.31 (Bug #95): Each enforcement camera ID is announced STRICTLY ONCE,
+                // and `announcedCameraCoords[id]` is ALWAYS recorded at the exact announcement moment (even if
+                // voice is toggled off or later interrupted by a turn prompt) so the P0 overspeed beep strictly
+                // waits until AFTER the camera's announcement timing!
                 let alreadyAnnounced = (announcedCameraCoords[nearestCam.id] != nil)
                 if !alreadyAnnounced && (!deferCameraForImminentP2 || nearestCam.camType == 4) {
                     announcedCameraCoords[nearestCam.id] = nearestCam.coordinate
                     activeAnnouncedCamera = nearestCam
-                    if nearestCam.camType == 4 {
-                        // Bug #53 Fix: Section Speed Start Gate approaching uses P2 protected so overspeed NEVER suppresses it!
-                        let distTok = NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true)
-                        var tokens: [NKVoiceToken] = [
-                            distTok,
-                            NKVoiceToken(slotID: 700804, text: "有區間測速起點", pauseAfter: nearestCam.speedLimitKmh > 0)
-                        ]
-                        if nearestCam.speedLimitKmh > 0 {
-                            let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh)
-                            tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(nearestCam.speedLimitKmh) 公里", pauseAfter: false))
-                        }
-                        audioManager.enqueueSafetyTokens(
-                            tokens,
-                            priority: .p2PreManeuver,
-                            protected: true,
-                            deferBehindActiveNavigation: true
-                        )
-                    } else if nearestCam.category == 6 || nearestCam.camType == 6 {
-                        // Bug #61 Fix: Speak exact official AI tech-enforcement violation item decoded from net.camera!
-                        var tokens: [NKVoiceToken] = []
-                        if nearestCam.distanceMeters >= 70.0 {
-                            tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true))
-                        }
-                        if nearestCam.techItemCount == 1 && !nearestCam.techItemsText.isEmpty {
-                            tokens.append(NKVoiceToken(slotID: 700806, text: "有科技執法取締", pauseAfter: true))
-                            tokens.append(NKVoiceToken(slotID: nil, text: nearestCam.techItemsText, pauseAfter: false))
-                        } else if nearestCam.techItemCount >= 2 {
-                            tokens.append(NKVoiceToken(slotID: 700806, text: "有多種科技執法取締", pauseAfter: false))
+                    if themeManager.enableVoiceGuidance {
+                        if nearestCam.camType == 4 {
+                            // Bug #53 Fix: Section Speed Start Gate approaching uses P2 protected so overspeed NEVER suppresses it!
+                            let distTok = NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true)
+                            var tokens: [NKVoiceToken] = [
+                                distTok,
+                                NKVoiceToken(slotID: 700804, text: "有區間測速起點", pauseAfter: nearestCam.speedLimitKmh > 0)
+                            ]
+                            if nearestCam.speedLimitKmh > 0 {
+                                let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh)
+                                tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(nearestCam.speedLimitKmh) 公里", pauseAfter: false))
+                            }
+                            audioManager.enqueueSafetyTokens(
+                                tokens,
+                                priority: .p2PreManeuver,
+                                protected: true,
+                                deferBehindActiveNavigation: true
+                            )
+                        } else if nearestCam.category == 6 || nearestCam.camType == 6 {
+                            // Bug #61 Fix: Speak exact official AI tech-enforcement violation item decoded from net.camera!
+                            var tokens: [NKVoiceToken] = []
+                            if nearestCam.distanceMeters >= 70.0 {
+                                tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true))
+                            }
+                            if nearestCam.techItemCount == 1 && !nearestCam.techItemsText.isEmpty {
+                                tokens.append(NKVoiceToken(slotID: 700806, text: "有科技執法取締", pauseAfter: true))
+                                tokens.append(NKVoiceToken(slotID: nil, text: nearestCam.techItemsText, pauseAfter: false))
+                            } else if nearestCam.techItemCount >= 2 {
+                                tokens.append(NKVoiceToken(slotID: 700806, text: "有多種科技執法取締", pauseAfter: false))
+                            } else {
+                                tokens.append(NKVoiceToken(slotID: 700806, text: NKVoiceSlotCatalog.defaultText(for: 700806), pauseAfter: false))
+                            }
+                            audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
                         } else {
-                            tokens.append(NKVoiceToken(slotID: 700806, text: NKVoiceSlotCatalog.defaultText(for: 700806), pauseAfter: false))
-                        }
-                        audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
-                    } else {
-                        // Bug #60 Fix: Speak exact enforcement type name matching net.camera b12!
-                        let camSlot: UInt32
-                        if nearestCam.category == 2 {
-                            camSlot = 700804 // 有區間測速
-                        } else if nearestCam.category == 1 {
-                            camSlot = 700801 // 常有員警取締超速
-                        } else if nearestCam.category == 7 || nearestCam.camType == 2 {
-                            camSlot = 700805 // 有闖紅燈照相
-                        } else if nearestCam.category == 3 || nearestCam.camType == 3 {
-                            camSlot = 700803 // 有闖紅燈兼測速照相
-                        } else if nearestCam.speedLimitKmh == 0 {
-                            camSlot = 700806 // 有科技執法
-                        } else {
-                            camSlot = 700800 // 有固定測速照相
-                        }
+                            // Bug #60 Fix: Speak exact enforcement type name matching net.camera b12!
+                            let camSlot: UInt32
+                            if nearestCam.category == 2 {
+                                camSlot = 700804 // 有區間測速
+                            } else if nearestCam.category == 1 {
+                                camSlot = 700801 // 常有員警取締超速
+                            } else if nearestCam.category == 7 || nearestCam.camType == 2 {
+                                camSlot = 700805 // 有闖紅燈照相
+                            } else if nearestCam.category == 3 || nearestCam.camType == 3 {
+                                camSlot = 700803 // 有闖紅燈兼測速照相
+                            } else if nearestCam.speedLimitKmh == 0 {
+                                camSlot = 700806 // 有科技執法
+                            } else {
+                                camSlot = 700800 // 有固定測速照相
+                            }
 
-                        var tokens: [NKVoiceToken] = []
-                        if nearestCam.distanceMeters >= 70.0 {
-                            tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true))
+                            var tokens: [NKVoiceToken] = []
+                            if nearestCam.distanceMeters >= 70.0 {
+                                tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true))
+                            }
+                            tokens.append(NKVoiceToken(
+                                slotID: camSlot,
+                                text: NKVoiceSlotCatalog.defaultText(for: camSlot),
+                                pauseAfter: nearestCam.speedLimitKmh > 0
+                            ))
+                            if nearestCam.speedLimitKmh > 0 {
+                                let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh)
+                                tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(nearestCam.speedLimitKmh) 公里", pauseAfter: false))
+                            }
+                            audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
                         }
-                        tokens.append(NKVoiceToken(
-                            slotID: camSlot,
-                            text: NKVoiceSlotCatalog.defaultText(for: camSlot),
-                            pauseAfter: nearestCam.speedLimitKmh > 0
-                        ))
-                        if nearestCam.speedLimitKmh > 0 {
-                            let limitSlot = Self.speedLimitVoiceSlot(forKmh: nearestCam.speedLimitKmh)
-                            tokens.append(NKVoiceToken(slotID: limitSlot, text: "限速 \(nearestCam.speedLimitKmh) 公里", pauseAfter: false))
-                        }
-                        audioManager.enqueueSafetyTokens(tokens, priority: .p3Preview)
                     }
-                } else if themeManager.enableOverspeedWarning && exceedsWithTol && nearestCam.camType != 4 {
+                } else if themeManager.enableVoiceGuidance && themeManager.enableOverspeedWarning && exceedsWithTol && nearestCam.camType != 4 {
                     if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
                         lastOverspeedVoiceTimestamp = sample.timestamp
                         audioManager.enqueueSafetyTokens(
@@ -1236,17 +1241,22 @@ public final class NavSessionController {
             timestamp: sample.timestamp
         )
 
-        // Req #52 & #53 (v1.0.24): Highest-Priority `P0` Continuous Overspeed Beep
+        // Req #52, #53 (v1.0.24) + Bug #95 (v1.0.31): Highest-Priority `P0` Continuous Overspeed Beep
         // Sounds continuously whenever:
-        //  (A) Approaching a speed-enforced camera (`camType != 4`, `speedLimitKmh > 0`) above `limit + tolerance`, OR
+        //  (A) An approaching speed-enforced camera (`camType != 4`, `speedLimitKmh > 0`) HAS ALREADY REACHED its
+        //      announcement timing (`announcedCameraCoords[cam.id] != nil` — including if that camera announcement
+        //      was subsequently interrupted by a turn prompt!) AND its intro speech is no longer actively playing,
+        //      while speed exceeds `limit + tolerance`, OR
         //  (B) Approaching the end of an active Section Speed zone (`remainingMeters <= max(350m, v * 12s)`) while
         //      average speed still exceeds `limit + tolerance`!
         let overspeedTol = Double(themeManager.overspeedToleranceKmh)
         let fixedCamOverspeedBeep: Bool = driveMode != .idle && driveMode != .routePreview &&
             themeManager.enableOverspeedWarning &&
+            !audioManager.isSpeakingSafetyAlert &&
             (approachingCameras.first.map { cam in
                 cam.speedLimitKmh > 0 && cam.camType != 4 &&
-                cam.distanceMeters <= dynamicCamDist &&
+                announcedCameraCoords[cam.id] != nil &&
+                cam.distanceMeters <= (dynamicCamDist + earlyCameraLeadInBoost) &&
                 currentSpeedKmh > (Double(cam.speedLimitKmh) + overspeedTol)
             } ?? false)
         let sectionEndOverspeedBeep: Bool = {

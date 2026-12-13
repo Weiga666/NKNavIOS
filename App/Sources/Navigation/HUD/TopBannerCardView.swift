@@ -270,10 +270,14 @@ private struct TopSpeedAndLimitClusterView: View {
                 }
 
                 VStack(alignment: .center, spacing: 0) {
-                    if let recExact = zone.recommendedExactSpeedKmh ?? (zone.speedLimitKmh > 0 ? zone.speedLimitKmh : nil) {
+                    let graceLimit = zone.speedLimitKmh + theme.overspeedToleranceKmh
+                    if let recExact = zone.recommendedExactSpeedKmh ?? (zone.speedLimitKmh > 0 ? graceLimit : nil) {
                         let recColor: Color = {
                             if zone.speedLimitKmh > 0 && recExact < zone.speedLimitKmh {
                                 return isOverGrace ? .red : .orange
+                            }
+                            if zone.speedLimitKmh > 0 && recExact < graceLimit {
+                                return .yellow
                             }
                             return .cyan
                         }()

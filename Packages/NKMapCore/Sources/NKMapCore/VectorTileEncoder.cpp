@@ -219,12 +219,98 @@ public:
         return out;
     }
 
+    // Req #73 (v1.0.31): Iterative Ramer-Douglas-Peucker simplification + endpoint-preserving corner smoothing
+    // for low/mid zoom levels so winding mountain roads & curved ramps render as clean Google Maps-style curves!
+    static std::vector<std::pair<int32_t, int32_t>> simplifyAndSmoothPolyline(
+        const std::vector<std::pair<int32_t, int32_t>>& pts,
+        double tol_px,
+        bool smooth_corners) {
+        if (pts.size() <= 2 || tol_px <= 0.0) return pts;
+
+        const double tol_sq = tol_px * tol_px;
+        std::vector<uint8_t> keep(pts.size(), 0);
+        keep.front() = 1;
+        keep.back() = 1;
+
+        std::vector<std::pair<size_t, size_t>> stack;
+        stack.reserve(32);
+        stack.push_back({0, pts.size() - 1});
+
+        while (!stack.empty()) {
+            const auto [a, b] = stack.back();
+            stack.pop_back();
+            if (b <= a + 1) continue;
+
+            const double ax = static_cast<double>(pts[a].first);
+            const double ay = static_cast<double>(pts[a].second);
+            const double bx = static_cast<double>(pts[b].first);
+            const double by = static_cast<double>(pts[b].second);
+            const double dx = bx - ax;
+            const double dy = by - ay;
+            const double seg_len_sq = dx * dx + dy * dy;
+
+            double max_dist_sq = -1.0;
+            size_t max_idx = a;
+            for (size_t i = a + 1; i < b; ++i) {
+                const double px = static_cast<double>(pts[i].first);
+                const double py = static_cast<double>(pts[i].second);
+                double dist_sq = 0.0;
+                if (seg_len_sq <= 1e-9) {
+                    const double ex = px - ax;
+                    const double ey = py - ay;
+                    dist_sq = ex * ex + ey * ey;
+                } else {
+                    const double t = std::clamp(((px - ax) * dx + (py - ay) * dy) / seg_len_sq, 0.0, 1.0);
+                    const double proj_x = ax + t * dx;
+                    const double proj_y = ay + t * dy;
+                    const double ex = px - proj_x;
+                    const double ey = py - proj_y;
+                    dist_sq = ex * ex + ey * ey;
+                }
+                if (dist_sq > max_dist_sq) {
+                    max_dist_sq = dist_sq;
+                    max_idx = i;
+                }
+            }
+            if (max_dist_sq > tol_sq && max_idx > a && max_idx < b) {
+                keep[max_idx] = 1;
+                stack.push_back({a, max_idx});
+                stack.push_back({max_idx, b});
+            }
+        }
+
+        std::vector<std::pair<int32_t, int32_t>> out;
+        out.reserve(pts.size());
+        for (size_t i = 0; i < pts.size(); ++i) {
+            if (keep[i]) out.push_back(pts[i]);
+        }
+
+        // Endpoint-preserving gentle corner smoothing (keeps front & back pinned so junctions stay 100% joined!)
+        if (smooth_corners && out.size() >= 3) {
+            std::vector<std::pair<int32_t, int32_t>> sm = out;
+            for (size_t i = 1; i + 1 < out.size(); ++i) {
+                const double sx = 0.22 * out[i - 1].first + 0.56 * out[i].first + 0.22 * out[i + 1].first;
+                const double sy = 0.22 * out[i - 1].second + 0.56 * out[i].second + 0.22 * out[i + 1].second;
+                sm[i] = {static_cast<int32_t>(std::llround(sx)), static_cast<int32_t>(std::llround(sy))};
+            }
+            return sm;
+        }
+        return out;
+    }
+
     void addClippedLineStringFeature(const std::vector<std::pair<int32_t, int32_t>>& pts,
                                      int32_t clip_min, int32_t clip_max,
-                                     const std::vector<uint32_t>& kv_tags) {
+                                     const std::vector<uint32_t>& kv_tags,
+                                     double simplify_tol_px = 0.0,
+                                     bool smooth_corners = false) {
         auto pieces = clipPolylineToBox(pts, clip_min, clip_max);
         for (const auto& piece : pieces) {
-            addLineStringFeature(piece, kv_tags);
+            if (simplify_tol_px > 0.0 && piece.size() > 2) {
+                const auto simplified = simplifyAndSmoothPolyline(piece, simplify_tol_px, smooth_corners);
+                addLineStringFeature(simplified, kv_tags);
+            } else {
+                addLineStringFeature(piece, kv_tags);
+            }
         }
     }
 
@@ -818,6 +904,16 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
         (z >= 10) ? 6 :
         (z >= 7)  ? 5 : 3;
 
+    // Req #73 (v1.0.31): Zoom-dependent polyline simplification & gentle curve smoothing in 4096-extent tile px
+    // (1 screen pt ≈ 8 tile px). Keeps z >= 15 100% exact while smoothing jagged mountain/winding roads on zoom-out!
+    const double road_simplify_tol_px =
+        (z >= 15) ? 0.0 :
+        (z == 14) ? 6.0 :
+        (z == 13) ? 12.0 :
+        (z == 12) ? 22.0 :
+        (z == 11) ? 36.0 : 52.0;
+    const bool road_smooth_corners = (z <= 13);
+
     // Bug #15 Fix: Per-tile road label deduplication grid (prevents dense stacked duplicate road names!)
     std::unordered_map<std::string, std::vector<std::pair<int32_t, int32_t>>> emitted_label_positions;
 
@@ -920,9 +1016,9 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                                                  f_max_y >= clip_min && f_min_y <= clip_max);
                         if (intersects) {
                             if (is_bnd) {
-                                boundaries_layer.addClippedLineStringFeature(pts, clip_min, clip_max, tags);
+                                boundaries_layer.addClippedLineStringFeature(pts, clip_min, clip_max, tags, road_simplify_tol_px, road_smooth_corners);
                             } else {
-                                roads_layer.addClippedLineStringFeature(pts, clip_min, clip_max, tags);
+                                roads_layer.addClippedLineStringFeature(pts, clip_min, clip_max, tags, road_simplify_tol_px, road_smooth_corners);
                             }
                         }
                     }
@@ -1092,7 +1188,7 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                     sec_k_spd, section_zones_layer.internInt(static_cast<int64_t>(corr.speed_limit_kmh)),
                     sec_k_start_id, section_zones_layer.internInt(static_cast<int64_t>(corr.start_camera_id))
                 };
-                section_zones_layer.addClippedLineStringFeature(pts, clip_min, clip_max, tags);
+                section_zones_layer.addClippedLineStringFeature(pts, clip_min, clip_max, tags, road_simplify_tol_px, road_smooth_corners);
             }
         }
     }
@@ -1155,7 +1251,7 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
                     trf_k_rank, traffic_layer.internInt(static_cast<int64_t>(cl.frc)),
                     trf_k_spd, traffic_layer.internInt(static_cast<int64_t>(worst_spd))
                 };
-                traffic_layer.addClippedLineStringFeature(pts, clip_min, clip_max, tags);
+                traffic_layer.addClippedLineStringFeature(pts, clip_min, clip_max, tags, road_simplify_tol_px, road_smooth_corners);
             }
         }
     }

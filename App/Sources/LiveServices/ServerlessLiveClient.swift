@@ -101,3 +101,191 @@ public struct ServerlessLiveClient: Sendable {
         }
     }
 }
+
+// MARK: - Bug #99 (v1.0.31): Live Taiwan Freeway / Expressway CCTV Open-Data Catalog (TISVCLOUD CCTV.xml)
+
+public struct NKLiveCctvStation: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let roadName: String
+    public let locationMile: String
+    public let roadDirection: String
+    public let descriptionText: String
+    public let streamURL: URL
+    public let latitude: Double
+    public let longitude: Double
+    public let distanceMeters: Double
+
+    public var displayTitle: String {
+        let base = [roadName, locationMile].filter { !$0.isEmpty }.joined(separator: " ")
+        if !descriptionText.isEmpty {
+            return base.isEmpty ? descriptionText : "\(base) • \(descriptionText)"
+        }
+        return base.isEmpty ? id : base
+    }
+}
+
+/// Fetches & caches Taiwan Freeway Bureau's live official CCTV open data (`tisvcloud.freeway.gov.tw/history/motc20/CCTV.xml`,
+/// ~1,900+ live MJPEG cameras) so users get instant, working live video streams instead of 404 web pages!
+public actor LiveFreewayCctvCatalog {
+    public static let shared = LiveFreewayCctvCatalog()
+
+    private struct RawEntry: Sendable {
+        let id: String
+        let roadName: String
+        let locationMile: String
+        let roadDirection: String
+        let descriptionText: String
+        let streamURL: URL
+        let latitude: Double
+        let longitude: Double
+    }
+
+    private var cachedEntries: [RawEntry] = []
+    private var lastFetchDate: Date?
+
+    public func nearbyStations(
+        near center: CLLocationCoordinate2D,
+        radiusMeters: Double = 25_000,
+        limit: Int = 35
+    ) async throws -> [NKLiveCctvStation] {
+        let entries = try await loadCatalogIfNeeded()
+        let cosLat = cos(center.latitude * .pi / 180.0)
+        var scored: [(RawEntry, Double)] = []
+        scored.reserveCapacity(entries.count)
+        for e in entries {
+            let dx = (e.longitude - center.longitude) * 111_320.0 * cosLat
+            let dy = (e.latitude - center.latitude) * 111_132.0
+            let dist = hypot(dx, dy)
+            scored.append((e, dist))
+        }
+        scored.sort { $0.1 < $1.1 }
+
+        let withinRadius = scored.filter { $0.1 <= radiusMeters }
+        let picked = (withinRadius.count >= 5 ? withinRadius : Array(scored.prefix(limit))).prefix(limit)
+        return picked.map { (e, d) in
+            NKLiveCctvStation(
+                id: e.id,
+                roadName: e.roadName,
+                locationMile: e.locationMile,
+                roadDirection: e.roadDirection,
+                descriptionText: e.descriptionText,
+                streamURL: e.streamURL,
+                latitude: e.latitude,
+                longitude: e.longitude,
+                distanceMeters: d
+            )
+        }
+    }
+
+    public func invalidateCache() {
+        cachedEntries = []
+        lastFetchDate = nil
+    }
+
+    private func loadCatalogIfNeeded() async throws -> [RawEntry] {
+        if !cachedEntries.isEmpty,
+           let last = lastFetchDate,
+           Date().timeIntervalSince(last) < 6 * 3600 {
+            return cachedEntries
+        }
+        guard let url = URL(string: "https://tisvcloud.freeway.gov.tw/history/motc20/CCTV.xml") else {
+            return []
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12.0
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: req)
+        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+            throw NSError(domain: "NKCctv", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "高公局 CCTV 清單回應錯誤 (\(http.statusCode))"])
+        }
+        let parsed = Self.parseCctvXML(data: data)
+        if !parsed.isEmpty {
+            cachedEntries = parsed
+            lastFetchDate = Date()
+        }
+        return parsed
+    }
+
+    private static func parseCctvXML(data: Data) -> [RawEntry] {
+        final class ParserDelegate: NSObject, XMLParserDelegate {
+            var results: [RawEntry] = []
+            private var inCCTV = false
+            private var currentElement = ""
+            private var buffer = ""
+            private var id = ""
+            private var roadName = ""
+            private var locationMile = ""
+            private var roadDirection = ""
+            private var desc = ""
+            private var secStart = ""
+            private var secEnd = ""
+            private var streamURLStr = ""
+            private var latStr = ""
+            private var lonStr = ""
+
+            func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+                currentElement = elementName
+                buffer = ""
+                if elementName == "CCTV" {
+                    inCCTV = true
+                    id = ""; roadName = ""; locationMile = ""; roadDirection = ""
+                    desc = ""; secStart = ""; secEnd = ""; streamURLStr = ""; latStr = ""; lonStr = ""
+                }
+            }
+
+            func parser(_ parser: XMLParser, foundCharacters string: String) {
+                if inCCTV { buffer.append(string) }
+            }
+
+            func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+                guard inCCTV else { return }
+                let val = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
+                switch elementName {
+                case "CCTVID": id = val
+                case "RoadName": roadName = val
+                case "LocationMile": locationMile = val
+                case "RoadDirection": roadDirection = val
+                case "SurveillanceDescription": desc = val
+                case "Start": secStart = val
+                case "End": secEnd = val
+                case "VideoStreamURL": streamURLStr = val
+                case "PositionLat": latStr = val
+                case "PositionLon": lonStr = val
+                case "CCTV":
+                    inCCTV = false
+                    var cleanedURLStr = streamURLStr
+                    if cleanedURLStr.hasPrefix("http://") {
+                        cleanedURLStr = "https://" + cleanedURLStr.dropFirst("http://".count)
+                    }
+                    if let lat = Double(latStr), let lon = Double(lonStr),
+                       lat > 20.0 && lat < 27.0 && lon > 118.0 && lon < 124.0,
+                       let u = URL(string: cleanedURLStr) {
+                        let sectionLabel: String = {
+                            if !desc.isEmpty { return desc }
+                            if !secStart.isEmpty && !secEnd.isEmpty { return "\(secStart)→\(secEnd)" }
+                            return secStart.isEmpty ? secEnd : secStart
+                        }()
+                        results.append(RawEntry(
+                            id: id.isEmpty ? cleanedURLStr : id,
+                            roadName: roadName,
+                            locationMile: locationMile,
+                            roadDirection: roadDirection,
+                            descriptionText: sectionLabel,
+                            streamURL: u,
+                            latitude: lat,
+                            longitude: lon
+                        ))
+                    }
+                default: break
+                }
+                buffer = ""
+            }
+        }
+
+        let delegate = ParserDelegate()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        parser.parse()
+        return delegate.results
+    }
+}

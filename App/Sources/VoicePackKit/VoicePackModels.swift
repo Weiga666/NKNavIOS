@@ -106,7 +106,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
     /// Bug #63 Helper: True while speaking a `POST_MANEUVER` (P4) navigation announcement so post-turn cameras wait cleanly.
     public var isSpeakingNavigationPostManeuver: Bool {
-        (isPlayingQueue || speechSynthesizer.isSpeaking) && !activeIsSafetyAlert && activePriority == .p4PostManeuver
+        (isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil) && !activeIsSafetyAlert && activePriority == .p4PostManeuver
+    }
+
+    /// Bug #95 (v1.0.31) Helper: True while a speed camera / enforcement voice alert is actively playing so the P0
+    /// overspeed beep waits cleanly until the camera announcement finishes or gets interrupted!
+    public var isSpeakingSafetyAlert: Bool {
+        (isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil) && activeIsSafetyAlert
     }
 
     /// Req #51 (v1.0.24): True while any navigation or safety utterance is actively speaking or queued.
@@ -133,6 +139,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var chimePlayer: AVAudioPlayer?
     @ObservationIgnored private var overspeedAlarmPlayer: AVAudioPlayer?
     @ObservationIgnored private var speechSynthesizer = AVSpeechSynthesizer()
+    @ObservationIgnored private var ttsRenderSynthesizer = AVSpeechSynthesizer()
+    @ObservationIgnored private var currentSpeechPauseAfterSec: Double = 0.0
     @ObservationIgnored private var queueRunnerTask: Task<Void, Never>?
     @ObservationIgnored private var utteranceWatchdogTask: Task<Void, Never>?
     @ObservationIgnored private var deactivateSessionTask: Task<Void, Never>?
@@ -742,6 +750,23 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let targetVol = Float(voiceLoudnessBoost ? max(clampedVol, pow(clampedVol, 0.55)) : clampedVol)
         switch nextItem {
         case .speech(let phrase, let pauseAfterSec):
+            // Bug #100 (v1.0.31): Synthesize zh-TW TTS into PCM buffers via `AVSpeechSynthesizer.write`,
+            // apply genuine +8~+12 dB RMS loudness boost with soft-clipping limiter, and play through
+            // full-headroom `AVAudioPlayer` so 100% volume is unmistakably loud over wind/helmet/music!
+            if let boostedWav = await synthesizeBoostedSpeechWav(phrase: phrase),
+               !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted,
+               let player = try? AVAudioPlayer(data: boostedWav) {
+                player.delegate = self
+                player.volume = targetVol
+                currentSpeechPauseAfterSec = pauseAfterSec
+                currentItemStartedAt = Date().timeIntervalSince1970
+                currentItemEstimatedDuration = max(0.45, player.duration + pauseAfterSec)
+                activePlayer = player
+                player.play()
+                return
+            }
+            guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
+            currentSpeechPauseAfterSec = 0.0
             speakPhraseWithRecovery(
                 phrase: phrase,
                 pauseAfterSec: pauseAfterSec,
@@ -752,6 +777,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             return
 
         case .customFile(let customURL):
+            currentSpeechPauseAfterSec = 0.0
             if let player = try? AVAudioPlayer(contentsOf: customURL) {
                 player.delegate = self
                 player.volume = targetVol
@@ -763,6 +789,154 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             }
             await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
         }
+    }
+
+    /// Bug #100 (v1.0.31): Prefers the highest-quality installed `zh-TW` voice (Premium / Enhanced Meijia over tinny compact).
+    private static func bestZhTWVoice() -> AVSpeechSynthesisVoice? {
+        let candidates = AVSpeechSynthesisVoice.speechVoices().filter {
+            $0.language.lowercased().hasPrefix("zh-tw")
+        }
+        if let best = candidates.max(by: { $0.quality.rawValue < $1.quality.rawValue }) {
+            return best
+        }
+        return AVSpeechSynthesisVoice(language: "zh-TW")
+    }
+
+    /// Bug #100 (v1.0.31): Renders `AVSpeechUtterance` offscreen via Apple's documented `write(_:toBufferCallback:)`,
+    /// RMS-normalizes + boosts loudness (+8 to +12 dB with smooth `tanh` soft-clipping so zero harsh clipping occurs),
+    /// and packs into a ready-to-play 16-bit mono WAV for full-power `AVAudioPlayer` playback!
+    private func synthesizeBoostedSpeechWav(phrase: String) async -> Data? {
+        let utterance = AVSpeechUtterance(string: phrase)
+        utterance.voice = Self.bestZhTWVoice()
+        utterance.rate = voiceLoudnessBoost ? 0.51 : 0.52
+        utterance.pitchMultiplier = 1.0
+        utterance.volume = 1.0
+
+        let boostEnabled = voiceLoudnessBoost
+        let pcmResult: (samples: [Float], sampleRate: Double)? = await withCheckedContinuation { continuation in
+            final class CaptureBox: @unchecked Sendable {
+                let lock = NSLock()
+                var synth: AVSpeechSynthesizer?
+                var samples: [Float] = []
+                var sampleRate: Double = 22_050.0
+                var finished: Bool = false
+                var continuation: CheckedContinuation<(samples: [Float], sampleRate: Double)?, Never>?
+                init(_ cont: CheckedContinuation<(samples: [Float], sampleRate: Double)?, Never>, synth: AVSpeechSynthesizer) {
+                    self.continuation = cont
+                    self.synth = synth
+                }
+                func finish(_ val: (samples: [Float], sampleRate: Double)?) {
+                    lock.lock()
+                    guard !finished else { lock.unlock(); return }
+                    finished = true
+                    let c = continuation
+                    continuation = nil
+                    synth = nil
+                    lock.unlock()
+                    c?.resume(returning: val)
+                }
+            }
+            let localSynth = AVSpeechSynthesizer()
+            let box = CaptureBox(continuation, synth: localSynth)
+
+            // Safety timeout (1.5s) so a slow/unavailable offline voice asset falls back immediately to direct speak()
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1.5) {
+                box.lock.lock()
+                let hasSamples = !box.samples.isEmpty
+                let collected = box.samples
+                let sr = box.sampleRate
+                box.lock.unlock()
+                box.finish(hasSamples ? (collected, sr) : nil)
+            }
+
+            localSynth.write(utterance) { buffer in
+                guard let pcm = buffer as? AVAudioPCMBuffer else { return }
+                let count = Int(pcm.frameLength)
+                if count == 0 {
+                    box.lock.lock()
+                    let collected = box.samples
+                    let sr = box.sampleRate
+                    box.lock.unlock()
+                    box.finish(collected.isEmpty ? nil : (collected, sr))
+                    return
+                }
+                let sr = pcm.format.sampleRate
+                var chunk = [Float]()
+                chunk.reserveCapacity(count)
+                if let fData = pcm.floatChannelData?[0] {
+                    for i in 0..<count { chunk.append(fData[i]) }
+                } else if let i16Data = pcm.int16ChannelData?[0] {
+                    let inv: Float = 1.0 / 32768.0
+                    for i in 0..<count { chunk.append(Float(i16Data[i]) * inv) }
+                } else if let i32Data = pcm.int32ChannelData?[0] {
+                    let inv: Float = 1.0 / 2147483648.0
+                    for i in 0..<count { chunk.append(Float(i32Data[i]) * inv) }
+                }
+                if !chunk.isEmpty {
+                    box.lock.lock()
+                    if sr > 0 { box.sampleRate = sr }
+                    box.samples.append(contentsOf: chunk)
+                    box.lock.unlock()
+                }
+            }
+        }
+
+        guard let (rawSamples, sr) = pcmResult, rawSamples.count > 128 else {
+            return nil
+        }
+        return Self.encodeLoudnessBoostedWav(samples: rawSamples, sampleRate: sr, highBoost: boostEnabled)
+    }
+
+    private static func encodeLoudnessBoostedWav(samples: [Float], sampleRate: Double, highBoost: Bool) -> Data {
+        // Compute active speech RMS (ignoring leading/trailing silence < 0.005)
+        var sumSq: Double = 0.0
+        var activeCount: Int = 0
+        for s in samples {
+            let a = Double(Swift.abs(s))
+            if a > 0.005 {
+                sumSq += a * a
+                activeCount += 1
+            }
+        }
+        let rms = activeCount > 0 ? sqrt(sumSq / Double(activeCount)) : 0.08
+        // Target broadcast navigation speech loudness: -9 dBFS RMS (boost) vs -13 dBFS RMS (normal),
+        // giving a real +8 to +13 dB loudness lift over iOS default compact TTS (-22 LUFS)!
+        let targetRMS: Double = highBoost ? 0.34 : 0.22
+        let gain = Float(min(highBoost ? 5.5 : 3.2, max(1.2, targetRMS / max(0.018, rms))))
+
+        let sampleCount = samples.count
+        let srU32 = UInt32(max(8_000, Int(sampleRate.rounded())))
+        let dataBytes = UInt32(sampleCount * 2)
+        let riffSize = 36 + dataBytes
+
+        var header = Data(capacity: 44 + Int(dataBytes))
+        header.append("RIFF".data(using: .ascii)!)
+        withUnsafeBytes(of: riffSize.littleEndian) { header.append(contentsOf: $0) }
+        header.append("WAVEfmt ".data(using: .ascii)!)
+        withUnsafeBytes(of: UInt32(16).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(1).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(1).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: srU32.littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: (srU32 * 2).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(2).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(16).littleEndian) { header.append(contentsOf: $0) }
+        header.append("data".data(using: .ascii)!)
+        withUnsafeBytes(of: dataBytes.littleEndian) { header.append(contentsOf: $0) }
+
+        var pcm = [Int16](repeating: 0, count: sampleCount)
+        for i in 0..<sampleCount {
+            // Smooth tanh soft-clipping limiter keeps peaks warm & completely free of harsh digital crackle
+            let driven = samples[i] * gain
+            let limited = tanh(driven * 1.05) * 0.96
+            pcm[i] = Int16(max(-32767.0, min(32767.0, (limited * 32767.0).rounded())))
+        }
+        pcm.withUnsafeBufferPointer { buf in
+            header.append(UnsafeBufferPointer(
+                start: UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: UInt8.self),
+                count: Int(dataBytes)
+            ))
+        }
+        return header
     }
 
     nonisolated public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -781,8 +955,15 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 self.scheduleDeactivateAudioSessionIfIdle()
                 return
             }
+            let pauseSec = self.currentSpeechPauseAfterSec
+            self.currentSpeechPauseAfterSec = 0.0
+            let expectedEpoch = self.playbackEpoch
+            if pauseSec > 0.01 && self.isPlayingQueue && !self.promptQueue.isEmpty {
+                try? await Task.sleep(nanoseconds: UInt64(pauseSec * 1_000_000_000))
+                guard expectedEpoch == self.playbackEpoch, !self.isMuted else { return }
+            }
             if self.isPlayingQueue {
-                await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: self.playbackEpoch)
+                await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
             } else {
                 self.scheduleDeactivateAudioSessionIfIdle()
             }
@@ -800,7 +981,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     ) {
         guard expectedEpoch == playbackEpoch else { return }
         let utterance = AVSpeechUtterance(string: phrase)
-        utterance.voice = AVSpeechSynthesisVoice(language: "zh-TW")
+        utterance.voice = Self.bestZhTWVoice()
         utterance.rate = voiceLoudnessBoost ? 0.50 : 0.52
         utterance.pitchMultiplier = 1.0
         utterance.volume = targetVol
@@ -901,18 +1082,21 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         deactivateSessionTask = nil
         let session = AVAudioSession.sharedInstance()
         if lastAppliedMixMode != musicMixMode {
+            // Bug #100 (v1.0.31): Avoid `.voicePrompt` mode which applies iOS's lower voice-prompt ceiling
+            // on speaker & Bluetooth headsets! Use `.default` (full 0 dBFS media headroom) with `.duckOthers`
+            // so boosted navigation audio plays at genuine full speaker/helmet loudness!
             let mode: AVAudioSession.Mode
             let options: AVAudioSession.CategoryOptions
             switch musicMixMode {
             case .duckMusic:
-                mode = .voicePrompt
-                options = [.duckOthers, .allowBluetoothA2DP]
+                mode = .default
+                options = [.duckOthers, .allowBluetoothA2DP, .allowAirPlay]
             case .mixWithMusic:
-                mode = voiceLoudnessBoost ? .voicePrompt : .default
-                options = voiceLoudnessBoost ? [.duckOthers, .allowBluetoothA2DP] : [.mixWithOthers, .allowBluetoothA2DP]
+                mode = .default
+                options = [.mixWithOthers, .allowBluetoothA2DP, .allowAirPlay]
             case .pauseSpokenAudio:
                 mode = .spokenAudio
-                options = [.interruptSpokenAudioAndMixWithOthers, .allowBluetoothA2DP]
+                options = [.interruptSpokenAudioAndMixWithOthers, .allowBluetoothA2DP, .allowAirPlay]
             }
             try? session.setCategory(.playback, mode: mode, options: options)
             lastAppliedMixMode = musicMixMode
