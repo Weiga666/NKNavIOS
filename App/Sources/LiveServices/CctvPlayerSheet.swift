@@ -48,7 +48,7 @@ public struct CctvPlayerSheet: View {
                                     .font(.headline)
                                     .lineLimit(2)
                                 Text(String(
-                                    format: theme.isEnglishUI ? "%.1f km away • %@" : "距目前位置 %.1f km • %@",
+                                    format: theme.tr("距目前位置 %.1f km • %@", "%.1f km away • %@", "現在地から %.1f km • %@"),
                                     st.distanceMeters / 1000.0,
                                     st.id
                                 ))
@@ -179,7 +179,7 @@ public struct CctvPlayerSheet: View {
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
                                     Text(String(
-                                        format: theme.isEnglishUI ? "%.1f km • %@" : "距 %.1f km • %@",
+                                        format: theme.tr("距 %.1f km • %@", "%.1f km • %@", "約 %.1f km • %@"),
                                         st.distanceMeters / 1000.0,
                                         st.id
                                     ))
@@ -250,7 +250,8 @@ public struct CctvPlayerSheet: View {
         } catch {
             catalogErrorMessage = theme.tr(
                 "無法連線至高公局 CCTV 開放資料：\(error.localizedDescription)",
-                "Failed to load CCTV open data: \(error.localizedDescription)"
+                "Failed to load CCTV open data: \(error.localizedDescription)",
+                "高速道路CCTVデータの読み込みに失敗しました：\(error.localizedDescription)"
             )
         }
         isLoadingCatalog = false

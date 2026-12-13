@@ -50,7 +50,7 @@ public struct SettingsAndThemeSheetView: View {
                             }
                         }
                         .pickerStyle(.segmented)
-                        .frame(maxWidth: 190)
+                        .frame(maxWidth: 245)
                     }
 
                     HStack {
@@ -66,7 +66,7 @@ public struct SettingsAndThemeSheetView: View {
                             }
                         }
                         .pickerStyle(.segmented)
-                        .frame(maxWidth: 190)
+                        .frame(maxWidth: 245)
                     }
                 }
 
@@ -92,7 +92,8 @@ public struct SettingsAndThemeSheetView: View {
                             subtitle: theme.enableVoiceGuidance
                                 ? theme.tr(
                                     "語音：\(audio.voiceLanguage.nativeLabel) • \(NKVoiceSlotCatalog.allSlots.count) 槽位自訂與藍牙延遲",
-                                    "Voice: \(audio.voiceLanguage.nativeLabel) • \(NKVoiceSlotCatalog.allSlots.count) customizable slots & BT lead-in"
+                                    "Voice: \(audio.voiceLanguage.nativeLabel) • \(NKVoiceSlotCatalog.allSlots.count) customizable slots & BT lead-in",
+                                    "音声：\(audio.voiceLanguage.nativeLabel) • \(NKVoiceSlotCatalog.allSlots.count)スロット＆Bluetooth調整"
                                 )
                                 : theme.tr("語音播報已靜音", "Voice guidance muted")
                         )
@@ -188,10 +189,14 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.32"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "34"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.33"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "35"
                             Text(versionTapCount > 0
-                                 ? theme.tr("v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次", "v\(ver) (\(bld)) • \(5 - versionTapCount) more taps")
+                                 ? theme.tr(
+                                     "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
+                                     "v\(ver) (\(bld)) • \(5 - versionTapCount) more taps",
+                                     "v\(ver) (\(bld)) • あと \(5 - versionTapCount) 回タップ"
+                                 )
                                  : "v\(ver) (Build \(bld))")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
@@ -214,9 +219,17 @@ public struct SettingsAndThemeSheetView: View {
     private var mapStatusSubtitle: String {
         switch mapManager.state {
         case .ready(let info):
-            return theme.tr("圖資 \(info.mapVersion) 已就緒 • .nkbak 本機備份", "Map \(info.mapVersion) ready • .nkbak local backup")
+            return theme.tr(
+                "圖資 \(info.mapVersion) 已就緒 • .nkbak 本機備份",
+                "Map \(info.mapVersion) ready • .nkbak local backup",
+                "地図 \(info.mapVersion) 準備完了 • .nkbak バックアップ"
+            )
         case .extracting(let p, _):
-            return theme.tr("圖資匯入中 (\(Int(p * 100))%)", "Importing map (\(Int(p * 100))%)")
+            return theme.tr(
+                "圖資匯入中 (\(Int(p * 100))%)",
+                "Importing map (\(Int(p * 100))%)",
+                "地図を読み込み中 (\(Int(p * 100))%)"
+            )
         case .mounting:
             return theme.tr("正在掛載本機圖資...", "Mounting offline map...")
         case .notInstalled:
@@ -327,7 +340,7 @@ private struct VoiceSettingsContainerView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(maxWidth: 190)
+                    .frame(maxWidth: 245)
                 }
 
                 // Bug #50 Fix: User-selectable music mixing behavior & uniform navigation voice volume
@@ -364,6 +377,10 @@ private struct VoiceSettingsContainerView: View {
                 }
                 Toggle(isOn: $theme.enableRerouteVoicePrompt) {
                     Label(theme.tr("偏離時播報「重新規劃路線」語音", "Announce \"Recalculating\" When Off-Route"), systemImage: "arrow.triangle.branch")
+                        .font(.caption.bold())
+                }
+                Toggle(isOn: $audio.enableEasterEggVoices) {
+                    Label(theme.tr("彩蛋語音（ずんだもん口調／VOICEVOX 音檔）", "Easter Egg Voices (Zundamon / VOICEVOX)"), systemImage: "sparkles")
                         .font(.caption.bold())
                 }
             }
@@ -405,7 +422,11 @@ private struct ThemeAppearanceSubView: View {
                 ), supportsOpacity: false)
 
                 VStack(alignment: .leading) {
-                    Text(theme.tr("玻璃通透濃度：\(Int(theme.glassOpacity * 100))%", "Glass Opacity: \(Int(theme.glassOpacity * 100))%"))
+                    Text(theme.tr(
+                        "玻璃通透濃度：\(Int(theme.glassOpacity * 100))%",
+                        "Glass Opacity: \(Int(theme.glassOpacity * 100))%",
+                        "ガラス透明度：\(Int(theme.glassOpacity * 100))%"
+                    ))
                         .font(.caption)
                     Slider(value: $theme.glassOpacity, in: 0.25...0.92)
                 }
@@ -584,7 +605,11 @@ private struct MapAndBackupSubView: View {
                     LabeledContent(theme.tr("離線路況廊道", "Traffic Corridors"), value: "\(info.trafficCorridors.formatted())")
                 case .extracting(let prog, let entry):
                     ProgressView(value: prog) {
-                        Text(theme.tr("解壓匯入中 (\(Int(prog * 100))%)：\(entry)", "Extracting (\(Int(prog * 100))%): \(entry)"))
+                        Text(theme.tr(
+                            "解壓匯入中 (\(Int(prog * 100))%)：\(entry)",
+                            "Extracting (\(Int(prog * 100))%): \(entry)",
+                            "展開・読込中 (\(Int(prog * 100))%)：\(entry)"
+                        ))
                             .font(.caption)
                     }
                 case .mounting:
@@ -634,7 +659,11 @@ private struct MapAndBackupSubView: View {
 
                 if let url = exportedBackupURL {
                     ShareLink(item: url) {
-                        Label(theme.tr("分享／儲存 \(url.lastPathComponent)", "Share / Save \(url.lastPathComponent)"), systemImage: "square.and.arrow.up")
+                        Label(theme.tr(
+                            "分享／儲存 \(url.lastPathComponent)",
+                            "Share / Save \(url.lastPathComponent)",
+                            "\(url.lastPathComponent) を共有・保存"
+                        ), systemImage: "square.and.arrow.up")
                     }
                 }
 

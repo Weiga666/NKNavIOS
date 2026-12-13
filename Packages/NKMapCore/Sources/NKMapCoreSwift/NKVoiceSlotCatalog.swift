@@ -1,9 +1,10 @@
 import Foundation
 
-/// Req #74 (v1.0.32): Independent Navigation Voice Language (configurable separately from UI language!).
+/// Req #74 & #75 (v1.0.32–v1.0.33): Independent Navigation Voice Language (configurable separately from UI language!).
 public enum NKVoiceLanguage: String, CaseIterable, Codable, Sendable, Identifiable {
     case traditionalChinese = "zh-TW"
     case english = "en-US"
+    case japanese = "ja-JP"
 
     public var id: String { rawValue }
 
@@ -13,18 +14,20 @@ public enum NKVoiceLanguage: String, CaseIterable, Codable, Sendable, Identifiab
         switch self {
         case .traditionalChinese: return "繁體中文"
         case .english: return "English"
+        case .japanese: return "日本語"
         }
     }
 }
 
 /// Categories for the Custom Voice Pack Studio (`VoicePackKit`).
-/// Default voice uses native zh-TW or en-US TTS for every slot; once the user records or imports an audio file
-/// for a slot, `AudioPromptManager` seamlessly plays the custom clip instead of TTS for that slot.
+/// Default voice uses native zh-TW, en-US, or ja-JP TTS for every slot; once the user records or imports an audio file
+/// (such as VOICEVOX ずんだもん WAV clips) for a slot, `AudioPromptManager` seamlessly plays the custom clip instead.
 public enum NKVoiceCategory: String, Sendable, CaseIterable, Codable {
     case turnAndLane = "轉彎與車道指引"
     case rampAndTunnel = "高架、匝道與圓環"
     case speedAndCamera = "測速與執法警示"
     case sessionStatus = "路線狀態與行程事件"
+    case easterEgg = "彩蛋語音（ずんだもん）"
 }
 
 public struct NKVoiceSlot: Identifiable, Sendable, Codable, Hashable {
@@ -42,6 +45,9 @@ public struct NKVoiceSlot: Identifiable, Sendable, Codable, Hashable {
         case .english:
             let en = NKVoiceSlotCatalog.defaultText(for: id, language: .english)
             return en.isEmpty ? teleprompterLine : en
+        case .japanese:
+            let ja = NKVoiceSlotCatalog.defaultText(for: id, language: .japanese)
+            return ja.isEmpty ? teleprompterLine : ja
         }
     }
 }
@@ -145,7 +151,17 @@ public enum NKVoiceSlotCatalog {
         .init(id: 800304, slotNumber: 72, category: .sessionStatus, title: "目的地就在前方",        teleprompterLine: "目的地就在前方", fallbackVawFile: nil),
         .init(id: 900016, slotNumber: 73, category: .sessionStatus, title: "已抵達目的地",          teleprompterLine: "已抵達目的地", fallbackVawFile: nil),
         .init(id: 900070, slotNumber: 74, category: .sessionStatus, title: "導航模擬開始",          teleprompterLine: "導航模擬開始", fallbackVawFile: nil),
-        .init(id: 900071, slotNumber: 75, category: .sessionStatus, title: "導航模擬結束",          teleprompterLine: "導航模擬結束", fallbackVawFile: nil)
+        .init(id: 900071, slotNumber: 75, category: .sessionStatus, title: "導航模擬結束",          teleprompterLine: "導航模擬結束", fallbackVawFile: nil),
+
+        // 5. 彩蛋語音（Req #76 — 內建ずんだもん「〜なのだ！」台詞，支援直接匯入 VOICEVOX WAV/MP3/M4A）(8 句)
+        .init(id: 990001, slotNumber: 76, category: .easterEgg, title: "彩蛋：啟程元氣應援",      teleprompterLine: "出發囉！祝你行車平安順利！", fallbackVawFile: nil),
+        .init(id: 990002, slotNumber: 77, category: .easterEgg, title: "彩蛋：抵達歡呼慶祝",      teleprompterLine: "順利抵達目的地囉，辛苦了！", fallbackVawFile: nil),
+        .init(id: 990003, slotNumber: 78, category: .easterEgg, title: "彩蛋：安全通過測速",      teleprompterLine: "安全通過測速照相，太棒了！", fallbackVawFile: nil),
+        .init(id: 990004, slotNumber: 79, category: .easterEgg, title: "彩蛋：超速可愛吐槽",      teleprompterLine: "開太快囉，稍微放慢速度吧！", fallbackVawFile: nil),
+        .init(id: 990005, slotNumber: 80, category: .easterEgg, title: "彩蛋：連開一小時休息",    teleprompterLine: "已經連續行駛一小時了，找個地方休息一下吧！", fallbackVawFile: nil),
+        .init(id: 990006, slotNumber: 81, category: .easterEgg, title: "彩蛋：偏航重算打氣",      teleprompterLine: "換條路走嗎？馬上幫你重新規劃！", fallbackVawFile: nil),
+        .init(id: 990007, slotNumber: 82, category: .easterEgg, title: "彩蛋：停車位置記憶",      teleprompterLine: "停車位置已經牢牢記住囉！", fallbackVawFile: nil),
+        .init(id: 990008, slotNumber: 83, category: .easterEgg, title: "彩蛋：目的地下雨提醒",    teleprompterLine: "目的地降雨機率偏高，記得帶傘或雨衣喔！", fallbackVawFile: nil)
     ]
 
     private static let slotMap: [UInt32: NKVoiceSlot] = Dictionary(uniqueKeysWithValues: allSlots.map { ($0.id, $0) })
@@ -252,15 +268,145 @@ public enum NKVoiceSlotCatalog {
         900016: "you have arrived at your destination",
         900039: "please turn on your headlights",
         900070: "simulation started",
-        900071: "simulation ended"
+        900071: "simulation ended",
+        // Easter Eggs (Req #76)
+        990001: "Let's roll! Drive safe out there!",
+        990002: "We made it! Awesome driving!",
+        990003: "Cleared the speed camera safely! Nice job!",
+        990004: "Whoa, too fast! Ease off the throttle!",
+        990005: "You've been driving for an hour! Time for a quick break!",
+        990006: "Taking a detour? Recalculating a new route right away!",
+        990007: "Parking spot saved! I've got it locked in!",
+        990008: "Rain is likely at your destination! Don't forget rain gear!"
     ]
 
-    /// Default TTS text for any semantic slot ID in Traditional Chinese (`zh-TW`) or English (`en-US`).
+    private static let japaneseTextMap: [UInt32: String] = [
+        // Distances
+        300210: "100メートル先",
+        300215: "150メートル先",
+        300220: "200メートル先",
+        300300: "300メートル先",
+        300400: "400メートル先",
+        300500: "500メートル先",
+        300600: "600メートル先",
+        300700: "700メートル先",
+        300800: "800メートル先",
+        300900: "900メートル先",
+        301000: "1キロ先",
+        301500: "1.5キロ先",
+        302000: "2キロ先",
+        // Prefixes & connectors
+        800111: "次の信号を",
+        800112: "次の信号を通過し、2つ目の信号を",
+        800113: "信号の次の交差点を",
+        800114: "前方の交差点を",
+        800115: "前方",
+        800116: "その先",
+        800117: "このまま",
+        // Turns & lanes
+        900002: "左折です",
+        900001: "右折です",
+        900007: "斜め左方向です",
+        900004: "斜め右方向です",
+        900009: "左後方へ曲がります",
+        900006: "右後方へ曲がります",
+        400300: "Uターンです",
+        900050: "二段階左折です",
+        900003: "そのまま直進してください",
+        400200: "左側車線を走行してください",
+        400100: "右側車線を走行してください",
+        800201: "一番左の車線を走行してください",
+        800202: "左側2車線を走行してください",
+        800203: "一番右の車線を走行してください",
+        800204: "右側2車線を走行してください",
+        800205: "中央車線を走行してください",
+        800206: "中央2車線を走行してください",
+        // Ramps, highways, tunnels, roundabouts
+        500101: "高架道路に入ります",
+        500511: "右方向からランプへ進みます",
+        500522: "左方向からランプへ進みます",
+        500526: "右折してランプへ進みます",
+        500525: "左折してランプへ進みます",
+        500502: "右方向、出口ランプへ進みます",
+        500503: "自動車専用道路に入ります",
+        500501: "高速道路に入ります",
+        500500: "高速道路を降ります",
+        500518: "左方向から高速道路を降ります",
+        500519: "右方向から高速道路を降ります",
+        500529: "左方向から自動車専用道路に入ります",
+        500530: "右方向から自動車専用道路に入ります",
+        500533: "左方向から高速道路に入ります",
+        500534: "右方向から高速道路に入ります",
+        500540: "自動車専用道路を降ります",
+        500541: "左方向から自動車専用道路を降ります",
+        500542: "右方向から自動車専用道路を降ります",
+        400201: "左方向へ進みます",
+        400101: "右方向へ進みます",
+        500504: "本線車道に入ります",
+        500505: "側道・緩速車道に入ります",
+        500300: "トンネルに入ります",
+        500201: "地下道に入ります",
+        200009: "ロータリーに入ります",
+        200010: "ロータリーを出ます",
+        // Cameras & speed enforcement
+        700800: "固定式オービスがあります",
+        700804: "区間速度取締りがあります",
+        700803: "信号無視兼速度取締機があります",
+        700805: "信号無視取締機があります",
+        700806: "AI自動取締りがあります",
+        700801: "移動式オービス取締り多発エリアです",
+        700010: "制限速度は15キロです",
+        700020: "制限速度は20キロです",
+        700030: "制限速度は30キロです",
+        700040: "制限速度は40キロです",
+        700050: "制限速度は50キロです",
+        700060: "制限速度は60キロです",
+        700070: "制限速度は70キロです",
+        700080: "制限速度は80キロです",
+        700090: "制限速度は90キロです",
+        700100: "制限速度は100キロです",
+        700110: "制限速度は110キロです",
+        700006: "速度を落としてください",
+        800401: "区間速度取締りに入ります",
+        800402: "まもなく区間速度取締りの終点です",
+        800403: "区間速度取締り終了です",
+        800404: "速度超過中です、推奨速度は",
+        // Session events
+        700007: "安全運転でお進みください",
+        900013: "ルートを外れました、再探索します",
+        900018: "経由地に到着しました",
+        800301: "目的地に到着します",
+        800302: "目的地は左側です",
+        800303: "目的地は右側です",
+        800304: "目的地は前方です",
+        900016: "目的地に到着しました",
+        900039: "ヘッドライトを点灯してください",
+        900070: "シミュレーションを開始します",
+        900071: "シミュレーションを終了しました",
+        // Easter Eggs — Zundamon VOICEVOX-ready scripts (Req #76)
+        990001: "出発するのだ！安全運転で行くのだ！",
+        990002: "目的地に到着したのだ！運転お疲れさまなのだ！",
+        990003: "オービスを安全に通過したのだ！さすがなのだ！",
+        990004: "スピード出しすぎなのだ！ちょっと減速するのだ！",
+        990005: "もう1時間走ったのだ！そろそろ休憩するのだ！",
+        990006: "道を変えたのだ？すぐに新しいルートを探すのだ！",
+        990007: "駐車場所をバッチリ覚えたのだ！安心して行ってくるのだ！",
+        990008: "目的地は雨かもしれないのだ！傘やカッパを忘れないのだ！"
+    ]
+
+    /// Default TTS text for any semantic slot ID in Traditional Chinese (`zh-TW`), English (`en-US`), or Japanese (`ja-JP`).
     public static func defaultText(for slotID: UInt32, language: NKVoiceLanguage = .traditionalChinese) -> String {
-        if language == .english {
+        switch language {
+        case .english:
             if let en = englishTextMap[slotID] {
                 return en
             }
+        case .japanese:
+            if let ja = japaneseTextMap[slotID] {
+                return ja
+            }
+        case .traditionalChinese:
+            break
         }
         if let slot = slotMap[slotID] {
             return slot.teleprompterLine
@@ -291,24 +437,44 @@ public enum NKVoiceSlotCatalog {
         }
     }
 
-    /// Translates official Taiwan AI Tech Enforcement item labels decoded from `net.camera` into English.
+    /// Translates official Taiwan AI Tech Enforcement item labels decoded from `net.camera` into English or Japanese.
     public static func translateTechEnforcementItem(_ zhItem: String, to language: NKVoiceLanguage) -> String {
-        guard language == .english else { return zhItem }
         let trimmed = zhItem.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch trimmed {
-        case "闖紅燈": return "running a red light"
-        case "未依標誌標線號誌行駛": return "disobeying traffic signs or markings"
-        case "車輛未禮讓行人": return "failure to yield to pedestrians"
-        case "跨越雙白實線": return "crossing double solid white lines"
-        case "轉彎未依規定": return "improper turning"
-        case "機車未兩段式左轉": return "scooter two-stage left turn violation"
-        case "佔用機車停等區": return "occupying scooter waiting box"
-        case "未保持路口淨空": return "blocking the intersection"
-        case "違規迴轉": return "illegal U-turn"
-        case "噪音": return "vehicle noise enforcement"
-        case "跨越雙黃線": return "crossing double yellow lines"
-        case "跨越槽化線": return "crossing channelization markings"
-        default: return "automated traffic enforcement"
+        switch language {
+        case .traditionalChinese:
+            return zhItem
+        case .english:
+            switch trimmed {
+            case "闖紅燈": return "running a red light"
+            case "未依標誌標線號誌行駛": return "disobeying traffic signs or markings"
+            case "車輛未禮讓行人": return "failure to yield to pedestrians"
+            case "跨越雙白實線": return "crossing double solid white lines"
+            case "轉彎未依規定": return "improper turning"
+            case "機車未兩段式左轉": return "scooter two-stage left turn violation"
+            case "佔用機車停等區": return "occupying scooter waiting box"
+            case "未保持路口淨空": return "blocking the intersection"
+            case "違規迴轉": return "illegal U-turn"
+            case "噪音": return "vehicle noise enforcement"
+            case "跨越雙黃線": return "crossing double yellow lines"
+            case "跨越槽化線": return "crossing channelization markings"
+            default: return "automated traffic enforcement"
+            }
+        case .japanese:
+            switch trimmed {
+            case "闖紅燈": return "信号無視"
+            case "未依標誌標線號誌行駛": return "標識・標示違反"
+            case "車輛未禮讓行人": return "横断歩道歩行者妨害"
+            case "跨越雙白實線": return "車線変更禁止違反"
+            case "轉彎未依規定": return "右左折方法違反"
+            case "機車未兩段式左轉": return "原付二段階左折違反"
+            case "佔用機車停等區": return "二輪車待機ゾーン侵入"
+            case "未保持路口淨空": return "交差点内停車"
+            case "違規迴轉": return "転回禁止違反"
+            case "噪音": return "騒音取締り"
+            case "跨越雙黃線": return "はみ出し通行禁止違反"
+            case "跨越槽化線": return "ゼブラゾーン侵入"
+            default: return "AI自動取締り"
+            }
         }
     }
 

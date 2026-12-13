@@ -2,6 +2,9 @@ import SwiftUI
 import SwiftData
 import AVFoundation
 import UniformTypeIdentifiers
+#if canImport(UIKit)
+import UIKit
+#endif
 import NKMapCoreSwift
 
 /// Interactive 40-Slot 1-to-1 Voice Pack Teleprompter Recording & Import Studio (`VoicePackKit`).
@@ -152,7 +155,8 @@ public struct VoicePackStudioView: View {
                     .foregroundStyle(theme.routeGlowColor)
                 Text(theme.tr(
                     "藍牙耳機防吞字前導靜音：\(audioManager.bluetoothLeadInSilenceMs) ms",
-                    "BT Lead-in Silence: \(audioManager.bluetoothLeadInSilenceMs) ms"
+                    "BT Lead-in Silence: \(audioManager.bluetoothLeadInSilenceMs) ms",
+                    "Bluetooth頭切れ防止無音：\(audioManager.bluetoothLeadInSilenceMs) ms"
                 ))
                     .font(.caption.monospacedDigit())
                 Slider(
@@ -185,7 +189,8 @@ public struct VoicePackStudioView: View {
             HStack {
                 Text(theme.tr(
                     "第 \(activeTeleprompterSlot.slotNumber) / \(NKVoiceSlotCatalog.allSlots.count) 句 • \(activeTeleprompterSlot.title)",
-                    "Slot \(activeTeleprompterSlot.slotNumber) / \(NKVoiceSlotCatalog.allSlots.count) • \(activeTeleprompterSlot.title)"
+                    "Slot \(activeTeleprompterSlot.slotNumber) / \(NKVoiceSlotCatalog.allSlots.count) • \(activeTeleprompterSlot.title)",
+                    "スロット \(activeTeleprompterSlot.slotNumber) / \(NKVoiceSlotCatalog.allSlots.count) • \(activeTeleprompterSlot.title)"
                 ))
                     .font(.caption.bold())
                     .foregroundStyle(.secondary)
@@ -206,11 +211,36 @@ public struct VoicePackStudioView: View {
                 .multilineTextAlignment(.center)
                 .padding(.vertical, 6)
 
-            HStack(spacing: 12) {
+            if activeTeleprompterSlot.category == .easterEgg {
+                Text(theme.tr(
+                    "提示：點擊「複製台詞」貼入 VOICEVOX 產生ずんだもん WAV 檔後，點「匯入音檔」即可立即替換本句！",
+                    "Tip: Copy this script into VOICEVOX to render Zundamon WAV, then tap Import to bind it!",
+                    "ヒント：「台詞コピー」でVOICEVOXに貼り付けてずんだもんWAVを作成し、「音声読込」で即適用できます！"
+                ))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            HStack(spacing: 10) {
                 Button {
                     Task { await audioManager.previewDefaultGsdSlot(activeTeleprompterSlot.id) }
                 } label: {
                     Label(theme.tr("試聽預設 TTS", "Preview TTS"), systemImage: "speaker.wave.2.fill")
+                        .font(.caption.bold())
+                }
+                .buttonStyle(.bordered)
+
+                Button {
+                    #if canImport(UIKit)
+                    UIPasteboard.general.string = promptLine
+                    #endif
+                    statusBanner = theme.tr(
+                        "已複製台詞，可直接貼入 VOICEVOX 產生音檔！",
+                        "Script copied — paste into VOICEVOX to render audio!"
+                    )
+                } label: {
+                    Label(theme.tr("複製台詞", "Copy"), systemImage: "doc.on.doc")
                         .font(.caption.bold())
                 }
                 .buttonStyle(.bordered)
@@ -223,7 +253,7 @@ public struct VoicePackStudioView: View {
                         systemImage: isRecordingMic ? "stop.circle.fill" : "mic.circle.fill"
                     )
                     .font(.subheadline.bold())
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(isRecordingMic ? Color.red : theme.routeGlowColor, in: Capsule())
                     .foregroundStyle(isRecordingMic ? .white : .black)
@@ -257,13 +287,37 @@ public struct VoicePackStudioView: View {
     }
 
     private var categoryPicker: some View {
-        Picker(theme.tr("分類", "Category"), selection: $selectedCategory) {
-            ForEach(NKVoiceCategory.allCases, id: \.self) { cat in
-                Text(cat.localizedName(theme.appLanguage)).tag(cat)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(NKVoiceCategory.allCases, id: \.self) { cat in
+                    let isSelected = (selectedCategory == cat)
+                    Button {
+                        selectedCategory = cat
+                        if let first = NKVoiceSlotCatalog.allSlots.first(where: { $0.category == cat }) {
+                            activeTeleprompterSlot = first
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if cat == .easterEgg {
+                                Image(systemName: "sparkles")
+                                    .font(.caption2.bold())
+                            }
+                            Text(cat.localizedName(theme.appLanguage))
+                                .font(.caption.bold())
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(
+                            isSelected ? theme.routeGlowColor : Color.secondary.opacity(0.14),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(isSelected ? Color.black : Color.primary)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
+            .padding(.horizontal)
         }
-        .pickerStyle(.segmented)
-        .padding(.horizontal)
     }
 
     private var slotChecklist: some View {
@@ -363,12 +417,14 @@ public struct VoicePackStudioView: View {
             audioManager.saveManifest(pack)
             statusBanner = theme.tr(
                 "已儲存「\(slot.title)」並完成 -16 LUFS 響度平衡",
-                "Saved \"\(slot.title)\" (-16 LUFS normalized)"
+                "Saved \"\(slot.title)\" (-16 LUFS normalized)",
+                "「\(slot.title)」を保存しました (-16 LUFS 調整済)"
             )
         } catch {
             statusBanner = theme.tr(
                 "音訊處理失敗：\(error.localizedDescription)",
-                "Audio processing failed: \(error.localizedDescription)"
+                "Audio processing failed: \(error.localizedDescription)",
+                "音声処理に失敗しました：\(error.localizedDescription)"
             )
         }
     }

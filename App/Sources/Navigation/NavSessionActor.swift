@@ -201,6 +201,8 @@ public final class NavSessionController {
     var activeAnnouncedCamera: NKSpeedCameraAlert?
     var lastCameraPassedChimeTimestamp: TimeInterval = 0
     var lastOverspeedVoiceTimestamp: TimeInterval = 0
+    var driveSessionStartTimestamp: TimeInterval = 0
+    var didPlayFatigueBreakEasterEgg: Bool = false
     var previousSample: NKFusedTelemetrySample?
 
     // Constructor-injected collaborators (`ARCH-01` Fix)
@@ -529,6 +531,8 @@ public final class NavSessionController {
 
         applyNewActiveRoute(route)
         driveMode = .activeNavigation
+        driveSessionStartTimestamp = Date().timeIntervalSince1970
+        didPlayFatigueBreakEasterEgg = false
         refreshIdleTimerAndPerformanceMode()
 
         sensorFusion.start()
@@ -560,6 +564,10 @@ public final class NavSessionController {
             lastVoiceDebugSummary = "[\(pTag) 啟程] \(initialEmission.renderedDefaultText)"
             audioManager.enqueueNavigationTokens(initialEmission.tokens, priority: initialEmission.priority)
         }
+        // Req #76 (v1.0.33): Playful Depart Cheer Easter Egg (slot 990001 — Zundamon TTS / VOICEVOX clip)
+        if themeManager.enableVoiceGuidance {
+            audioManager.enqueueEasterEggPrompt(slotID: 990001, cooldownSeconds: 30.0, allowQueueIfBusy: true)
+        }
         let firstStep = route.steps[min(currentStepIndex, max(0, route.steps.count - 1))]
         NavLiveActivityController.shared.startOrUpdate(
             destination: title,
@@ -572,6 +580,10 @@ public final class NavSessionController {
         let etaDate = Date().addingTimeInterval(route.expectedTravelTimeSeconds)
         if let weather = await liveClient.fetchEtaWeather(at: destination, arrivalTime: etaDate) {
             destinationEtaWeather = weather
+            // Req #76: Rainy destination reminder Easter Egg (slot 990008) when >= 60% rain chance
+            if themeManager.enableVoiceGuidance && weather.precipitationProbabilityPercent >= 60 {
+                audioManager.enqueueEasterEggPrompt(slotID: 990008, cooldownSeconds: 300.0, allowQueueIfBusy: true)
+            }
         }
     }
 
@@ -1066,6 +1078,10 @@ public final class NavSessionController {
                    (sample.timestamp - lastCameraPassedChimeTimestamp) >= 2.0 {
                     lastCameraPassedChimeTimestamp = sample.timestamp
                     audioManager.playCameraPassedChime()
+                    // Req #76: Safe Speed Camera Pass Easter Egg (slot 990003) when clearing within legal grace limit!
+                    if announced.speedLimitKmh > 0 && currentSpeedKmh <= Double(announced.speedLimitKmh + themeManager.overspeedToleranceKmh) {
+                        audioManager.enqueueEasterEggPrompt(slotID: 990003, cooldownSeconds: 90.0, allowQueueIfBusy: false)
+                    }
                 }
                 activeAnnouncedCamera = nil
             }
@@ -1144,16 +1160,27 @@ public final class NavSessionController {
                     if themeManager.enableVoiceGuidance {
                         let vLang = audioManager.voiceLanguage
                         let limitText: (Int) -> String = { spd in
-                            vLang == .english ? "speed limit \(spd)" : "限速 \(spd) 公里"
+                            switch vLang {
+                            case .english: return "speed limit \(spd)"
+                            case .japanese: return "制限速度は\(spd)キロです"
+                            case .traditionalChinese: return "限速 \(spd) 公里"
+                            }
                         }
                         if nearestCam.camType == 4 {
                             // Bug #53 Fix: Section Speed Start Gate approaching uses P2 protected so overspeed NEVER suppresses it!
                             let distTok = NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true, language: vLang)
+                            let sectionStartText: String = {
+                                switch vLang {
+                                case .english: return "average speed zone start ahead"
+                                case .japanese: return "区間速度取締りの開始地点です"
+                                case .traditionalChinese: return "有區間測速起點"
+                                }
+                            }()
                             var tokens: [NKVoiceToken] = [
                                 distTok,
                                 NKVoiceToken(
                                     slotID: 700804,
-                                    text: vLang == .english ? "average speed zone start ahead" : "有區間測速起點",
+                                    text: sectionStartText,
                                     pauseAfter: nearestCam.speedLimitKmh > 0
                                 )
                             ]
@@ -1174,17 +1201,31 @@ public final class NavSessionController {
                                 tokens.append(NavVoiceGuidanceEngine.distancePrefixToken(forMeters: nearestCam.distanceMeters, pauseAfter: true, language: vLang))
                             }
                             if nearestCam.techItemCount == 1 && !nearestCam.techItemsText.isEmpty {
+                                let aiPrefix: String = {
+                                    switch vLang {
+                                    case .english: return "automated enforcement ahead"
+                                    case .japanese: return "AI自動取締りがあります"
+                                    case .traditionalChinese: return "有科技執法取締"
+                                    }
+                                }()
                                 tokens.append(NKVoiceToken(
                                     slotID: 700806,
-                                    text: vLang == .english ? "automated enforcement ahead" : "有科技執法取締",
+                                    text: aiPrefix,
                                     pauseAfter: true
                                 ))
                                 let itemSpoken = NKVoiceSlotCatalog.translateTechEnforcementItem(nearestCam.techItemsText, to: vLang)
                                 tokens.append(NKVoiceToken(slotID: nil, text: itemSpoken, pauseAfter: false))
                             } else if nearestCam.techItemCount >= 2 {
+                                let multiAiText: String = {
+                                    switch vLang {
+                                    case .english: return "multiple automated enforcement cameras ahead"
+                                    case .japanese: return "複合AI自動取締りがあります"
+                                    case .traditionalChinese: return "有多種科技執法取締"
+                                    }
+                                }()
                                 tokens.append(NKVoiceToken(
                                     slotID: 700806,
-                                    text: vLang == .english ? "multiple automated enforcement cameras ahead" : "有多種科技執法取締",
+                                    text: multiAiText,
                                     pauseAfter: false
                                 ))
                             } else {
@@ -1227,8 +1268,10 @@ public final class NavSessionController {
                 } else if themeManager.enableVoiceGuidance && themeManager.enableOverspeedWarning && exceedsWithTol && nearestCam.camType != 4 {
                     if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
                         lastOverspeedVoiceTimestamp = sample.timestamp
+                        let useEasterEggScold = audioManager.enableEasterEggVoices && audioManager.voiceLanguage == .japanese
+                        let overSlot: UInt32 = useEasterEggScold ? 990004 : 700006
                         audioManager.enqueueSafetyTokens(
-                            [NKVoiceToken(slotID: 700006, text: NKVoiceSlotCatalog.defaultText(for: 700006, language: audioManager.voiceLanguage), pauseAfter: false)],
+                            [NKVoiceToken(slotID: overSlot, text: NKVoiceSlotCatalog.defaultText(for: overSlot, language: audioManager.voiceLanguage), pauseAfter: false)],
                             priority: .p2PreManeuver
                         )
                     }
@@ -1372,6 +1415,10 @@ public final class NavSessionController {
                     rerouteBufferMeters: rerouteBufferM
                 ) {
                     applyNewActiveRoute(rerouted)
+                    // Req #76: Playful Reroute Cheer Easter Egg (slot 990006)
+                    if themeManager.enableVoiceGuidance {
+                        audioManager.enqueueEasterEggPrompt(slotID: 990006, cooldownSeconds: 60.0, allowQueueIfBusy: true)
+                    }
                 }
                 isRerouting = false
                 return
@@ -1507,6 +1554,22 @@ public final class NavSessionController {
                     priority: voiceEmission.priority,
                     allowSoftYield: allowSoftYield
                 )
+                // Req #76: Arrival Celebration Easter Egg (slot 990002) right after reaching destination
+                if voiceEmission.priority == .p1Arrival && voiceGuidanceEngine.state == .arrived {
+                    audioManager.enqueueEasterEggPrompt(slotID: 990002, cooldownSeconds: 60.0, allowQueueIfBusy: true)
+                }
+            }
+        }
+
+        // Req #76: 1-Hour Continuous Drive Fatigue Break Reminder Easter Egg (slot 990005)
+        if driveMode != .idle && currentSpeedKmh >= 10.0 {
+            if driveSessionStartTimestamp == 0 {
+                driveSessionStartTimestamp = sample.timestamp
+            } else if !didPlayFatigueBreakEasterEgg && (sample.timestamp - driveSessionStartTimestamp) >= 3600.0 {
+                didPlayFatigueBreakEasterEgg = true
+                if themeManager.enableVoiceGuidance {
+                    audioManager.enqueueEasterEggPrompt(slotID: 990005, cooldownSeconds: 3600.0, allowQueueIfBusy: true)
+                }
             }
         }
 

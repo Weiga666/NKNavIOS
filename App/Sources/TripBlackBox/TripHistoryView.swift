@@ -109,10 +109,10 @@ public struct TripHistoryView: View {
                                 .font(.headline)
                             HStack(spacing: 14) {
                                 Text(String(format: "%.1f km", summary.totalDistanceMeters / 1000.0))
-                                Text(String(format: theme.isEnglishUI ? "Max %.0f km/h" : "極速 %.0f km/h", summary.maxSpeedKmh))
-                                Text(theme.tr("經過測速 \(summary.cameraPassCount) 支", "\(summary.cameraPassCount) cams"))
+                                Text(String(format: theme.tr("極速 %.0f km/h", "Max %.0f km/h", "最高 %.0f km/h"), summary.maxSpeedKmh))
+                                Text(theme.tr("經過測速 \(summary.cameraPassCount) 支", "\(summary.cameraPassCount) cams", "オービス \(summary.cameraPassCount)件"))
                                 if summary.overspeedCount > 0 {
-                                    Text(theme.tr("超速 \(summary.overspeedCount) 次", "\(summary.overspeedCount) over"))
+                                    Text(theme.tr("超速 \(summary.overspeedCount) 次", "\(summary.overspeedCount) over", "超過 \(summary.overspeedCount)回"))
                                         .foregroundStyle(.red)
                                         .bold()
                                 }
@@ -172,7 +172,7 @@ public struct TripHistoryView: View {
                 HStack {
                     StatTile(title: theme.tr("總里程", "Distance"), value: String(format: "%.2f km", trip.totalDistanceMeters / 1000.0))
                     StatTile(title: theme.tr("最高時速", "Max Speed"), value: String(format: "%.1f km/h", trip.maxSpeedKmh))
-                    StatTile(title: theme.tr("測速通過", "Cameras"), value: theme.tr("\(selectedCameraPasses.count) 處", "\(selectedCameraPasses.count)"))
+                    StatTile(title: theme.tr("測速通過", "Cameras"), value: theme.tr("\(selectedCameraPasses.count) 處", "\(selectedCameraPasses.count)", "\(selectedCameraPasses.count)件"))
                 }
 
                 if let gpxURL = exportedGpxURL {
@@ -199,8 +199,8 @@ public struct TripHistoryView: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(pass.isSectionAverage
-                                    ? theme.tr("區間測速終點 #\(pass.cameraID)", "Avg Speed End #\(pass.cameraID)")
-                                    : theme.tr("測速桿 #\(pass.cameraID)", "Camera #\(pass.cameraID)"))
+                                    ? theme.tr("區間測速終點 #\(pass.cameraID)", "Avg Speed End #\(pass.cameraID)", "区間取締り終点 #\(pass.cameraID)")
+                                    : theme.tr("測速桿 #\(pass.cameraID)", "Camera #\(pass.cameraID)", "オービス #\(pass.cameraID)"))
                                     .font(.subheadline.bold())
                                 Text(pass.timestamp, style: .time)
                                     .font(.caption2)
@@ -208,17 +208,17 @@ public struct TripHistoryView: View {
                             }
                             Spacer()
                             VStack(alignment: .trailing, spacing: 2) {
-                                Text(String(format: theme.isEnglishUI ? "%.1f km/h" : "通過 %.1f km/h", pass.passSpeedKmh))
+                                Text(String(format: theme.tr("通過 %.1f km/h", "%.1f km/h", "通過 %.1f km/h"), pass.passSpeedKmh))
                                     .font(.headline.monospacedDigit())
                                     .foregroundStyle(isOver ? .red : .green)
                                 Text(
                                     isOver
                                     ? String(
-                                        format: theme.isEnglishUI ? "Limit %d (Over +%.1f)" : "限速 %d (超速 +%.1f)",
+                                        format: theme.tr("限速 %d (超速 +%.1f)", "Limit %d (Over +%.1f)", "制限 %d (超過 +%.1f)"),
                                         pass.speedLimitKmh,
                                         pass.speedDeltaKmh
                                     )
-                                    : theme.tr("限速 \(pass.speedLimitKmh) km/h (安全)", "Limit \(pass.speedLimitKmh) km/h (OK)")
+                                    : theme.tr("限速 \(pass.speedLimitKmh) km/h (安全)", "Limit \(pass.speedLimitKmh) km/h (OK)", "制限 \(pass.speedLimitKmh) km/h (安全)")
                                 )
                                 .font(.caption2.bold())
                                 .foregroundStyle(isOver ? .red : .secondary)

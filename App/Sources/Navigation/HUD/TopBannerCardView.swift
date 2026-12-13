@@ -589,7 +589,7 @@ private struct TopCameraAlertRowView: View {
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(isCamOverspeed ? Color.yellow : theme.routeGlowColor)
                     if cam.speedLimitKmh > 0 {
-                        Text(theme.tr("• 限\(cam.speedLimitKmh)", "• \(cam.speedLimitKmh)"))
+                        Text(theme.tr("• 限\(cam.speedLimitKmh)", "• \(cam.speedLimitKmh)", "• 制限\(cam.speedLimitKmh)"))
                             .font(.caption.bold())
                             .foregroundStyle(isCamOverspeed ? Color.white.opacity(0.92) : Color.secondary)
                     }
@@ -636,9 +636,11 @@ private struct TopSectionSpeedLeftTimerRow: View {
                 Text("•")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                Text(theme.isEnglishUI
-                     ? "\(NavigationHUDView.formatDistance(zone.remainingMeters)) left"
-                     : "餘 \(NavigationHUDView.formatDistance(zone.remainingMeters))")
+                Text(theme.tr(
+                    "餘 \(NavigationHUDView.formatDistance(zone.remainingMeters))",
+                    "\(NavigationHUDView.formatDistance(zone.remainingMeters)) left",
+                    "残り \(NavigationHUDView.formatDistance(zone.remainingMeters))"
+                ))
                     .font(.caption.weight(.bold).monospacedDigit())
                     .foregroundStyle(theme.routeGlowColor)
             }

@@ -173,7 +173,7 @@ public final class ThemeManager {
     public var autoDetectClipboardLinks: Bool { didSet { persist() } }    // DEF-11b: Silent detectPatterns toggle
     public var showOfflineTrafficOverlay: Bool { didSet { persist() } }   // Req #67 (v1.0.29): Tasteful offline traffic overlay
     public var autoHideHudControls: Bool { didSet { persist() } }         // Req #65 (v1.0.29): Auto-hide non-essential HUD buttons
-    /// Req #74 (v1.0.32): Independent UI display language (`繁體中文` / `English`, decoupled from voice language!)
+    /// Req #74 & #75 (v1.0.32–v1.0.33): Independent UI display language (`繁體中文` / `English` / `日本語`, decoupled from voice language!)
     public var appLanguage: NKAppLanguage { didSet { persist() } }
 
     // New Req #3: Naviking-style customizable alert & guidance toggles (persisted under "nknav.alert.*" -> auto-included in .nkbak!)
@@ -205,12 +205,19 @@ public final class ThemeManager {
     }
 
     public var performanceSummaryText: String {
-        let bld = appLanguage == .english
-            ? (enable3DBuildings ? "3D On" : "3D Off")
-            : (enable3DBuildings ? "3D建築開" : "3D建築關")
-        let awake = appLanguage == .english
-            ? (keepScreenAwakeWhileIdle ? "Always Awake" : "Idle Sleep")
-            : (keepScreenAwakeWhileIdle ? "全程常亮" : "待機休眠")
+        let bld: String
+        let awake: String
+        switch appLanguage {
+        case .traditionalChinese:
+            bld = enable3DBuildings ? "3D建築開" : "3D建築關"
+            awake = keepScreenAwakeWhileIdle ? "全程常亮" : "待機休眠"
+        case .english:
+            bld = enable3DBuildings ? "3D On" : "3D Off"
+            awake = keepScreenAwakeWhileIdle ? "Always Awake" : "Idle Sleep"
+        case .japanese:
+            bld = enable3DBuildings ? "3D建物オン" : "3D建物オフ"
+            awake = keepScreenAwakeWhileIdle ? "常時点灯" : "待機スリープ"
+        }
         return "\(mapFrameRateCap.displayLabel) • IMU \(imuSamplingRate.displayLabel) • \(bld) • \(awake)"
     }
 

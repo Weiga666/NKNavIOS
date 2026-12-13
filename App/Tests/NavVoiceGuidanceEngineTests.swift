@@ -608,4 +608,35 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let em4Pre = eng4.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 75.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
         XCTAssertEqual(em4Pre?.priority, .p2PreManeuver)
     }
+
+    /// Req #75 & #76 (v1.0.33): Verifies natural Japanese navigation phrasing and Zundamon Easter Egg slot texts.
+    func testJapaneseVoiceGuidancePhrasing() {
+        let stepA = makeStep(
+            routeIdx: 1, distFromPrev: 600, atSignal: true,
+            actionSlot: 900002, actionText: "左轉",
+            laneSlot: 800202, laneText: "請行駛左側兩車道"
+        )
+        let previewToks = NavVoiceGuidanceEngine.buildPreviewAnnouncement(
+            step: stepA, nextStep: nil, remainingMeters: 500.0,
+            nearPreviousSignal: false, dCloseMeters: 110.0, language: .japanese
+        )
+        XCTAssertEqual(previewToks.map(\.text), ["500メートル先", "左側2車線を走行してください", "次の信号を", "左折です"])
+
+        let postToks = NavVoiceGuidanceEngine.buildPostDistanceAnnouncement(
+            step: stepA, remainingMeters: 1000.0, language: .japanese
+        )
+        XCTAssertEqual(postToks.map(\.text), ["このまま", "1キロ直進し", "左折です"])
+
+        let arrivalToks = NavVoiceGuidanceEngine.buildArrivalAnnouncement(side: .right, language: .japanese)
+        XCTAssertEqual(arrivalToks.map(\.text), ["目的地に到着しました", "目的地は右側です"])
+
+        XCTAssertEqual(
+            NKVoiceSlotCatalog.defaultText(for: 990001, language: .japanese),
+            "出発するのだ！安全運転で行くのだ！"
+        )
+        XCTAssertEqual(
+            NKVoiceSlotCatalog.defaultText(for: 990003, language: .japanese),
+            "オービスを安全に通過したのだ！さすがなのだ！"
+        )
+    }
 }

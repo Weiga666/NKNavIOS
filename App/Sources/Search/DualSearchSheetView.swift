@@ -13,10 +13,18 @@ public struct DualSearchSheetView: View {
         case embeddedGoogle = "內嵌 Google 地圖"
         public var id: String { rawValue }
         public func localizedTitle(_ lang: NKAppLanguage) -> String {
-            guard lang == .english else { return rawValue }
-            switch self {
-            case .offlineTaiwan: return "Offline & Saved"
-            case .embeddedGoogle: return "Google Maps"
+            switch lang {
+            case .traditionalChinese: return rawValue
+            case .english:
+                switch self {
+                case .offlineTaiwan: return "Offline & Saved"
+                case .embeddedGoogle: return "Google Maps"
+                }
+            case .japanese:
+                switch self {
+                case .offlineTaiwan: return "住所・お気に入り"
+                case .embeddedGoogle: return "Google マップ"
+                }
             }
         }
     }
@@ -28,12 +36,22 @@ public struct DualSearchSheetView: View {
         case favorites = "常用收藏"
         public var id: String { rawValue }
         public func localizedTitle(_ lang: NKAppLanguage) -> String {
-            guard lang == .english else { return rawValue }
-            switch self {
-            case .doorplate: return "Address"
-            case .poi: return "Places"
-            case .intersection: return "Crossroad"
-            case .favorites: return "Saved"
+            switch lang {
+            case .traditionalChinese: return rawValue
+            case .english:
+                switch self {
+                case .doorplate: return "Address"
+                case .poi: return "Places"
+                case .intersection: return "Crossroad"
+                case .favorites: return "Saved"
+                }
+            case .japanese:
+                switch self {
+                case .doorplate: return "住所"
+                case .poi: return "スポット"
+                case .intersection: return "交差点"
+                case .favorites: return "保存済"
+                }
             }
         }
     }
@@ -269,7 +287,11 @@ public struct DualSearchSheetView: View {
                 Button(theme.tr("取消", "Cancel"), role: .cancel) { renamingFavorite = nil }
             } message: {
                 if let fav = renamingFavorite {
-                    Text(theme.tr("原始地址保留不變：\(fav.subtitle)", "Original address preserved: \(fav.subtitle)"))
+                    Text(theme.tr(
+                        "原始地址保留不變：\(fav.subtitle)",
+                        "Original address preserved: \(fav.subtitle)",
+                        "元の住所は保持されます：\(fav.subtitle)"
+                    ))
                 }
             }
             .confirmationDialog(
@@ -512,7 +534,11 @@ public struct DualSearchSheetView: View {
                         ContentUnavailableView(
                             selectedFolderFilter == "全部"
                                 ? theme.tr("尚無常用收藏地點", "No Saved Places Yet")
-                                : theme.tr("「\(selectedFolderFilter)」資料夾尚無地點", "No places in \"\(selectedFolderFilter == "預設收藏" ? "Default" : selectedFolderFilter)\""),
+                                : theme.tr(
+                                    "「\(selectedFolderFilter)」資料夾尚無地點",
+                                    "No places in \"\(selectedFolderFilter == "預設收藏" ? "Default" : selectedFolderFilter)\"",
+                                    "「\(selectedFolderFilter == "預設收藏" ? "デフォルト" : selectedFolderFilter)」フォルダは空です"
+                                ),
                             systemImage: "folder.badge.questionmark",
                             description: Text(theme.tr("搜尋目的地並點選「收藏」，即可歸類至自訂資料夾並重新命名。", "Search a place and tap Save to organize and rename your favorites."))
                         )
@@ -568,7 +594,7 @@ public struct DualSearchSheetView: View {
                                         .padding(4)
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel(theme.tr("重新命名 \(fav.title)", "Rename \(fav.title)"))
+                                .accessibilityLabel(theme.tr("重新命名 \(fav.title)", "Rename \(fav.title)", "\(fav.title) の名前を変更"))
                             }
                             .swipeActions(edge: .leading, allowsFullSwipe: false) {
                                 Button {
@@ -694,7 +720,7 @@ public struct DualSearchSheetView: View {
                 Button(role: .destructive) {
                     deleteCustomFolder(named: name)
                 } label: {
-                    Label(theme.tr("刪除「\(name)」資料夾", "Delete Folder \"\(name)\""), systemImage: "trash")
+                    Label(theme.tr("刪除「\(name)」資料夾", "Delete Folder \"\(name)\"", "「\(name)」フォルダを削除"), systemImage: "trash")
                 }
             }
         }
@@ -787,9 +813,13 @@ public struct DualSearchSheetView: View {
             ? saveFavTargetAddress
             : (selectedAddress.isEmpty ? (selectedTitle ?? "") : selectedAddress)
         let effectiveCoord = saveFavTargetCoord ?? selectedCoord
-        let quickNames = theme.isEnglishUI
-            ? ["Home", "Work", "Shop", "Meetup", "Frequent"]
-            : ["住家", "公司", "車行", "車聚點", "常去地點"]
+        let quickNames: [String] = {
+            switch theme.appLanguage {
+            case .english: return ["Home", "Work", "Shop", "Meetup", "Frequent"]
+            case .japanese: return ["自宅", "職場", "バイク店", "集合場所", "よく行く場所"]
+            case .traditionalChinese: return ["住家", "公司", "車行", "車聚點", "常去地點"]
+            }
+        }()
 
         return NavigationStack {
             Form {
@@ -879,7 +909,8 @@ public struct DualSearchSheetView: View {
                         }
                         Text(theme.tr(
                             "目前車種：\(nav.preferences.vehicle.displayName)",
-                            "Vehicle: \(nav.preferences.vehicle.localizedName(.english))"
+                            "Vehicle: \(nav.preferences.vehicle.localizedName(.english))",
+                            "車種：\(nav.preferences.vehicle.localizedName(.japanese))"
                         ))
                             .font(.caption.bold())
                             .foregroundStyle(theme.routeGlowColor)
@@ -928,12 +959,14 @@ public struct DualSearchSheetView: View {
                             let cond = NKAppLocalizer.weatherCondition(w.conditionText, lang: theme.appLanguage)
                             Text(theme.tr(
                                 "預計抵達時目的地天氣：\(cond) \(Int(w.temperatureCelsius.rounded()))°C",
-                                "ETA Weather: \(cond) \(Int(w.temperatureCelsius.rounded()))°C"
+                                "ETA Weather: \(cond) \(Int(w.temperatureCelsius.rounded()))°C",
+                                "到着時の天気予報：\(cond) \(Int(w.temperatureCelsius.rounded()))°C"
                             ))
                                 .font(.subheadline.bold())
                             Text(theme.tr(
                                 "降雨機率 \(w.precipitationProbabilityPercent)% • 風速 \(Int(w.windSpeedKmh.rounded())) km/h",
-                                "Rain \(w.precipitationProbabilityPercent)% • Wind \(Int(w.windSpeedKmh.rounded())) km/h"
+                                "Rain \(w.precipitationProbabilityPercent)% • Wind \(Int(w.windSpeedKmh.rounded())) km/h",
+                                "降水確率 \(w.precipitationProbabilityPercent)% • 風速 \(Int(w.windSpeedKmh.rounded())) km/h"
                             ))
                                 .font(.caption)
                                 .foregroundStyle(w.precipitationProbabilityPercent >= 60 ? Color.orange : Color.secondary)
@@ -947,7 +980,8 @@ public struct DualSearchSheetView: View {
                 if isCalculatingRoutes {
                     ProgressView(theme.tr(
                         "正在依 \(nav.preferences.vehicle.displayName) 路權規劃多方案路線...",
-                        "Calculating \(nav.preferences.vehicle.localizedName(.english)) routes..."
+                        "Calculating \(nav.preferences.vehicle.localizedName(.english)) routes...",
+                        "\(nav.preferences.vehicle.localizedName(.japanese))ルートを検索中..."
                     ))
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.vertical, 24)
@@ -962,7 +996,7 @@ public struct DualSearchSheetView: View {
                                     .background(theme.routeGlowColor, in: Capsule())
                                     .foregroundStyle(.black)
                                 let mins = max(1, Int(route.expectedTravelTimeSeconds / 60))
-                                Text(theme.tr("\(mins) 分鐘", "\(mins) min"))
+                                Text(theme.tr("\(mins) 分鐘", "\(mins) min", "\(mins) 分"))
                                     .font(.title3.bold())
                                 Text(String(format: "• %.1f km", route.totalDistanceMeters / 1000.0))
                                     .font(.subheadline)
@@ -973,10 +1007,10 @@ public struct DualSearchSheetView: View {
                                     .foregroundStyle(.secondary)
                             }
                             HStack(spacing: 14) {
-                                Label(theme.tr("紅綠燈 \(route.trafficLightCount) 處", "\(route.trafficLightCount) lights"), systemImage: "light.beacon.max")
+                                Label(theme.tr("紅綠燈 \(route.trafficLightCount) 處", "\(route.trafficLightCount) lights", "信号 \(route.trafficLightCount)箇所"), systemImage: "light.beacon.max")
                                     .font(.caption)
                                 if route.vehicle == .scooter {
-                                    Label(theme.tr("兩段式待轉 \(route.twoStageLeftTurnCount) 處", "\(route.twoStageLeftTurnCount) 2-stage"), systemImage: "2.square")
+                                    Label(theme.tr("兩段式待轉 \(route.twoStageLeftTurnCount) 處", "\(route.twoStageLeftTurnCount) 2-stage", "二段階左折 \(route.twoStageLeftTurnCount)箇所"), systemImage: "2.square")
                                         .font(.caption)
                                         .foregroundStyle(.orange)
                                 }

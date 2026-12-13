@@ -592,7 +592,11 @@ public struct RootNavigationShellView: View {
                     ProgressView(value: progress)
                         .frame(width: 72)
                         .tint(theme.routeGlowColor)
-                    Text(theme.tr("圖資匯入 \(Int(progress * 100))%", "Importing Map \(Int(progress * 100))%"))
+                    Text(theme.tr(
+                        "圖資匯入 \(Int(progress * 100))%",
+                        "Importing Map \(Int(progress * 100))%",
+                        "地図読込中 \(Int(progress * 100))%"
+                    ))
                         .font(.caption.bold().monospacedDigit())
                 }
                 .padding(.horizontal, 14)
@@ -850,10 +854,18 @@ private struct ClipboardDestinationBanner: View {
                     .font(.title2)
                     .foregroundStyle(theme.routeGlowColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(theme.tr("偵測到複製的地圖地點：\(destination.title)", "Detected Copied Map Place: \(destination.title)"))
+                    Text(theme.tr(
+                        "偵測到複製的地圖地點：\(destination.title)",
+                        "Detected Copied Map Place: \(destination.title)",
+                        "コピーした地図地点を検出：\(destination.title)"
+                    ))
                         .font(.subheadline.bold())
                         .lineLimit(1)
-                    Text(theme.tr("依 \(vehicleDisplayName) 路權直接導航？", "Navigate using \(vehicleDisplayName) routing?"))
+                    Text(theme.tr(
+                        "依 \(vehicleDisplayName) 路權直接導航？",
+                        "Navigate using \(vehicleDisplayName) routing?",
+                        "\(vehicleDisplayName)ルートで今すぐ案内しますか？"
+                    ))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

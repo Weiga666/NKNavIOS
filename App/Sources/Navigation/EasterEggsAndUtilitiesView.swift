@@ -288,7 +288,13 @@ public struct ParkedVehicleFinderSheetView: View {
     @State private var noteDraft: String = ""
     @State private var copiedToast: Bool = false
 
-    private let quickBayPresets = ["B1", "B2", "B3", "平面格", "路邊停車格", "騎樓旁"]
+    private var quickBayPresets: [String] {
+        switch theme.appLanguage {
+        case .japanese: return ["B1", "B2", "B3", "平面", "路上駐車", "軒下"]
+        case .english: return ["B1", "B2", "B3", "Surface", "Street", "Covered"]
+        case .traditionalChinese: return ["B1", "B2", "B3", "平面格", "路邊停車格", "騎樓旁"]
+        }
+    }
 
     public init(
         nav: NavSessionController,
@@ -345,8 +351,8 @@ public struct ParkedVehicleFinderSheetView: View {
                     Section(theme.tr("快速操作", "Quick Actions")) {
                         Button {
                             let label = spot.note.isEmpty
-                                ? theme.tr("停車位置（\(spot.roadName)）", "Parked (\(spot.roadName))")
-                                : theme.tr("愛車：\(spot.note)", "Car: \(spot.note)")
+                                ? theme.tr("停車位置（\(spot.roadName)）", "Parked (\(spot.roadName))", "駐車場所（\(spot.roadName)）")
+                                : theme.tr("愛車：\(spot.note)", "Car: \(spot.note)", "愛車：\(spot.note)")
                             dismiss()
                             onNavigateToParkedSpot(spot.coordinate, label)
                         } label: {
@@ -451,8 +457,12 @@ public struct ParkedVehicleFinderSheetView: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             let elapsedMins = max(0, Int(context.date.timeIntervalSince(spot.savedAt) / 60.0))
             let elapsedStr = elapsedMins >= 60
-                ? theme.tr("已停 \(elapsedMins / 60) 小時 \(elapsedMins % 60) 分", "Parked \(elapsedMins / 60)h \(elapsedMins % 60)m")
-                : theme.tr("已停 \(elapsedMins) 分鐘", "Parked \(elapsedMins)m")
+                ? theme.tr(
+                    "已停 \(elapsedMins / 60) 小時 \(elapsedMins % 60) 分",
+                    "Parked \(elapsedMins / 60)h \(elapsedMins % 60)m",
+                    "駐車 \(elapsedMins / 60)時間\(elapsedMins % 60)分"
+                )
+                : theme.tr("已停 \(elapsedMins) 分鐘", "Parked \(elapsedMins)m", "駐車 \(elapsedMins)分")
 
             HStack(spacing: 16) {
                 ZStack {
@@ -471,8 +481,8 @@ public struct ParkedVehicleFinderSheetView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(distMeters >= 1000
-                         ? String(format: theme.isEnglishUI ? "%.2f km to car" : "距離愛車 %.2f km", distMeters / 1000.0)
-                         : theme.tr("距離愛車 \(Int(distMeters.rounded())) 公尺", "\(Int(distMeters.rounded())) m to car"))
+                         ? String(format: theme.tr("距離愛車 %.2f km", "%.2f km to car", "愛車まで %.2f km"), distMeters / 1000.0)
+                         : theme.tr("距離愛車 \(Int(distMeters.rounded())) 公尺", "\(Int(distMeters.rounded())) m to car", "愛車まで \(Int(distMeters.rounded())) m"))
                         .font(.title3.weight(.heavy).monospacedDigit())
                     Text(spot.detailAddress.isEmpty ? spot.roadName : spot.detailAddress)
                         .font(.caption.weight(.semibold))
@@ -508,6 +518,10 @@ public struct ParkedVehicleFinderSheetView: View {
             note: noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        // Req #76: Parked Spot Saved Easter Egg (slot 990007)
+        if theme.enableVoiceGuidance {
+            nav.audioManager.enqueueEasterEggPrompt(slotID: 990007, cooldownSeconds: 10.0, allowQueueIfBusy: false)
+        }
     }
 
     private func formatSpotShareText(_ spot: NKParkedVehicleRecord) -> String {
@@ -670,10 +684,14 @@ public struct EmergencyLocationCardSheetView: View {
                                 }()
                                 audio.enqueueGuidedTurnSpeech(cleaned, urgent: true)
                             } else {
-                                audio.enqueueSpokenText(
-                                    audio.voiceLanguage == .english ? "Current location: \(headlineLocation)" : "目前位於 \(headlineLocation)",
-                                    urgent: true
-                                )
+                                let locSpeech: String = {
+                                    switch audio.voiceLanguage {
+                                    case .english: return "Current location: \(headlineLocation)"
+                                    case .japanese: return "現在地は \(headlineLocation) です"
+                                    case .traditionalChinese: return "目前位於 \(headlineLocation)"
+                                    }
+                                }()
+                                audio.enqueueSpokenText(locSpeech, urgent: true)
                             }
                         } label: {
                             Label(theme.tr("重播語音", "Replay Voice"), systemImage: "speaker.wave.2.fill")
@@ -870,7 +888,7 @@ public struct EasterEggGuideSheetView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.subheadline.bold())
-                    Text(theme.tr("觸發方式：\(trigger)", "Trigger: \(trigger)"))
+                    Text(theme.tr("觸發方式：\(trigger)", "Trigger: \(trigger)", "起動方法：\(trigger)"))
                         .font(.caption2.bold())
                         .foregroundStyle(tint)
                 }

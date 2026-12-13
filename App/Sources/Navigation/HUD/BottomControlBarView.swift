@@ -14,14 +14,19 @@ struct BottomNavigationControlBarView: View {
                 let mins = max(1, Int(nav.remainingDurationSeconds / 60))
                 Text(theme.tr(
                     "預計 \(mins) 分鐘 • 剩餘 \(NavigationHUDView.formatDistance(nav.remainingDistanceMeters))",
-                    "\(mins) min • \(NavigationHUDView.formatDistance(nav.remainingDistanceMeters))"
+                    "\(mins) min • \(NavigationHUDView.formatDistance(nav.remainingDistanceMeters))",
+                    "あと \(mins) 分 • 残り \(NavigationHUDView.formatDistance(nav.remainingDistanceMeters))"
                 ))
                     .font(.subheadline.bold().monospacedDigit())
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
                 HStack(spacing: 4) {
                     if !nav.waypoints.isEmpty {
-                        Text(theme.tr("含 \(nav.waypoints.count) 中途點 •", "\(nav.waypoints.count) stop(s) •"))
+                        Text(theme.tr(
+                            "含 \(nav.waypoints.count) 中途點 •",
+                            "\(nav.waypoints.count) stop(s) •",
+                            "経由地 \(nav.waypoints.count)件 •"
+                        ))
                             .font(.caption2.bold())
                             .foregroundStyle(.orange)
                     }
@@ -115,7 +120,7 @@ struct BottomNavigationControlBarView: View {
                                 .foregroundStyle(.orange)
                             Text(nav.waypoints.isEmpty
                                  ? theme.tr("加入中途點", "Add Stop")
-                                 : theme.tr("中途點 (\(nav.waypoints.count))", "Stops (\(nav.waypoints.count))"))
+                                 : theme.tr("中途點 (\(nav.waypoints.count))", "Stops (\(nav.waypoints.count))", "経由地 (\(nav.waypoints.count))"))
                                 .font(.caption.bold())
                         }
                         .padding(.horizontal, 10)

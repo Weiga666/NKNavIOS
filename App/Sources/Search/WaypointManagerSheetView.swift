@@ -25,12 +25,12 @@ public struct WaypointManagerSheetView: View {
     @State private var isSearching: Bool = false
     @State private var isUpdatingRoute: Bool = false
 
-    private let quickCategories: [(zhTitle: String, enTitle: String, keyword: String, symbol: String, color: Color)] = [
-        ("加油站", "Gas", "加油站", "fuelpump.fill", .orange),
-        ("7-ELEVEN", "7-ELEVEN", "7-ELEVEN", "storefront.fill", .green),
-        ("全家", "FamilyMart", "全家", "bag.fill", .blue),
-        ("停車場", "Parking", "停車場", "parkingsign.circle.fill", .cyan),
-        ("休息站", "Rest Area", "服務區", "cup.and.saucer.fill", .purple)
+    private let quickCategories: [(zhTitle: String, enTitle: String, jaTitle: String, keyword: String, symbol: String, color: Color)] = [
+        ("加油站", "Gas", "ガソリン", "加油站", "fuelpump.fill", .orange),
+        ("7-ELEVEN", "7-ELEVEN", "7-ELEVEN", "7-ELEVEN", "storefront.fill", .green),
+        ("全家", "FamilyMart", "ファミマ", "全家", "bag.fill", .blue),
+        ("停車場", "Parking", "駐車場", "停車場", "parkingsign.circle.fill", .cyan),
+        ("休息站", "Rest Area", "SA・PA", "服務區", "cup.and.saucer.fill", .purple)
     ]
 
     public init(nav: NavSessionController, theme: ThemeManager) {
@@ -122,7 +122,11 @@ public struct WaypointManagerSheetView: View {
                     }
                 } header: {
                     HStack {
-                        Text(theme.tr("目前行程順序（中途點 \(nav.waypoints.count) 處）", "Itinerary (\(nav.waypoints.count) stops)"))
+                        Text(theme.tr(
+                            "目前行程順序（中途點 \(nav.waypoints.count) 處）",
+                            "Itinerary (\(nav.waypoints.count) stops)",
+                            "ルート順（経由地 \(nav.waypoints.count)件）"
+                        ))
                         Spacer()
                         if isUpdatingRoute {
                             ProgressView().scaleEffect(0.75)
@@ -144,7 +148,7 @@ public struct WaypointManagerSheetView: View {
                                         Image(systemName: cat.symbol)
                                             .font(.caption.bold())
                                             .foregroundStyle(isSelected ? .white : cat.color)
-                                        Text(theme.tr(cat.zhTitle, cat.enTitle))
+                                        Text(theme.tr(cat.zhTitle, cat.enTitle, cat.jaTitle))
                                             .font(.caption.bold())
                                     }
                                     .padding(.horizontal, 11)

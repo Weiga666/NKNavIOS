@@ -416,7 +416,8 @@ private struct EtaWeatherSlotView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(theme.tr(
                         "抵達時 \(Int(weather.temperatureCelsius.rounded()))°C • 降雨 \(weather.precipitationProbabilityPercent)%",
-                        "ETA \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%"
+                        "ETA \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%",
+                        "到着時 \(Int(weather.temperatureCelsius.rounded()))°C • 降水 \(weather.precipitationProbabilityPercent)%"
                     ))
                         .font(.caption.bold())
                     if rainAlert {

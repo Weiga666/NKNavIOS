@@ -50,11 +50,19 @@ public struct RoutePreviewOverlayView: View {
 
     private var originLabel: String {
         if nav.isDeveloperDebugMode && !nav.developerVirtualOriginLabel.isEmpty {
-            return theme.tr("虛擬起點：\(nav.developerVirtualOriginLabel)", "Virtual Origin: \(nav.developerVirtualOriginLabel)")
+            return theme.tr(
+                "虛擬起點：\(nav.developerVirtualOriginLabel)",
+                "Virtual Origin: \(nav.developerVirtualOriginLabel)",
+                "仮想出発地：\(nav.developerVirtualOriginLabel)"
+            )
         }
         return nav.currentRoadName.isEmpty
             ? theme.tr("目前位置", "Current Location")
-            : theme.tr("目前位置（\(nav.currentRoadName)）", "Current Location (\(nav.currentRoadName))")
+            : theme.tr(
+                "目前位置（\(nav.currentRoadName)）",
+                "Current Location (\(nav.currentRoadName))",
+                "現在地（\(nav.currentRoadName)）"
+            )
     }
 
     private var actionableSteps: [NKRouteStep] {
@@ -273,14 +281,15 @@ public struct RoutePreviewOverlayView: View {
                         .foregroundStyle(.cyan)
                     Text(theme.tr(
                         "抵達時 \(Int(weather.temperatureCelsius.rounded()))°C • 降雨 \(weather.precipitationProbabilityPercent)%",
-                        "ETA \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%"
+                        "ETA \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%",
+                        "到着時 \(Int(weather.temperatureCelsius.rounded()))°C • 降水 \(weather.precipitationProbabilityPercent)%"
                     ))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                     Spacer()
                     if let r = selectedRoute {
                         let etaStr = formattedArrivalTime(secondsFromNow: r.expectedTravelTimeSeconds)
-                        Text(theme.tr("預計 \(etaStr) 抵達", "Arrive \(etaStr)"))
+                        Text(theme.tr("預計 \(etaStr) 抵達", "Arrive \(etaStr)", "\(etaStr) 到着予定"))
                             .font(.caption.bold().monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -295,7 +304,8 @@ public struct RoutePreviewOverlayView: View {
                     ProgressView()
                     Text(theme.tr(
                         "正在重新計算 \(nav.preferences.vehicle.displayName) 預覽路線...",
-                        "Recalculating \(nav.preferences.vehicle.localizedName(.english)) route..."
+                        "Recalculating \(nav.preferences.vehicle.localizedName(.english)) route...",
+                        "\(nav.preferences.vehicle.localizedName(.japanese))ルートを再計算中..."
                     ))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.secondary)
@@ -432,9 +442,13 @@ public struct RoutePreviewOverlayView: View {
             if let c = destCoord { return String(format: "%.5f, %.5f", c.latitude, c.longitude) }
             return ""
         }()
-        let quickNames = theme.isEnglishUI
-            ? ["Home", "Work", "Shop", "Meetup", "Frequent"]
-            : ["住家", "公司", "車行", "車聚點", "常去地點"]
+        let quickNames: [String] = {
+            switch theme.appLanguage {
+            case .english: return ["Home", "Work", "Shop", "Meetup", "Frequent"]
+            case .japanese: return ["自宅", "職場", "バイク店", "集合場所", "よく行く場所"]
+            case .traditionalChinese: return ["住家", "公司", "車行", "車聚點", "常去地點"]
+            }
+        }()
         let existing = existingFavoriteAtDestination
 
         return NavigationStack {
@@ -529,14 +543,14 @@ public struct RoutePreviewOverlayView: View {
                     Spacer(minLength: 4)
 
                     let etaClock = formattedArrivalTime(secondsFromNow: route.expectedTravelTimeSeconds)
-                    Text(theme.tr("約 \(etaClock)", "ETA \(etaClock)"))
+                    Text(theme.tr("約 \(etaClock)", "ETA \(etaClock)", "\(etaClock)頃"))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
 
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     let mins = max(1, Int((route.expectedTravelTimeSeconds / 60.0).rounded()))
-                    Text(theme.tr("\(mins) 分鐘", "\(mins) min"))
+                    Text(theme.tr("\(mins) 分鐘", "\(mins) min", "\(mins) 分"))
                         .font(.title3.weight(.heavy).monospacedDigit())
                         .foregroundStyle(isSelected ? theme.routeGlowColor : Color.primary)
                     Text(formatMeters(route.totalDistanceMeters))
@@ -551,7 +565,7 @@ public struct RoutePreviewOverlayView: View {
                     if route.usedOfflineTraffic {
                         let delayMins = Int((route.trafficDelaySeconds / 60.0).rounded())
                         if delayMins >= 1 {
-                            Label(theme.tr("路況 +\(delayMins)分", "Traffic +\(delayMins)m"), systemImage: "car.2.fill")
+                            Label(theme.tr("路況 +\(delayMins)分", "Traffic +\(delayMins)m", "渋滞 +\(delayMins)分"), systemImage: "car.2.fill")
                                 .font(.caption2.bold())
                                 .foregroundStyle(delayMins >= 5 ? Color.red : Color.orange)
                         } else {
@@ -561,11 +575,11 @@ public struct RoutePreviewOverlayView: View {
                         }
                     }
                     if route.vehicle == .scooter && route.twoStageLeftTurnCount > 0 {
-                        Label(theme.tr("待轉 \(route.twoStageLeftTurnCount)", "2-Stg \(route.twoStageLeftTurnCount)"), systemImage: "2.square")
+                        Label(theme.tr("待轉 \(route.twoStageLeftTurnCount)", "2-Stg \(route.twoStageLeftTurnCount)", "二段階 \(route.twoStageLeftTurnCount)"), systemImage: "2.square")
                             .font(.caption2.bold())
                             .foregroundStyle(.orange)
                     }
-                    Text(theme.tr("\(route.steps.count) 路段", "\(route.steps.count) steps"))
+                    Text(theme.tr("\(route.steps.count) 路段", "\(route.steps.count) steps", "\(route.steps.count)区間"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -586,10 +600,10 @@ public struct RoutePreviewOverlayView: View {
     }
 
     private func maneuverLabel(for step: NKRouteStep) -> String {
-        let lang: NKVoiceLanguage = theme.isEnglishUI ? .english : .traditionalChinese
+        let lang: NKVoiceLanguage = theme.appLanguage.matchingVoiceLanguage
         let catalog = NKVoiceSlotCatalog.defaultText(for: step.voiceSemanticCode, language: lang)
         if !catalog.isEmpty {
-            if theme.isEnglishUI, let first = catalog.first {
+            if theme.appLanguage == .english, let first = catalog.first {
                 return first.uppercased() + catalog.dropFirst()
             }
             return catalog

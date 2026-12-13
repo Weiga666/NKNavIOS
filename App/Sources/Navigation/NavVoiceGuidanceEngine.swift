@@ -607,10 +607,10 @@ public struct NavVoiceGuidanceEngine: Sendable {
     }
 
     private static func localizedText(slotID: UInt32?, fallbackZh: String, language: NKVoiceLanguage) -> String {
-        guard language == .english else { return fallbackZh }
+        guard language != .traditionalChinese else { return fallbackZh }
         if let sid = slotID {
-            let en = NKVoiceSlotCatalog.defaultText(for: sid, language: .english)
-            if !en.isEmpty { return en }
+            let loc = NKVoiceSlotCatalog.defaultText(for: sid, language: language)
+            if !loc.isEmpty { return loc }
         }
         return fallbackZh
     }
@@ -624,14 +624,20 @@ public struct NavVoiceGuidanceEngine: Sendable {
         }
     }
 
-    /// Bug #69 & Item #2 (v1.0.20) + Req #74 (v1.0.32): Appends roundabout exit number / fast-slow lane wording
-    /// with natural zh-TW or en-US grammar.
+    /// Bug #69 & Item #2 (v1.0.20) + Req #74/#75 (v1.0.32–v1.0.33): Appends roundabout exit number / fast-slow lane wording
+    /// with natural zh-TW, en-US, or ja-JP grammar.
     private static func actionTokens(for step: NKVoiceGuidanceStep, language: NKVoiceLanguage = .traditionalChinese) -> [NKVoiceToken] {
         if step.actionSlotID == 200009 && step.roundaboutExitNumber > 0 {
             let enterTxt = localizedText(slotID: 200009, fallbackZh: "進入圓環", language: language)
-            let exitTxt = (language == .english)
-                ? "take the \(englishOrdinal(step.roundaboutExitNumber)) exit"
-                : "在第 \(step.roundaboutExitNumber) 個出口駛離"
+            let exitTxt: String
+            switch language {
+            case .english:
+                exitTxt = "take the \(englishOrdinal(step.roundaboutExitNumber)) exit"
+            case .japanese:
+                exitTxt = "\(step.roundaboutExitNumber)つ目の出口を出ます"
+            case .traditionalChinese:
+                exitTxt = "在第 \(step.roundaboutExitNumber) 個出口駛離"
+            }
             var toks: [NKVoiceToken] = [
                 NKVoiceToken(slotID: 200009, text: enterTxt, pauseAfter: true),
                 NKVoiceToken(slotID: nil, text: exitTxt, pauseAfter: step.laneEntryText != nil)
@@ -683,7 +689,8 @@ public struct NavVoiceGuidanceEngine: Sendable {
             NKVoiceToken(slotID: step.laneSlotID, text: localizedText(slotID: step.laneSlotID, fallbackZh: $0, language: language), pauseAfter: true)
         }
 
-        if language == .english {
+        switch language {
+        case .english:
             // Natural English word order: "[In X meters, ][Use ... lane, ]{action} [at the traffic light / after the next light]"
             if step.atSignal && nearPreviousSignal {
                 if let laneTok { tokens.append(laneTok) }
@@ -701,7 +708,25 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     tokens.append(NKVoiceToken(slotID: 800111, text: NKVoiceSlotCatalog.defaultText(for: 800111, language: .english), pauseAfter: false))
                 }
             }
-        } else {
+        case .japanese:
+            // Natural Japanese SOV word order: "[Xメートル先、][車線案内、][信号/交差点]{action}"
+            if step.atSignal && nearPreviousSignal {
+                if let laneTok { tokens.append(laneTok) }
+                tokens.append(NKVoiceToken(slotID: 800112, text: NKVoiceSlotCatalog.defaultText(for: 800112, language: .japanese), pauseAfter: false))
+                tokens.append(contentsOf: actionTokens(for: step, language: .japanese))
+            } else if !step.atSignal && step.isFirstIntersectionAfterSignal && step.category == .intersectionTurn {
+                if let laneTok { tokens.append(laneTok) }
+                tokens.append(NKVoiceToken(slotID: 800113, text: NKVoiceSlotCatalog.defaultText(for: 800113, language: .japanese), pauseAfter: false))
+                tokens.append(contentsOf: actionTokens(for: step, language: .japanese))
+            } else {
+                tokens.append(distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: .japanese))
+                if let laneTok { tokens.append(laneTok) }
+                if step.atSignal {
+                    tokens.append(NKVoiceToken(slotID: 800111, text: NKVoiceSlotCatalog.defaultText(for: 800111, language: .japanese), pauseAfter: false))
+                }
+                tokens.append(contentsOf: actionTokens(for: step, language: .japanese))
+            }
+        case .traditionalChinese:
             // Mutually exclusive 3-way zh-TW base body (with Bug #74 crisp clause pauses!)
             if step.atSignal && nearPreviousSignal {
                 if let laneTok { tokens.append(laneTok) }
@@ -811,6 +836,20 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     break
                 }
             }
+        } else if language == .japanese {
+            if step.atSignal {
+                tokens.append(NKVoiceToken(slotID: 800111, text: NKVoiceSlotCatalog.defaultText(for: 800111, language: .japanese), pauseAfter: false))
+            } else {
+                switch step.category {
+                case .intersectionTurn:
+                    tokens.append(NKVoiceToken(slotID: 800114, text: NKVoiceSlotCatalog.defaultText(for: 800114, language: .japanese), pauseAfter: false))
+                case .rampOrHighway, .facilityOrSpecial:
+                    tokens.append(NKVoiceToken(slotID: 800115, text: NKVoiceSlotCatalog.defaultText(for: 800115, language: .japanese), pauseAfter: true))
+                case .destination:
+                    break
+                }
+            }
+            tokens.append(contentsOf: actionTokens(for: step, language: .japanese))
         } else {
             if step.atSignal {
                 tokens.append(NKVoiceToken(slotID: 800111, text: "在紅綠燈", pauseAfter: false))
@@ -901,14 +940,28 @@ public struct NavVoiceGuidanceEngine: Sendable {
         let arrivedTxt = localizedText(slotID: 900016, fallbackZh: "已抵達目的地", language: language)
         switch side {
         case .left:
+            let sideTxt: String = {
+                switch language {
+                case .english: return "on your left"
+                case .japanese: return "目的地は左側です"
+                case .traditionalChinese: return "位於您的左側"
+                }
+            }()
             return [
                 NKVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: true),
-                NKVoiceToken(slotID: nil, text: language == .english ? "on your left" : "位於您的左側", pauseAfter: false)
+                NKVoiceToken(slotID: nil, text: sideTxt, pauseAfter: false)
             ]
         case .right:
+            let sideTxt: String = {
+                switch language {
+                case .english: return "on your right"
+                case .japanese: return "目的地は右側です"
+                case .traditionalChinese: return "位於您的右側"
+                }
+            }()
             return [
                 NKVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: true),
-                NKVoiceToken(slotID: nil, text: language == .english ? "on your right" : "位於您的右側", pauseAfter: false)
+                NKVoiceToken(slotID: nil, text: sideTxt, pauseAfter: false)
             ]
         case .ahead:
             return [NKVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: false)]
@@ -925,18 +978,30 @@ public struct NavVoiceGuidanceEngine: Sendable {
         if meters >= 950.0 {
             let km = (meters / 100.0).rounded() / 10.0
             if Swift.abs(km - 1.0) < 0.05 {
+                let km1Text: String = {
+                    switch language {
+                    case .english: return "In 1 kilometer"
+                    case .japanese: return "1キロ先"
+                    case .traditionalChinese: return "1 公里後"
+                    }
+                }()
                 return NKVoiceToken(
                     slotID: 301000,
-                    text: language == .english ? "In 1 kilometer" : "1 公里後",
+                    text: km1Text,
                     pauseAfter: pauseAfter
                 )
             }
             let text: String
-            if language == .english {
+            switch language {
+            case .english:
                 text = (km.truncatingRemainder(dividingBy: 1.0) == 0)
                     ? "In \(Int(km)) kilometers"
                     : String(format: "In %.1f kilometers", km)
-            } else {
+            case .japanese:
+                text = (km.truncatingRemainder(dividingBy: 1.0) == 0)
+                    ? "\(Int(km))キロ先"
+                    : String(format: "%.1fキロ先", km)
+            case .traditionalChinese:
                 text = (km.truncatingRemainder(dividingBy: 1.0) == 0)
                     ? "\(Int(km)) 公里後"
                     : String(format: "%.1f 公里後", km)
@@ -944,9 +1009,13 @@ public struct NavVoiceGuidanceEngine: Sendable {
             return NKVoiceToken(slotID: nil, text: text, pauseAfter: pauseAfter)
         }
         let rounded100 = max(100, Int((meters / 100.0).rounded()) * 100)
-        let enText = "In \(rounded100) meters"
-        let zhText = "\(rounded100) 公尺後"
-        let chosen = (language == .english) ? enText : zhText
+        let chosen: String = {
+            switch language {
+            case .english: return "In \(rounded100) meters"
+            case .japanese: return "\(rounded100)メートル先"
+            case .traditionalChinese: return "\(rounded100) 公尺後"
+            }
+        }()
         switch rounded100 {
         case 100: return NKVoiceToken(slotID: 300210, text: chosen, pauseAfter: pauseAfter)
         case 200: return NKVoiceToken(slotID: 300220, text: chosen, pauseAfter: pauseAfter)
@@ -965,15 +1034,31 @@ public struct NavVoiceGuidanceEngine: Sendable {
         if meters >= 950.0 {
             let km = (meters / 100.0).rounded() / 10.0
             if Swift.abs(km - 1.0) < 0.05 {
-                return language == .english ? "1 kilometer" : " 1 公里後"
+                switch language {
+                case .english: return "1 kilometer"
+                case .japanese: return "1キロ直進し"
+                case .traditionalChinese: return " 1 公里後"
+                }
             }
             if km.truncatingRemainder(dividingBy: 1.0) == 0 {
-                return language == .english ? "\(Int(km)) kilometers" : " \(Int(km)) 公里後"
+                switch language {
+                case .english: return "\(Int(km)) kilometers"
+                case .japanese: return "\(Int(km))キロ直進し"
+                case .traditionalChinese: return " \(Int(km)) 公里後"
+                }
             }
-            return language == .english ? String(format: "%.1f kilometers", km) : String(format: " %.1f 公里後", km)
+            switch language {
+            case .english: return String(format: "%.1f kilometers", km)
+            case .japanese: return String(format: "%.1fキロ直進し", km)
+            case .traditionalChinese: return String(format: " %.1f 公里後", km)
+            }
         }
         let rounded100 = max(100, Int((meters / 100.0).rounded()) * 100)
-        return language == .english ? "\(rounded100) meters" : " \(rounded100) 公尺後"
+        switch language {
+        case .english: return "\(rounded100) meters"
+        case .japanese: return "\(rounded100)メートル直進し"
+        case .traditionalChinese: return " \(rounded100) 公尺後"
+        }
     }
 
     public static func classifyCategory(maneuver: NKManeuverKind, voiceCode: UInt32) -> NKManeuverCategory {

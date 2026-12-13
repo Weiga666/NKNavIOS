@@ -375,7 +375,11 @@ public struct DeveloperDebugSheetView: View {
                         Text("\(snap.stateLabel) (\(snap.activeStepIndex)/\(snap.totalEffectiveSteps))")
                             .font(.caption.monospacedDigit())
                     }
-                    LabeledContent(theme.tr("動態門檻 (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)", "Thresholds (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)")) {
+                    LabeledContent(theme.tr(
+                        "動態門檻 (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)",
+                        "Thresholds (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)",
+                        "動的閾値 (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)"
+                    )) {
                         Text("C \(Int(snap.dCloseMeters))m / P2 \(Int(snap.dPreMeters))m / P4 \(Int(snap.dPostP4MinMeters))m / P3 \(Int(snap.dPreviewMeters))m")
                             .font(.caption.monospacedDigit())
                     }

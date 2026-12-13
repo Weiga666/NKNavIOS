@@ -64,6 +64,10 @@ extension NavSessionController {
                             priority: .p2PreManeuver,
                             protected: true
                         )
+                        // Req #76: Playful Safe-Pass Easter Egg (990003) if cleared section zone within legal limit!
+                        if zone.speedLimitKmh > 0 && finalAvgKmh <= Double(zone.speedLimitKmh + themeManager.overspeedToleranceKmh) {
+                            audioManager.enqueueEasterEggPrompt(slotID: 990003, cooldownSeconds: 90.0, allowQueueIfBusy: true)
+                        }
                     }
                 } else {
                     tripRecorder.syncActiveSectionZoneAverage(nil)
@@ -139,11 +143,18 @@ extension NavSessionController {
                     lastSectionOverspeedVoiceTimestamp = timestamp
                     lastSectionTargetSpeedKmh = targetKmh
                     let vLang = audioManager.voiceLanguage
+                    let targetSpeedPhrase: String = {
+                        switch vLang {
+                        case .english: return "\(targetKmh) kilometers per hour"
+                        case .japanese: return "時速\(targetKmh)キロです"
+                        case .traditionalChinese: return " \(targetKmh) 公里"
+                        }
+                    }()
                     let tokens: [NKVoiceToken] = [
                         NKVoiceToken(slotID: 800404, text: NKVoiceSlotCatalog.defaultText(for: 800404, language: vLang), pauseAfter: false),
                         NKVoiceToken(
                             slotID: nil,
-                            text: vLang == .english ? "\(targetKmh) kilometers per hour" : " \(targetKmh) 公里",
+                            text: targetSpeedPhrase,
                             pauseAfter: false
                         )
                     ]
@@ -245,7 +256,13 @@ extension NavSessionController {
             ]
             if speedLimitKmh > 0 {
                 let limitSlot = Self.speedLimitVoiceSlot(forKmh: speedLimitKmh)
-                let limitStr = vLang == .english ? "speed limit \(speedLimitKmh)" : "限速 \(speedLimitKmh) 公里"
+                let limitStr: String = {
+                    switch vLang {
+                    case .english: return "speed limit \(speedLimitKmh)"
+                    case .japanese: return "制限速度は\(speedLimitKmh)キロです"
+                    case .traditionalChinese: return "限速 \(speedLimitKmh) 公里"
+                    }
+                }()
                 tokens.append(NKVoiceToken(slotID: limitSlot, text: limitStr, pauseAfter: false))
             }
             audioManager.enqueueSafetyTokens(

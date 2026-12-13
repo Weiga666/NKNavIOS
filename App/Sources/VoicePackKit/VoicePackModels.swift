@@ -94,9 +94,14 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             lastAppliedMixMode = nil
         }
     }
-    /// Req #74 (v1.0.32): Independent navigation voice language (`zh-TW` / `en-US`), decoupled from UI language!
+    /// Req #74 & #75 (v1.0.32–v1.0.33): Independent navigation voice language (`zh-TW` / `en-US` / `ja-JP`), decoupled from UI language!
     public var voiceLanguage: NKVoiceLanguage {
         didSet { UserDefaults.standard.set(voiceLanguage.rawValue, forKey: "nknav.voice.language") }
+    }
+    /// Req #76 (v1.0.33): Enables playful Easter Egg voice prompts (Slots 990001–990008, Zundamon Japanese scripts
+    /// out-of-the-box via TTS or custom imported VOICEVOX `.wav`/`.mp3`/`.m4a` files). Never blocks safety prompts!
+    public var enableEasterEggVoices: Bool {
+        didSet { UserDefaults.standard.set(enableEasterEggVoices, forKey: "nknav.voice.easterEggs") }
     }
     public var isMuted: Bool = false {
         didSet {
@@ -150,6 +155,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var deactivateSessionTask: Task<Void, Never>?
     @ObservationIgnored private var sessionObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var isAudioSessionActive: Bool = false
+    @ObservationIgnored private var lastEasterEggTimestamps: [UInt32: TimeInterval] = [:]
 
     public static var voicePacksRootDirectory: URL {
         let dir = BackupManager.userDataDirectory.appendingPathComponent("VoicePacks", isDirectory: true)
@@ -167,6 +173,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         self.voiceLoudnessBoost = UserDefaults.standard.object(forKey: "nknav.voice.loudnessBoost") as? Bool ?? true
         self.voiceLanguage = UserDefaults.standard.string(forKey: "nknav.voice.language")
             .flatMap(NKVoiceLanguage.init(rawValue:)) ?? .traditionalChinese
+        self.enableEasterEggVoices = UserDefaults.standard.object(forKey: "nknav.voice.easterEggs") as? Bool ?? true
         if let savedStr = UserDefaults.standard.string(forKey: "nknav.voice.activePackID") {
             self.activePackID = UUID(uuidString: savedStr)
         }
@@ -236,6 +243,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         self.voiceLoudnessBoost = UserDefaults.standard.object(forKey: "nknav.voice.loudnessBoost") as? Bool ?? true
         self.voiceLanguage = UserDefaults.standard.string(forKey: "nknav.voice.language")
             .flatMap(NKVoiceLanguage.init(rawValue:)) ?? .traditionalChinese
+        self.enableEasterEggVoices = UserDefaults.standard.object(forKey: "nknav.voice.easterEggs") as? Bool ?? true
         if let savedStr = UserDefaults.standard.string(forKey: "nknav.voice.activePackID") {
             self.activePackID = UUID(uuidString: savedStr)
         } else {
@@ -576,18 +584,50 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public func enqueueTrafficLightTurnPrompt(turnSlotID: UInt32, turnSpeechText: String, urgent: Bool = false) {
         let lang = voiceLanguage
         let tokens: [NKVoiceToken]
-        if lang == .english {
+        switch lang {
+        case .english:
             tokens = [
                 NKVoiceToken(slotID: turnSlotID, text: turnSpeechText.isEmpty ? "turn" : turnSpeechText),
                 NKVoiceToken(slotID: 800111, text: NKVoiceSlotCatalog.defaultText(for: 800111, language: .english))
             ]
-        } else {
+        case .japanese:
+            tokens = [
+                NKVoiceToken(slotID: 800111, text: NKVoiceSlotCatalog.defaultText(for: 800111, language: .japanese)),
+                NKVoiceToken(slotID: turnSlotID, text: turnSpeechText.isEmpty ? "曲がります" : turnSpeechText)
+            ]
+        case .traditionalChinese:
             tokens = [
                 NKVoiceToken(slotID: 800111, text: NKVoiceSlotCatalog.defaultText(for: 800111, language: .traditionalChinese)),
                 NKVoiceToken(slotID: turnSlotID, text: turnSpeechText.isEmpty ? "轉彎" : turnSpeechText)
             ]
         }
         enqueueNavigationTokens(tokens, priority: urgent ? .p2PreManeuver : .p3Preview)
+    }
+
+    /// Req #76 (v1.0.33): Plays a non-intrusive Easter Egg voice slot (`990001`–`990008`), e.g. VOICEVOX ずんだもん WAV
+    /// or native TTS fallback. Strictly lowest priority (`.p4PostManeuver`) with per-slot cooldown so it NEVER
+    /// interrupts active turn guidance, speed cameras, or P0 overspeed alarms!
+    public func enqueueEasterEggPrompt(slotID: UInt32, cooldownSeconds: TimeInterval = 30.0, allowQueueIfBusy: Bool = false) {
+        guard !isMuted, enableEasterEggVoices, !isOverspeedAlarmActive else { return }
+        let now = Date().timeIntervalSince1970
+        if let last = lastEasterEggTimestamps[slotID], (now - last) < cooldownSeconds {
+            return
+        }
+        let text = NKVoiceSlotCatalog.defaultText(for: slotID, language: voiceLanguage)
+        let tokens = [NKVoiceToken(slotID: slotID, text: text, pauseAfter: false)]
+        let items = resolveTokensToItems(tokens)
+        guard !items.isEmpty else { return }
+
+        let currentlyBusy = isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil
+        if currentlyBusy {
+            if allowQueueIfBusy && pendingNavFollowUp == nil && pendingSafetyFollowUp == nil {
+                lastEasterEggTimestamps[slotID] = now
+                pendingNavFollowUp = NKPendingUtterance(items: items, priority: .p4PostManeuver, isSafety: false, isProtected: false)
+            }
+            return
+        }
+        lastEasterEggTimestamps[slotID] = now
+        enqueueNavigationTokens(tokens, priority: .p4PostManeuver, allowSoftYield: true)
     }
 
     public func enqueueGuidedTurnSpeech(_ phrase: String, urgent: Bool = false) {
@@ -815,8 +855,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    /// Bug #100 + Req #74 (v1.0.32): Prefers the highest-quality installed voice for the active `voiceLanguage`
-    /// (Enhanced/Premium `en-US` when English voice is selected, or `zh-TW` when Traditional Chinese is selected).
+    /// Bug #100 + Req #74/#75 (v1.0.32–v1.0.33): Prefers the highest-quality installed voice for the active `voiceLanguage`
+    /// (Enhanced/Premium `ja-JP`, `en-US`, or `zh-TW`).
     private static func bestVoice(for language: NKVoiceLanguage) -> AVSpeechSynthesisVoice? {
         let targetPrefix = language.bcp47Code.lowercased()
         let exact = AVSpeechSynthesisVoice.speechVoices().filter {
@@ -825,13 +865,18 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         if let best = exact.max(by: { $0.quality.rawValue < $1.quality.rawValue }) {
             return best
         }
-        if language == .english {
-            let anyEn = AVSpeechSynthesisVoice.speechVoices().filter {
-                $0.language.lowercased().hasPrefix("en")
+        let langRoot: String = {
+            switch language {
+            case .english: return "en"
+            case .japanese: return "ja"
+            case .traditionalChinese: return "zh"
             }
-            if let best = anyEn.max(by: { $0.quality.rawValue < $1.quality.rawValue }) {
-                return best
-            }
+        }()
+        let broad = AVSpeechSynthesisVoice.speechVoices().filter {
+            $0.language.lowercased().hasPrefix(langRoot)
+        }
+        if let best = broad.max(by: { $0.quality.rawValue < $1.quality.rawValue }) {
+            return best
         }
         return AVSpeechSynthesisVoice(language: language.bcp47Code)
     }

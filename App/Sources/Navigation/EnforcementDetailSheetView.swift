@@ -76,7 +76,11 @@ public struct EnforcementDetailSheetView: View {
                                 .frame(width: 48, height: 48)
                                 .background(Circle().fill(.white))
                                 .overlay(Circle().strokeBorder(Color.red, lineWidth: 4.5))
-                                .accessibilityLabel(theme.tr("速限 \(item.speedLimitKmh) 公里", "Speed limit \(item.speedLimitKmh) km/h"))
+                                .accessibilityLabel(theme.tr(
+                                    "速限 \(item.speedLimitKmh) 公里",
+                                    "Speed limit \(item.speedLimitKmh) km/h",
+                                    "制限速度 \(item.speedLimitKmh) km/h"
+                                ))
                         }
                     }
                     .padding(16)
@@ -85,7 +89,11 @@ public struct EnforcementDetailSheetView: View {
                     // Bug #61 Fix: Exact AI Tech Enforcement violation items decoded from net.camera!
                     if !item.techItemsList.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            Label(theme.tr("本點位取締項目（共 \(item.techItemsList.count) 項）", "Enforced Violations (\(item.techItemsList.count))"), systemImage: "checklist")
+                            Label(theme.tr(
+                                "本點位取締項目（共 \(item.techItemsList.count) 項）",
+                                "Enforced Violations (\(item.techItemsList.count))",
+                                "取締り対象項目（計 \(item.techItemsList.count) 件）"
+                            ), systemImage: "checklist")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(.orange)
 
@@ -162,7 +170,7 @@ public struct EnforcementDetailSheetView: View {
                             detailRow(title: theme.tr("前方距離", "Distance Ahead"), value: dist >= 1000 ? String(format: "%.1f km", dist / 1000.0) : "\(max(10, Int((dist / 10.0).rounded() * 10))) m")
                         }
                         if item.zoneLengthMeters > 0 {
-                            detailRow(title: theme.tr("區間執法長度", "Zone Length"), value: theme.tr("\(item.zoneLengthMeters) 公尺", "\(item.zoneLengthMeters) m"))
+                            detailRow(title: theme.tr("區間執法長度", "Zone Length"), value: theme.tr("\(item.zoneLengthMeters) 公尺", "\(item.zoneLengthMeters) m", "\(item.zoneLengthMeters) m"))
                         }
                         detailRow(
                             title: theme.tr("執法類型代碼", "Enforcement Code"),

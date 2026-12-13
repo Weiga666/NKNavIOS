@@ -27,7 +27,8 @@ struct LiveRoadContextPillsView: View {
                             .foregroundStyle(.green)
                         Text(theme.tr(
                             "開放路肩 限速 \(nav.openShoulderSpeedKmh > 0 ? nav.openShoulderSpeedKmh : 60)",
-                            "Open Shoulder \(nav.openShoulderSpeedKmh > 0 ? nav.openShoulderSpeedKmh : 60) km/h"
+                            "Open Shoulder \(nav.openShoulderSpeedKmh > 0 ? nav.openShoulderSpeedKmh : 60) km/h",
+                            "路肩開放 制限 \(nav.openShoulderSpeedKmh > 0 ? nav.openShoulderSpeedKmh : 60) km/h"
                         ))
                             .font(.caption.bold())
                             .foregroundStyle(.white)
@@ -53,7 +54,8 @@ struct LiveRoadContextPillsView: View {
                             .foregroundStyle(.yellow)
                         Text(theme.tr(
                             "注意動物出沒 • \(NavigationHUDView.formatDistance(nav.roadkillDistanceMeters))",
-                            "Wildlife Ahead • \(NavigationHUDView.formatDistance(nav.roadkillDistanceMeters))"
+                            "Wildlife Ahead • \(NavigationHUDView.formatDistance(nav.roadkillDistanceMeters))",
+                            "動物飛び出し注意 • \(NavigationHUDView.formatDistance(nav.roadkillDistanceMeters))"
                         ))
                             .font(.caption.bold().monospacedDigit())
                             .foregroundStyle(.yellow)

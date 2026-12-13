@@ -74,7 +74,7 @@ public struct EmbeddedGoogleMapSearchView: View {
             ZStack(alignment: .bottom) {
                 GoogleMapsInteractiveWebView(
                     initialCenter: initialCenter,
-                    languageCode: theme.isEnglishUI ? "en" : "zh-TW",
+                    languageCode: theme.appLanguage.googleMapsHlCode,
                     requestedURL: submittedSearchURL,
                     onDetectedPlace: { title, coord in
                         currentWebTitle = title
@@ -93,7 +93,11 @@ public struct EmbeddedGoogleMapSearchView: View {
                                 .font(.subheadline.bold())
                                 .lineLimit(1)
                             Text(String(
-                                format: theme.isEnglishUI ? "%.5f, %.5f • Reviews & Street View" : "%.5f, %.5f • 可看評論與街景後直導",
+                                format: theme.tr(
+                                    "%.5f, %.5f • 可看評論與街景後直導",
+                                    "%.5f, %.5f • Reviews & Street View",
+                                    "%.5f, %.5f • 口コミ・ストリートビュー対応"
+                                ),
                                 coord.latitude,
                                 coord.longitude
                             ))
@@ -129,7 +133,7 @@ public struct EmbeddedGoogleMapSearchView: View {
                 if let resolved = await GoogleMapsLinkParser.resolveSharedInput(trimmed) {
                     currentWebTitle = resolved.title
                     detectedPinCoordinate = resolved.coordinate
-                    let hl = theme.isEnglishUI ? "en" : "zh-TW"
+                    let hl = theme.appLanguage.googleMapsHlCode
                     let urlStr = String(
                         format: "https://www.google.com/maps/place/%.6f,%.6f/@%.6f,%.6f,17z?hl=%@",
                         resolved.coordinate.latitude, resolved.coordinate.longitude,
@@ -142,7 +146,7 @@ public struct EmbeddedGoogleMapSearchView: View {
             return
         }
         let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? trimmed
-        let hl = theme.isEnglishUI ? "en" : "zh-TW"
+        let hl = theme.appLanguage.googleMapsHlCode
         let urlStr = String(
             format: "https://www.google.com/maps/search/%@/@%.5f,%.5f,15z?hl=%@",
             encoded,
