@@ -110,8 +110,19 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
     /// Req #74 & #75 (v1.0.32–v1.0.33): Independent navigation voice language (`zh-TW` / `en-US` / `ja-JP`), decoupled from UI language!
+    /// Bug #106 (v1.0.39): Switching voice language resets active voice-pack selections (`.nvpack` and Japanese-only VOICEVOX)
+    /// back to default so the newly chosen language speaks cleanly and UI pickers stay synchronized!
     public var voiceLanguage: NKVoiceLanguage {
-        didSet { UserDefaults.standard.set(voiceLanguage.rawValue, forKey: "nknav.voice.language") }
+        didSet {
+            UserDefaults.standard.set(voiceLanguage.rawValue, forKey: "nknav.voice.language")
+            guard oldValue != voiceLanguage else { return }
+            if activePackID != nil {
+                activePackID = nil
+            }
+            if voiceLanguage != .japanese && voicevox.isActive {
+                voicevox.deactivateVoicevox(markUserDisabled: true)
+            }
+        }
     }
     /// Req #76 (v1.0.33): Enables playful Easter Egg voice prompts (Slots 990001–990008, Zundamon Japanese scripts
     /// out-of-the-box via TTS or custom imported VOICEVOX `.wav`/`.mp3`/`.m4a` files). Never blocks safety prompts!
@@ -545,6 +556,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
 
         let isEnglish = (voiceLanguage == .english)
+        let isJapanese = (voiceLanguage == .japanese)
         for (idx, token) in tokens.enumerated() {
             // Tier 1 (Highest Priority): Imported or recorded custom audio file for this slot
             if let slotID = token.slotID,
@@ -552,7 +564,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                let relFile = pack.slotFiles[slotID] {
                 let fileURL = folderURL(for: pack.id).appendingPathComponent(relFile)
                 if FileManager.default.fileExists(atPath: fileURL.path) {
-                    flushClause(pauseAfterSec: 0.08)
+                    flushClause(pauseAfterSec: isJapanese ? 0.04 : 0.08)
                     resolved.append(.customFile(fileURL))
                     continue
                 }
@@ -572,8 +584,17 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 }
                 currentClause.append(part)
                 if token.pauseAfter && idx < tokens.count - 1 {
-                    let delay: Double = (token.slotID == 800116) ? 0.12 : 0.22
-                    flushClause(pauseAfterSec: delay)
+                    if isJapanese {
+                        // Bug #104 (v1.0.39): Keep Japanese utterances as ONE continuous sentence joined with `、`
+                        // so VOICEVOX `.vvm` & Japanese TTS produce natural prosody with a crisp ~100ms breath
+                        // instead of multi-clip ONNX synthesis gaps + 0.22s sleeps + WAV silence tails!
+                        if !currentClause.hasSuffix("、") && !currentClause.hasSuffix("。") && !currentClause.hasSuffix("！") {
+                            currentClause.append("、")
+                        }
+                    } else {
+                        let delay: Double = (token.slotID == 800116) ? 0.12 : 0.22
+                        flushClause(pauseAfterSec: delay)
+                    }
                 }
             }
         }
@@ -1223,7 +1244,36 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return encodeLoudnessBoostedWav(samples: samples, sampleRate: sampleRate, highBoost: highBoost)
     }
 
-    nonisolated private static func encodeLoudnessBoostedWav(samples: [Float], sampleRate: Double, highBoost: Bool) -> Data {
+    nonisolated private static func encodeLoudnessBoostedWav(samples rawSamples: [Float], sampleRate: Double, highBoost: Bool) -> Data {
+        // Bug #104 (v1.0.39): Trim excess leading/trailing dead silence (e.g. VOICEVOX pre/post phoneme padding)
+        // down to crisp 20ms lead-in + 30ms tail so consecutive prompts feel snappy and natural!
+        var firstActive = 0
+        var lastActive = rawSamples.count - 1
+        var foundActive = false
+        for i in 0..<rawSamples.count {
+            if Swift.abs(rawSamples[i]) > 0.004 {
+                firstActive = i
+                foundActive = true
+                break
+            }
+        }
+        let samples: ArraySlice<Float>
+        if foundActive {
+            for i in stride(from: rawSamples.count - 1, through: firstActive, by: -1) {
+                if Swift.abs(rawSamples[i]) > 0.004 {
+                    lastActive = i
+                    break
+                }
+            }
+            let leadPad = Int(sampleRate * 0.020)
+            let tailPad = Int(sampleRate * 0.030)
+            let trimStart = max(0, firstActive - leadPad)
+            let trimEnd = min(rawSamples.count - 1, lastActive + tailPad)
+            samples = (trimEnd > trimStart + 64) ? rawSamples[trimStart...trimEnd] : rawSamples[...]
+        } else {
+            samples = rawSamples[...]
+        }
+
         // Compute active speech RMS (ignoring leading/trailing silence < 0.005)
         var sumSq: Double = 0.0
         var activeCount: Int = 0
@@ -1260,11 +1310,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         withUnsafeBytes(of: dataBytes.littleEndian) { header.append(contentsOf: $0) }
 
         var pcm = [Int16](repeating: 0, count: sampleCount)
-        for i in 0..<sampleCount {
+        var outIdx = 0
+        for s in samples {
             // Smooth tanh soft-clipping limiter keeps peaks warm & completely free of harsh digital crackle
-            let driven = samples[i] * gain
+            let driven = s * gain
             let limited = tanh(driven * 1.05) * 0.96
-            pcm[i] = Int16(max(-32767.0, min(32767.0, (limited * 32767.0).rounded())))
+            pcm[outIdx] = Int16(max(-32767.0, min(32767.0, (limited * 32767.0).rounded())))
+            outIdx += 1
         }
         pcm.withUnsafeBufferPointer { buf in
             header.append(UnsafeBufferPointer(

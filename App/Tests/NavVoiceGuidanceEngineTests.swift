@@ -620,7 +620,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             step: stepA, nextStep: nil, remainingMeters: 500.0,
             nearPreviousSignal: false, dCloseMeters: 110.0, language: .japanese
         )
-        XCTAssertEqual(previewToks.map(\.text), ["500メートル先", "左側2車線を走行してください", "次の信号を", "左折です"])
+        XCTAssertEqual(previewToks.map(\.text), ["500メートル先", "左側2車線を走行してください", "信号で", "左折です"])
 
         let postToks = NavVoiceGuidanceEngine.buildPostDistanceAnnouncement(
             step: stepA, remainingMeters: 1000.0, language: .japanese

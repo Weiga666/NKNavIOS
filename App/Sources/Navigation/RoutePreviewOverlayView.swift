@@ -397,18 +397,21 @@ public struct RoutePreviewOverlayView: View {
                 .buttonStyle(.plain)
                 .disabled(selectedRoute == nil || nav.isRecalculatingPreview)
 
-                Button {
-                    onStartSimulation()
-                } label: {
-                    Label(theme.tr("模擬", "Sim"), systemImage: "play.fill")
-                        .font(.subheadline.bold())
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                        .background(theme.routeGlowColor.opacity(0.18), in: Capsule())
-                        .foregroundStyle(theme.routeGlowColor)
+                // Bug #105 (v1.0.39): Hide Simulation CTA in normal mode; only visible in Developer Debug Mode!
+                if nav.isDeveloperDebugMode {
+                    Button {
+                        onStartSimulation()
+                    } label: {
+                        Label(theme.tr("模擬", "Sim"), systemImage: "play.fill")
+                            .font(.subheadline.bold())
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .background(theme.routeGlowColor.opacity(0.18), in: Capsule())
+                            .foregroundStyle(theme.routeGlowColor)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(selectedRoute == nil || nav.isRecalculatingPreview)
                 }
-                .buttonStyle(.plain)
-                .disabled(selectedRoute == nil || nav.isRecalculatingPreview)
 
                 Button {
                     showStepsDrawer.toggle()

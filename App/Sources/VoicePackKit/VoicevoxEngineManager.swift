@@ -287,7 +287,7 @@ public final class VoicevoxEngineManager {
 
     // MARK: - Scan, Import, Download & Delete `.vvm` Packs
 
-    public func reloadInstalledPacks() async {
+    public func reloadInstalledPacks(allowAutoSelect: Bool = false) async {
         let dir = Self.modelsDirectory
         let scanned: [NKVoicevoxVvmPack] = await Task.detached(priority: .utility) {
             let fm = FileManager.default
@@ -339,10 +339,10 @@ public final class VoicevoxEngineManager {
         if let activeName = activeVvmFileName, !scanned.contains(where: { $0.fileName == activeName }) {
             deactivateVoicevox(markUserDisabled: false)
         }
-        // Bug #102 (v1.0.37): If the user already has `.vvm` packs on disk and hasn't explicitly turned VOICEVOX off,
-        // auto-activate the preferred talk style (e.g. ずんだもん ノーマル in 0.vvm) so it works immediately!
+        // Bug #102 & #106: Only auto-activate a `.vvm` pack on reload when explicitly allowed (i.e. Japanese voice active)
+        // and the user has not disabled VOICEVOX, so switching back to zh-TW / en-US never re-enables VOICEVOX!
         let userDisabled = UserDefaults.standard.bool(forKey: "nknav.voicevox.userDisabled")
-        if !userDisabled, activeStyleID == nil {
+        if allowAutoSelect, !userDisabled, activeStyleID == nil {
             if let preferredPack = scanned.first(where: { $0.characters.contains(where: { $0.name.contains("ずんだもん") }) })
                 ?? scanned.first(where: { !$0.characters.isEmpty }) {
                 autoSelectPreferredStyle(in: preferredPack)
@@ -595,7 +595,8 @@ public final class VoicevoxEngineManager {
     }
 
     private static func cacheFileURL(styleID: UInt32, speedScale: Double, highBoost: Bool, text: String) -> URL {
-        let key = "\(styleID)|\(String(format: "%.2f", speedScale))|\(highBoost ? 1 : 0)|\(text)"
+        // v2 cache key invalidates pre-v1.0.39 untrimmed-silence WAV files automatically (Bug #104)
+        let key = "v2|\(styleID)|\(String(format: "%.2f", speedScale))|\(highBoost ? 1 : 0)|\(text)"
         let digest = SHA256.hash(data: Data(key.utf8))
         let hashHex = digest.compactMap { String(format: "%02x", $0) }.joined()
         let styleDir = wavCacheDirectory.appendingPathComponent("style_\(styleID)", isDirectory: true)

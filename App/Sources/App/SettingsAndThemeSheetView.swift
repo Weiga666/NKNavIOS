@@ -175,8 +175,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.38"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "40"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.39"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "41"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -550,6 +550,7 @@ private struct VoiceSettingsContainerView: View {
                             set: { newKey in
                                 audio.voicevox.selectStyleByKey(newKey)
                                 if !newKey.isEmpty {
+                                    audio.activePackID = nil
                                     audio.voiceLanguage = .japanese
                                 }
                             }
@@ -667,7 +668,7 @@ private struct VoiceSettingsContainerView: View {
         .navigationTitle(theme.tr("語音設定與語音包", "Voice Settings & Packs", "音声設定・パック"))
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            await audio.voicevox.reloadInstalledPacks()
+            await audio.voicevox.reloadInstalledPacks(allowAutoSelect: audio.voiceLanguage == .japanese)
         }
         .sheet(isPresented: $showingVoicevoxSheet) {
             VoicevoxPackManagerView(audioManager: audio, theme: theme)
