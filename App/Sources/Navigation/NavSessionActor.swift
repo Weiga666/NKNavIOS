@@ -54,6 +54,7 @@ public struct NKVoiceEngineDebugSnapshot: Sendable {
     public let smoothedSpeedKmh: Double
     public let dCloseMeters: Double
     public let dPreMeters: Double
+    public let dPostP4MinMeters: Double
     public let dPreviewMeters: Double
     public let snappedLinkID: UInt32?
     public let roadName: String

@@ -365,7 +365,7 @@ public struct DeveloperDebugSheetView: View {
                             .font(.caption.monospacedDigit())
                     }
                     LabeledContent("動態門檻 (EMA \(Int(snap.smoothedSpeedKmh.rounded())) km/h)") {
-                        Text("近 \(Int(snap.dCloseMeters))m / 前 \(Int(snap.dPreMeters))m / 預 \(Int(snap.dPreviewMeters))m")
+                        Text("近 \(Int(snap.dCloseMeters))m / 前 \(Int(snap.dPreMeters))m / P4 \(Int(snap.dPostP4MinMeters))m / 預 \(Int(snap.dPreviewMeters))m")
                             .font(.caption.monospacedDigit())
                     }
                     VStack(alignment: .leading, spacing: 3) {

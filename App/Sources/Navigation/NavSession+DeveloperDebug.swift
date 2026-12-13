@@ -23,6 +23,7 @@ extension NavSessionController {
             smoothedSpeedKmh: v * 3.6,
             dCloseMeters: NavVoiceGuidanceEngine.dClose(speedMps: v),
             dPreMeters: NavVoiceGuidanceEngine.dPre(speedMps: v),
+            dPostP4MinMeters: NavVoiceGuidanceEngine.dPostP4Min(speedMps: v),
             dPreviewMeters: NavVoiceGuidanceEngine.dPreview(speedMps: v),
             snappedLinkID: lastSnappedLinkID,
             roadName: currentRoadName,
