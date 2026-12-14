@@ -2,12 +2,21 @@ name: Build NKNavIOS Unsigned IPA (SideStore / AltStore / Sideloadly)
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner label (switch to macos-15 when arm64 queue is clear)"
+        required: false
+        default: "macos-15-intel"
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
   push:
     branches: [ main ]
 
 jobs:
   build-ipa:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
