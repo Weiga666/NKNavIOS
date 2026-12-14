@@ -167,8 +167,15 @@ public struct NavVoiceGuidanceEngine: Sendable {
         min(250.0, max(60.0, v * 7.0))
     }
 
-    /// Req #62 (v1.0.28): Minimum remaining distance required after a turn to emit P4 ("繼續行駛 X 後…").
-    /// Segments in `[D_postClose(v), D_postP4Min(v))` stay quiet (skip both P4 and P3) and wait for P2.
+    /// Req #86 (v1.0.43): Threshold below which a newly entered segment immediately speaks P2 (instead of early P3),
+    /// ensuring at least 35m separation between early P3 and P2 so consecutive prompts never crowd each other.
+    public static func dPostClose(speedMps v: Double) -> Double {
+        max(85.0, dPre(speedMps: v) + 35.0)
+    }
+
+    /// Req #62 & #86 (v1.0.43): Minimum remaining distance required after a turn/start to emit P4 ("繼續行駛 X 後…").
+    /// Segments in `[D_postClose(v), D_postP4Min(v))` immediately emit an early P3 preview (with distance, lane & turn)
+    /// so drivers ALWAYS get instant guidance right after turning without waiting in silence!
     public static func dPostP4Min(speedMps v: Double) -> Double {
         min(500.0, max(250.0, v * 18.0))
     }
@@ -341,7 +348,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
         // Item #2 Fix: Keep consecutive-maneuver chaining threshold generous (>= 110m in city, up to 180m on highway)
         // so consecutive urban turns (typically 50m–105m apart) ALWAYS chain with 「然後...」 even when slowing down!
         let dChainCloseVal = max(110.0, min(180.0, dCloseVal))
-        let dPostCloseVal = max(75.0, dCloseVal)
+        let dPostCloseVal = Self.dPostClose(speedMps: v)
 
         // 1. Check if the vehicle has physically completed the active maneuver step (index advancement)
         if state != .postManeuver && state != .arrived {
@@ -387,22 +394,23 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     state = .preManeuver
                     continue
                 }
-                // Req #62 (v1.0.28): Tightened INIT_CHECK routing to prevent noisy P4/P3 on short initial legs:
-                // - rem < D_preview(v): skip P4 & P3, go directly to PRE_MANEUVER (immediately fires P2 if rem <= D_pre(v))
-                // - D_preview(v) <= rem < D_preview(v) + D_buffer: skip departure P4, go directly to PREVIEW
-                // - rem >= D_preview(v) + D_buffer: speak departure P4 then enter PREVIEW
-                if rem < dPreviewVal {
-                    steps[activeIndex].previewAnnounced = true
-                    state = .preManeuver
-                    continue
-                } else if rem >= dPreviewVal + Self.defaultBufferMeters {
-                    state = .preview
-                    let tokens = Self.buildPostDistanceAnnouncement(step: step, remainingMeters: rem, language: language)
-                    return NKVoiceGuidanceEmission(priority: .p4PostManeuver, tokens: tokens)
-                } else {
-                    state = .preview
-                    continue
-                }
+                // Req #86 (v1.0.43): Unified zero-silence 4-band segment-entry guidance (shared with POST_MANEUVER):
+                // - `< D_postClose(v)` (or dest `< D_close(v)`): immediate P2 (or P1) -> WAIT_COMPLETE
+                // - `[D_postClose(v), D_postP4Min(v))`: immediate early P3 (distance + lane + turn) -> PRE_MANEUVER -> P2
+                // - `[D_postP4Min(v), D_preview(v) + D_buffer)`: immediate P4 (skip P3) -> PRE_MANEUVER -> P2
+                // - `>= D_preview(v) + D_buffer`: immediate P4 -> PREVIEW -> P3 -> P2
+                steps[activeIndex].postAnnounced = true
+                return emitImmediateSegmentEntryGuidance(
+                    step: step,
+                    nextStep: nextStep,
+                    rem: rem,
+                    dCloseVal: dCloseVal,
+                    dPostCloseVal: dPostCloseVal,
+                    dPostP4MinVal: dPostP4MinVal,
+                    dPreviewVal: dPreviewVal,
+                    dChainCloseVal: dChainCloseVal,
+                    signalContextForStep: signalContextForStep
+                )
 
             case .preview:
                 if step.previewAnnounced || step.preAnnounced {
@@ -532,65 +540,115 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     continue
                 }
 
-                // Branch 1: Destination close (P1)
-                if step.isDestination && rem < dCloseVal {
-                    steps[activeIndex].previewAnnounced = true
-                    steps[activeIndex].preAnnounced = true
-                    if rem <= Self.arrivalTriggerRadiusMeters {
-                        state = .arrived
-                        return NKVoiceGuidanceEmission(
-                            priority: .p1Arrival,
-                            tokens: Self.buildArrivalAnnouncement(side: step.destinationSide, language: language)
-                        )
-                    } else {
-                        state = .waitComplete
-                        return NKVoiceGuidanceEmission(
-                            priority: .p1Arrival,
-                            tokens: Self.buildDestinationApproachingAnnouncement(side: step.destinationSide, language: language)
-                        )
-                    }
-                }
-
-                // Branch 2: Next maneuver close (P2 pre-announcement directly, skip independent PRE_MANEUVER!)
-                if !step.isDestination && rem < dPostCloseVal {
-                    steps[activeIndex].previewAnnounced = true
-                    steps[activeIndex].preAnnounced = true
-                    state = .waitComplete
-                    let tokens = Self.buildPreAnnouncement(
-                        step: step,
-                        nextStep: nextStep,
-                        dCloseMeters: dChainCloseVal,
-                        depth: 0,
-                        language: language
-                    )
-                    return NKVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
-                }
-
-                // Branch 3 (Req #62, v1.0.28): Short-segment quiet band `[D_postClose(v), D_postP4Min(v))`
-                // Silently skip both P4 and P3 and enter PRE_MANEUVER directly to await P2 (if already <= D_pre, fires P2 immediately).
-                if rem < dPostP4MinVal {
-                    steps[activeIndex].previewAnnounced = true
-                    state = .preManeuver
-                    continue
-                }
-
-                // Branch 4 (`L >= D_postP4Min(v)`): Emit P4 ("繼續行駛 {距離} 後，{下一動作}") then route:
-                // - `L >= D_preview(v) + D_buffer` -> PREVIEW (P4 + P3 + P2)
-                // - `L <  D_preview(v) + D_buffer` -> skip P3 (`previewAnnounced = true`) -> PRE_MANEUVER (P4 + P2)
-                if rem >= dPreviewVal + Self.defaultBufferMeters {
-                    state = .preview
-                } else {
-                    steps[activeIndex].previewAnnounced = true
-                    state = .preManeuver
-                }
-                let tokens = Self.buildPostDistanceAnnouncement(step: step, remainingMeters: rem, language: language)
-                return NKVoiceGuidanceEmission(priority: .p4PostManeuver, tokens: tokens)
+                // Req #86 (v1.0.43): Every turn completion ALWAYS delivers immediate next-step guidance
+                // via the unified 4-band ladder (P1/P2 for very close, early P3 for short-medium, P4 for medium/long)!
+                return emitImmediateSegmentEntryGuidance(
+                    step: step,
+                    nextStep: nextStep,
+                    rem: rem,
+                    dCloseVal: dCloseVal,
+                    dPostCloseVal: dPostCloseVal,
+                    dPostP4MinVal: dPostP4MinVal,
+                    dPreviewVal: dPreviewVal,
+                    dChainCloseVal: dChainCloseVal,
+                    signalContextForStep: signalContextForStep
+                )
 
             case .arrived:
                 return nil
             }
         }
         return nil
+    }
+
+    /// Req #86 (v1.0.43): Unified zero-silence 4-band guidance emitted immediately on entering a new segment
+    /// (both right after completing a turn in `POST_MANEUVER` and at route start / reroute in `INIT_CHECK`):
+    /// 1. Destination close (`rem < D_close(v)`) -> immediate P1 arrival/approaching -> `WAIT_COMPLETE`/`ARRIVED`
+    /// 2. Turn very close (`rem < D_postClose(v)`, `max(85, D_pre + 35)`) -> immediate P2 -> `WAIT_COMPLETE` (1 prompt total)
+    /// 3. Short-medium (`D_postClose(v) <= rem < D_postP4Min(v)`) -> immediate **early P3** (distance + lane + turn!)
+    ///    with `previewAnnounced = true` -> `PRE_MANEUVER` -> P2 at `D_pre(v)` (2 prompts total, `>= 35m` apart)
+    /// 4. Medium/Long (`rem >= D_postP4Min(v)`) -> immediate P4:
+    ///    - `rem < D_preview(v) + D_buffer` -> skip P3 -> `PRE_MANEUVER` -> P2 (2 prompts total)
+    ///    - `rem >= D_preview(v) + D_buffer` -> `PREVIEW` -> P3 -> P2 (3 prompts total)
+    private mutating func emitImmediateSegmentEntryGuidance(
+        step: NKVoiceGuidanceStep,
+        nextStep: NKVoiceGuidanceStep?,
+        rem: Double,
+        dCloseVal: Double,
+        dPostCloseVal: Double,
+        dPostP4MinVal: Double,
+        dPreviewVal: Double,
+        dChainCloseVal: Double,
+        signalContextForStep: (NKVoiceGuidanceStep) -> NKSignalAheadContext
+    ) -> NKVoiceGuidanceEmission {
+        // Band 1a: Destination close (P1)
+        if step.isDestination && rem < dCloseVal {
+            steps[activeIndex].previewAnnounced = true
+            steps[activeIndex].preAnnounced = true
+            if rem <= Self.arrivalTriggerRadiusMeters {
+                state = .arrived
+                return NKVoiceGuidanceEmission(
+                    priority: .p1Arrival,
+                    tokens: Self.buildArrivalAnnouncement(side: step.destinationSide, language: language)
+                )
+            } else {
+                state = .waitComplete
+                return NKVoiceGuidanceEmission(
+                    priority: .p1Arrival,
+                    tokens: Self.buildDestinationApproachingAnnouncement(side: step.destinationSide, language: language)
+                )
+            }
+        }
+
+        // Band 1b: Next maneuver very close (`rem < D_postClose(v)`) -> immediate P2, no redundant preview!
+        if !step.isDestination && rem < dPostCloseVal {
+            steps[activeIndex].previewAnnounced = true
+            steps[activeIndex].preAnnounced = true
+            state = .waitComplete
+            let tokens = Self.buildPreAnnouncement(
+                step: step,
+                nextStep: nextStep,
+                dCloseMeters: dChainCloseVal,
+                depth: 0,
+                language: language
+            )
+            return NKVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
+        }
+
+        // Band 2: Short-medium segment (`D_postClose(v) <= rem < D_postP4Min(v)`) -> immediate EARLY P3!
+        // Gives the driver instant distance + lane guidance + signal/turn awareness right after turning,
+        // then awaits final P2 at `D_pre(v)` (guaranteed >= 35m later, zero double-talk!).
+        if rem < dPostP4MinVal {
+            steps[activeIndex].previewAnnounced = true
+            state = .preManeuver
+            let sigCtx = signalContextForStep(step)
+            let nearPrevSignal = step.atSignal &&
+                sigCtx.countAhead == 2 &&
+                sigCtx.spacingBetweenLastTwoLightsMeters <= 240.0 &&
+                sigCtx.distToFirstLightMeters >= 35.0
+            let tokens = Self.buildPreviewAnnouncement(
+                step: step,
+                nextStep: nextStep,
+                remainingMeters: rem,
+                nearPreviousSignal: nearPrevSignal,
+                dCloseMeters: dChainCloseVal,
+                depth: 0,
+                language: language
+            )
+            return NKVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
+        }
+
+        // Band 3 & 4 (`rem >= D_postP4Min(v)`): Emit P4 ("繼續行駛 {距離} 後，{下一動作}") then route:
+        // - `rem >= D_preview(v) + D_buffer` -> PREVIEW (P4 -> P3 -> P2)
+        // - `rem <  D_preview(v) + D_buffer` -> skip P3 (`previewAnnounced = true`) -> PRE_MANEUVER (P4 -> P2)
+        if rem >= dPreviewVal + Self.defaultBufferMeters {
+            state = .preview
+        } else {
+            steps[activeIndex].previewAnnounced = true
+            state = .preManeuver
+        }
+        let tokens = Self.buildPostDistanceAnnouncement(step: step, remainingMeters: rem, language: language)
+        return NKVoiceGuidanceEmission(priority: .p4PostManeuver, tokens: tokens)
     }
 
     // MARK: - Section 5 Phrase Builders (Tokenized for TTS-First + Custom Voice Pack Override)

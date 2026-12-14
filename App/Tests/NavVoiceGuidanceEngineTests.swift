@@ -414,15 +414,15 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let sigStep = makeStep(routeIdx: 1, distFromPrev: 420, atSignal: true, actionSlot: 900001, actionText: "右轉")
         var eng = NavVoiceGuidanceEngine()
         eng.reset(steps: [sigStep], initialSpeedKmh: 50.0) // D_preview ≈ 305.56m, D_preview + 150 ≈ 455.56m
-        // First enter PREVIEW silently in [D_preview, D_preview + D_buffer)
+        // First enter PREVIEW via departure P4 (>= D_preview + D_buffer = 455.56m)
         let emInit = eng.evaluateWithCurrentSpeed(
-            remainingDistanceToStep: { _ in 360.0 },
+            remainingDistanceToStep: { _ in 500.0 },
             currentRouteStepIndex: 1,
             signalContextForStep: { _ in
-                NKSignalAheadContext(countAhead: 2, distToFirstLightMeters: 170.0, spacingBetweenLastTwoLightsMeters: 185.0)
+                NKSignalAheadContext(countAhead: 2, distToFirstLightMeters: 310.0, spacingBetweenLastTwoLightsMeters: 185.0)
             }
         )
-        XCTAssertNil(emInit)
+        XCTAssertEqual(emInit?.priority, .p4PostManeuver)
         XCTAssertEqual(eng.state, .preview)
         // Cross into <= D_preview(50) with < 35m to 1st light -> P3 switches to direct signal wording
         let em = eng.evaluateWithCurrentSpeed(
@@ -477,24 +477,33 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             return (eng, em)
         }
 
-        // Band 1a (Lower edge 80m) & Band 1b (Upper edge 249m): Silent skip of P4 & P3 -> ONLY P2 fires!
-        for remStart in [80.0, 249.0] {
+        // Band 1 (< D_postClose(40) ≈ 112.78m, e.g. 80m & 110m): Immediate P2 -> WAIT_COMPLETE (1 prompt total!)
+        for remStart in [80.0, 110.0] {
+            let (eng, postEm) = enterPostManeuverAt40Kmh(segmentB: remStart, initialRemB: remStart)
+            XCTAssertEqual(postEm?.priority, .p2PreManeuver, "At 40 km/h with L=\(remStart)m (<113m), POST_MANEUVER must immediately emit P2")
+            XCTAssertEqual(postEm?.renderedDefaultText, "在紅綠燈左轉")
+            XCTAssertEqual(eng.state, .waitComplete)
+            XCTAssertTrue(eng.steps[1].postAnnounced)
+            XCTAssertTrue(eng.steps[1].previewAnnounced)
+            XCTAssertTrue(eng.steps[1].preAnnounced)
+        }
+
+        // Band 2 (113m ~ 249m, e.g. 120m & 249m): Immediate EARLY P3 (zero silence after turn!) -> P2 at <= 77.78m (2 prompts total!)
+        for remStart in [120.0, 249.0] {
             var (eng, postEm) = enterPostManeuverAt40Kmh(segmentB: remStart, initialRemB: remStart)
-            XCTAssertNil(postEm, "At 40 km/h with L=\(remStart)m, POST_MANEUVER must silently skip P4 & P3")
+            XCTAssertEqual(postEm?.priority, .p3Preview, "At 40 km/h with L=\(remStart)m, POST_MANEUVER must immediately emit early P3")
             XCTAssertEqual(eng.state, .preManeuver)
             XCTAssertTrue(eng.steps[1].postAnnounced)
             XCTAssertTrue(eng.steps[1].previewAnnounced)
             XCTAssertFalse(eng.steps[1].preAnnounced)
 
-            // Approaching through 180m / 100m stays completely silent (no P3!)
-            if remStart > 100.0 {
-                let midEm = eng.evaluateWithCurrentSpeed(
-                    remainingDistanceToStep: { _ in 100.0 },
-                    currentRouteStepIndex: 2,
-                    trafficLightsAheadCount: { _ in 1 }
-                )
-                XCTAssertNil(midEm)
-            }
+            // Approaching 100m stays silent (P3 already spoken early!)
+            let midEm = eng.evaluateWithCurrentSpeed(
+                remainingDistanceToStep: { _ in 100.0 },
+                currentRouteStepIndex: 2,
+                trafficLightsAheadCount: { _ in 1 }
+            )
+            XCTAssertNil(midEm)
 
             // Crossing <= D_pre(40) = 77.78m fires P2
             let preEm = eng.evaluateWithCurrentSpeed(
@@ -507,7 +516,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertEqual(eng.state, .waitComplete)
         }
 
-        // Band 2 (250m & 449m): Speaks P4, skips P3 (`previewAnnounced = true`, `.preManeuver`), then speaks P2!
+        // Band 3 (250m & 449m): Speaks P4, skips P3 (`previewAnnounced = true`, `.preManeuver`), then speaks P2!
         for remStart in [250.0, 449.0] {
             var (eng, postEm) = enterPostManeuverAt40Kmh(segmentB: remStart, initialRemB: remStart)
             XCTAssertEqual(postEm?.priority, .p4PostManeuver, "At 40 km/h with L=\(remStart)m, POST_MANEUVER must emit P4")
@@ -534,7 +543,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertEqual(eng.state, .waitComplete)
         }
 
-        // Band 3 (>= 450m, e.g. 450m & 600m): Full P4 -> P3 -> P2 sequence!
+        // Band 4 (>= 450m, e.g. 450m & 600m): Full P4 -> P3 -> P2 sequence!
         for remStart in [450.0, 600.0] {
             var (eng, postEm) = enterPostManeuverAt40Kmh(segmentB: remStart, initialRemB: remStart)
             XCTAssertEqual(postEm?.priority, .p4PostManeuver)
@@ -564,36 +573,35 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         }
     }
 
-    /// Req #62 (v1.0.28): Verifies tightened INIT_CHECK routing at 40 km/h (`D_pre ≈ 77.78m`, `D_preview = 300m`, `D_buffer = 150m`).
+    /// Req #86 (v1.0.43): Verifies unified zero-silence INIT_CHECK 4-band routing at 40 km/h
+    /// (`D_pre ≈ 77.78m`, `D_postClose ≈ 112.78m`, `D_postP4Min = 250m`, `D_preview = 300m`, `D_buffer = 150m`).
     func testTightenedInitCheckBandsAt40Kmh() {
         let stepA = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: 900002, actionText: "左轉")
 
-        // 1. rem <= D_pre (70m): immediate P2
+        // 1. rem < D_postClose (100m): immediate P2 -> WAIT_COMPLETE
         var eng1 = NavVoiceGuidanceEngine()
         eng1.reset(steps: [stepA], initialSpeedKmh: 40.0)
-        let em1 = eng1.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 70.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
+        let em1 = eng1.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 100.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
         XCTAssertEqual(em1?.priority, .p2PreManeuver)
         XCTAssertEqual(eng1.state, .waitComplete)
 
-        // 2. D_pre < rem < D_preview (200m): skip P4 & P3, enter PRE_MANEUVER silently -> P2 only at 75m
+        // 2. D_postClose <= rem < D_postP4Min (200m): immediate EARLY P3 -> PRE_MANEUVER -> P2 at 75m
         var eng2 = NavVoiceGuidanceEngine()
         eng2.reset(steps: [stepA], initialSpeedKmh: 40.0)
         let em2Init = eng2.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 200.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
-        XCTAssertNil(em2Init)
+        XCTAssertEqual(em2Init?.priority, .p3Preview)
         XCTAssertEqual(eng2.state, .preManeuver)
         XCTAssertTrue(eng2.steps[0].previewAnnounced)
         let em2Pre = eng2.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 75.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
         XCTAssertEqual(em2Pre?.priority, .p2PreManeuver)
 
-        // 3. D_preview <= rem < D_preview + D_buffer (350m): skip departure P4, enter PREVIEW silently -> P3 at 295m -> P2 at 75m
+        // 3. D_postP4Min <= rem < D_preview + D_buffer (350m): immediate P4 (skip P3) -> PRE_MANEUVER -> P2 at 75m
         var eng3 = NavVoiceGuidanceEngine()
         eng3.reset(steps: [stepA], initialSpeedKmh: 40.0)
         let em3Init = eng3.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 350.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
-        XCTAssertNil(em3Init)
-        XCTAssertEqual(eng3.state, .preview)
-        XCTAssertFalse(eng3.steps[0].previewAnnounced)
-        let em3Prev = eng3.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 295.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
-        XCTAssertEqual(em3Prev?.priority, .p3Preview)
+        XCTAssertEqual(em3Init?.priority, .p4PostManeuver)
+        XCTAssertEqual(eng3.state, .preManeuver)
+        XCTAssertTrue(eng3.steps[0].previewAnnounced)
         let em3Pre = eng3.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 75.0 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 1 })
         XCTAssertEqual(em3Pre?.priority, .p2PreManeuver)
 
