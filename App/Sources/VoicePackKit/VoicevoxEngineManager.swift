@@ -483,11 +483,12 @@ public final class VoicevoxEngineManager {
         } else {
             self.activeStyleID = nil
         }
-        self.activeCharacterName = UserDefaults.standard.string(forKey: "nknav.voicevox.activeCharacterName") ?? ""
+        let savedCharName = UserDefaults.standard.string(forKey: "nknav.voicevox.activeCharacterName") ?? ""
+        self.activeCharacterName = savedCharName
         self.activeStyleName = UserDefaults.standard.string(forKey: "nknav.voicevox.activeStyleName") ?? ""
         let loadedPacks = Self.loadCharacterScriptPacks()
         self.characterScriptPacks = loadedPacks
-        let charKey = self.activeCharacterName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let charKey = savedCharName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !charKey.isEmpty, let pack = loadedPacks[charKey] {
             self.zundamonToneEnabled = pack.useZundamonTone
         } else if !charKey.isEmpty {
@@ -507,11 +508,12 @@ public final class VoicevoxEngineManager {
         } else {
             self.activeStyleID = nil
         }
-        self.activeCharacterName = UserDefaults.standard.string(forKey: "nknav.voicevox.activeCharacterName") ?? ""
+        let savedCharName = UserDefaults.standard.string(forKey: "nknav.voicevox.activeCharacterName") ?? ""
+        self.activeCharacterName = savedCharName
         self.activeStyleName = UserDefaults.standard.string(forKey: "nknav.voicevox.activeStyleName") ?? ""
         let loadedPacks = Self.loadCharacterScriptPacks()
         self.characterScriptPacks = loadedPacks
-        let charKey = self.activeCharacterName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let charKey = savedCharName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !charKey.isEmpty, let pack = loadedPacks[charKey] {
             self.zundamonToneEnabled = pack.useZundamonTone
         } else if !charKey.isEmpty {
