@@ -127,6 +127,7 @@ public final class VoicevoxEngineManager {
     }
 
     @ObservationIgnored private var activeLoadedModelIdHex: String?
+    @ObservationIgnored private var loadedVvmFileName: String?
     @ObservationIgnored private var precacheTask: Task<Void, Never>?
 
     public var isRuntimeAvailable: Bool {
@@ -347,6 +348,9 @@ public final class VoicevoxEngineManager {
                 ?? scanned.first(where: { !$0.characters.isEmpty }) {
                 autoSelectPreferredStyle(in: preferredPack)
             }
+        } else if isActive {
+            // Pre-warm already-active .vvm weights into RAM silently so first prompt speaks immediately
+            Task { _ = await ensureEngineAndActiveModelLoaded() }
         }
     }
 
@@ -454,6 +458,10 @@ public final class VoicevoxEngineManager {
         if activeVvmFileName == pack.fileName {
             deactivateVoicevox()
         }
+        if loadedVvmFileName == pack.fileName {
+            loadedVvmFileName = nil
+            activeLoadedModelIdHex = nil
+        }
         if !pack.modelIdHex.isEmpty {
             let hex = pack.modelIdHex
             await Task.detached(priority: .utility) {
@@ -474,6 +482,8 @@ public final class VoicevoxEngineManager {
         // Automatically enable Zundamon 「〜なのだ！」 tone for Zundamon, standard Japanese for other speakers
         zundamonToneEnabled = character.name.contains("ずんだもん")
         lastErrorMessage = nil
+        // Bug #110 (v1.0.41): Warm up ONNX + .vvm weights in background so the first road prompt has zero cold-start delay!
+        Task { _ = await ensureEngineAndActiveModelLoaded() }
     }
 
     public func deactivateVoicevox(markUserDisabled: Bool = true) {
@@ -554,11 +564,15 @@ public final class VoicevoxEngineManager {
             lastErrorMessage = "VOICEVOX Core XCFramework is unavailable in this build."
             return false
         }
+        guard let activeFile = activeVvmFileName else { return false }
+        // Bug #110 (v1.0.41): Fast-path! Never re-open the 59MB .vvm ZIP from flash disk once already loaded in RAM!
+        if isEngineInitialized && loadedVvmFileName == activeFile && activeLoadedModelIdHex != nil {
+            return true
+        }
         guard let dictURL = Self.openJtalkDictionaryURL else {
             lastErrorMessage = "OpenJTalk 辞書が見つかりません (open_jtalk_dic_utf_8-1.11)。"
             return false
         }
-        guard let activeFile = activeVvmFileName else { return false }
         let vvmURL = Self.modelsDirectory.appendingPathComponent(activeFile)
         guard FileManager.default.fileExists(atPath: vvmURL.path) else { return false }
 
@@ -569,7 +583,7 @@ public final class VoicevoxEngineManager {
         let outcome: Result<String, Error> = await Task.detached(priority: .userInitiated) {
             do {
                 let bridge = NKVoicevoxBridge.shared()
-                try bridge.initialize(openJtalkDictPath: dictPath, cpuThreads: 2)
+                try bridge.initialize(openJtalkDictPath: dictPath, cpuThreads: 4)
                 let newHex = try bridge.loadVvm(atPath: vvmPath)
                 if let prev = prevLoadedHex, !prev.isEmpty, prev != newHex {
                     // Unload previously loaded VVM model weights to keep iOS memory footprint low!
@@ -585,6 +599,7 @@ public final class VoicevoxEngineManager {
         case .success(let hex):
             isEngineInitialized = true
             activeLoadedModelIdHex = hex
+            loadedVvmFileName = activeFile
             loadedModelIdHexes = [hex]
             lastErrorMessage = nil
             return true
@@ -621,16 +636,24 @@ public final class VoicevoxEngineManager {
         guard await ensureEngineAndActiveModelLoaded() else { return nil }
 
         // 3. Off-main neural synthesis via `voicevox_core` + loudness normalization
-        let wavData: Data? = await Task.detached(priority: .userInitiated) {
-            guard let rawWav = try? NKVoicevoxBridge.shared().synthesize(text: finalText, styleId: styleID, speedScale: speed) else {
-                return nil
+        let synthResult: Result<Data, Error> = await Task.detached(priority: .userInitiated) {
+            do {
+                let rawWav = try NKVoicevoxBridge.shared().synthesize(text: finalText, styleId: styleID, speedScale: speed)
+                let boosted = AudioPromptManager.boostWavLoudness(wavData: rawWav, highBoost: highBoost)
+                try? boosted.write(to: cacheURL, options: .atomic)
+                return .success(boosted)
+            } catch {
+                return .failure(error)
             }
-            let boosted = AudioPromptManager.boostWavLoudness(wavData: rawWav, highBoost: highBoost)
-            try? boosted.write(to: cacheURL, options: .atomic)
-            return boosted
         }.value
 
-        return wavData
+        switch synthResult {
+        case .success(let wav):
+            return wav
+        case .failure(let err):
+            lastErrorMessage = err.localizedDescription
+            return nil
+        }
     }
 
     /// Pre-synthesizes all 83 catalog navigation + Easter Egg slots for the currently selected `.vvm` style

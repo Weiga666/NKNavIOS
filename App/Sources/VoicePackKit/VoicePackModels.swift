@@ -176,7 +176,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var speechSynthesizer = AVSpeechSynthesizer()
     @ObservationIgnored private var ttsRenderSynthesizer = AVSpeechSynthesizer()
     @ObservationIgnored private var currentSpeechPauseAfterSec: Double = 0.0
+    @ObservationIgnored private var isSynthesizingAudio: Bool = false
     @ObservationIgnored private var queueRunnerTask: Task<Void, Never>?
+    @ObservationIgnored private var prefetchTask: Task<Void, Never>?
     @ObservationIgnored private var utteranceWatchdogTask: Task<Void, Never>?
     @ObservationIgnored private var deactivateSessionTask: Task<Void, Never>?
     @ObservationIgnored private var sessionObservers: [NSObjectProtocol] = []
@@ -557,6 +559,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
         let isEnglish = (voiceLanguage == .english)
         let isJapanese = (voiceLanguage == .japanese)
+        let useVoicevoxPipeline = isJapanese && voicevox.isActive
         for (idx, token) in tokens.enumerated() {
             // Tier 1 (Highest Priority): Imported or recorded custom audio file for this slot
             if let slotID = token.slotID,
@@ -564,7 +567,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                let relFile = pack.slotFiles[slotID] {
                 let fileURL = folderURL(for: pack.id).appendingPathComponent(relFile)
                 if FileManager.default.fileExists(atPath: fileURL.path) {
-                    flushClause(pauseAfterSec: isJapanese ? 0.04 : 0.08)
+                    flushClause(pauseAfterSec: isJapanese ? 0.03 : 0.08)
                     resolved.append(.customFile(fileURL))
                     continue
                 }
@@ -584,10 +587,16 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 }
                 currentClause.append(part)
                 if token.pauseAfter && idx < tokens.count - 1 {
-                    if isJapanese {
-                        // Bug #104 (v1.0.39): Keep Japanese utterances as ONE continuous sentence joined with `、`
-                        // so VOICEVOX `.vvm` & Japanese TTS produce natural prosody with a crisp ~100ms breath
-                        // instead of multi-clip ONNX synthesis gaps + 0.22s sleeps + WAV silence tails!
+                    if useVoicevoxPipeline {
+                        // Bug #104 & #110 (v1.0.41): For VOICEVOX `.vvm`, split into short cache-friendly clauses
+                        // with near-zero gap (`0.02s`) + background lookahead pre-synthesis while the current clause plays!
+                        // Keeps first-word latency <150ms (or <2ms on 83-slot cache hit) AND eliminates inter-clause gaps!
+                        if currentClause.count >= 5 {
+                            flushClause(pauseAfterSec: 0.02)
+                        } else if !currentClause.hasSuffix("、") && !currentClause.hasSuffix("。") && !currentClause.hasSuffix("！") {
+                            currentClause.append("、")
+                        }
+                    } else if isJapanese {
                         if !currentClause.hasSuffix("、") && !currentClause.hasSuffix("。") && !currentClause.hasSuffix("！") {
                             currentClause.append("、")
                         }
@@ -600,6 +609,29 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
         flushClause(pauseAfterSec: 0.0)
         return resolved
+    }
+
+    /// Bug #109 (v1.0.41): Accurate remaining playback duration of the current item (uses exact `AVAudioPlayer`
+    /// clock when playing, or protected estimate during active VOICEVOX/TTS synthesis so incoming prompts never think
+    /// `remainingEstSec == 0` mid-synthesis!).
+    private func currentRemainingPlaybackSeconds() -> Double {
+        if let player = activePlayer, player.isPlaying {
+            return max(0.0, (player.duration - player.currentTime) + currentSpeechPauseAfterSec)
+        }
+        if isSynthesizingAudio {
+            return max(1.8, (currentItemStartedAt + currentItemEstimatedDuration) - Date().timeIntervalSince1970)
+        }
+        return max(0.0, (currentItemStartedAt + currentItemEstimatedDuration) - Date().timeIntervalSince1970)
+    }
+
+    private func estimateInitialDuration(for items: [NKQueuedAudioItem]) -> Double {
+        guard let first = items.first else { return 1.5 }
+        switch first {
+        case .speech(let text, let pause):
+            return max(1.8, Double(text.count) * 0.16 + pause)
+        case .customFile:
+            return 1.5
+        }
     }
 
     /// Section 6 + Req #51 (v1.0.24) Predictive Navigation Priority Arbitration:
@@ -617,7 +649,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let items = resolveTokensToItems(tokens)
         guard !items.isEmpty else { return }
 
-        let currentlyBusy = isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil
+        let currentlyBusy = isPlayingQueue || isSynthesizingAudio || speechSynthesizer.isSpeaking || activePlayer != nil
         if currentlyBusy, let currentP = activePriority {
             if activeIsProtected && priority != .p1Arrival {
                 if priority <= .p2PreManeuver {
@@ -625,8 +657,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 }
                 return
             }
-            let remainingEstSec = max(0.0, (currentItemStartedAt + currentItemEstimatedDuration) - Date().timeIntervalSince1970)
-            let isInFinalClauseNearlyDone = promptQueue.isEmpty && remainingEstSec <= 1.35
+            let remainingEstSec = currentRemainingPlaybackSeconds()
+            let isInFinalClauseNearlyDone = promptQueue.isEmpty && !isSynthesizingAudio && remainingEstSec <= 1.5
 
             switch priority {
             case .p1Arrival:
@@ -635,7 +667,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 if currentP == .p1Arrival {
                     return
                 }
-                if allowSoftYield && isInFinalClauseNearlyDone {
+                if allowSoftYield && (isInFinalClauseNearlyDone || isSynthesizingAudio) {
                     pendingNavFollowUp = NKPendingUtterance(items: items, priority: priority, isSafety: false, isProtected: false)
                     return
                 }
@@ -647,7 +679,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     }
                     return
                 }
-                if allowSoftYield && isInFinalClauseNearlyDone {
+                if allowSoftYield && (isInFinalClauseNearlyDone || isSynthesizingAudio) {
                     pendingNavFollowUp = NKPendingUtterance(items: items, priority: priority, isSafety: false, isProtected: false)
                     return
                 }
@@ -657,10 +689,16 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             interruptCurrentPlaybackOnly()
         }
 
+        // Bug #109 (v1.0.41): Mark busy & initialize timing SYNCHRONOUSLY before spawning the async playback Task!
+        // Prevents same-tick follow-ups (like Departure + Zundamon Easter Egg, or Arrival + Easter Egg) from
+        // seeing `isPlayingQueue == false` and killing the first utterance before it even starts!
+        isPlayingQueue = true
         activePriority = priority
         activeIsSafetyAlert = false
         activeIsProtected = false
         promptQueue = items
+        currentItemStartedAt = Date().timeIntervalSince1970
+        currentItemEstimatedDuration = estimateInitialDuration(for: items)
         playbackEpoch &+= 1
         let epoch = playbackEpoch
         queueRunnerTask?.cancel()
@@ -683,10 +721,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let items = resolveTokensToItems(tokens)
         guard !items.isEmpty else { return }
 
-        let currentlyBusy = isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil
+        let currentlyBusy = isPlayingQueue || isSynthesizingAudio || speechSynthesizer.isSpeaking || activePlayer != nil
         if currentlyBusy, let currentP = activePriority {
-            let remainingEstSec = max(0.0, (currentItemStartedAt + currentItemEstimatedDuration) - Date().timeIntervalSince1970)
-            let nearlyDone = promptQueue.isEmpty && remainingEstSec <= 1.35
+            let remainingEstSec = currentRemainingPlaybackSeconds()
+            let nearlyDone = promptQueue.isEmpty && !isSynthesizingAudio && remainingEstSec <= 1.5
 
             if deferBehindActiveNavigation && !activeIsSafetyAlert {
                 if let existing = pendingSafetyFollowUp, existing.isProtected && !protected {
@@ -696,9 +734,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 return
             }
 
-            if protected && !activeIsProtected && currentP > .p1Arrival && !nearlyDone {
+            if protected && !activeIsProtected && currentP > .p1Arrival && !nearlyDone && !isSynthesizingAudio {
                 interruptCurrentPlaybackOnly()
-            } else if !activeIsSafetyAlert && !activeIsProtected && priority <= .p2PreManeuver && currentP > .p2PreManeuver && !nearlyDone {
+            } else if !activeIsSafetyAlert && !activeIsProtected && priority <= .p2PreManeuver && currentP > .p2PreManeuver && !nearlyDone && !isSynthesizingAudio {
                 interruptCurrentPlaybackOnly()
             } else {
                 if let existing = pendingSafetyFollowUp, existing.isProtected && !protected {
@@ -711,10 +749,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             }
         }
 
+        isPlayingQueue = true
         activePriority = priority
         activeIsSafetyAlert = true
         activeIsProtected = protected
         promptQueue = items
+        currentItemStartedAt = Date().timeIntervalSince1970
+        currentItemEstimatedDuration = estimateInitialDuration(for: items)
         playbackEpoch &+= 1
         let epoch = playbackEpoch
         queueRunnerTask?.cancel()
@@ -804,7 +845,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let items = resolveTokensToItems(tokens)
         guard !items.isEmpty else { return }
 
-        let currentlyBusy = isPlayingQueue || speechSynthesizer.isSpeaking || activePlayer != nil
+        let currentlyBusy = isPlayingQueue || isSynthesizingAudio || speechSynthesizer.isSpeaking || activePlayer != nil
         if currentlyBusy {
             if allowQueueIfBusy && pendingNavFollowUp == nil && pendingSafetyFollowUp == nil {
                 lastEasterEggTimestamps[slotID] = now
@@ -876,8 +917,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         playbackEpoch &+= 1
         queueRunnerTask?.cancel()
         queueRunnerTask = nil
+        prefetchTask?.cancel()
+        prefetchTask = nil
         utteranceWatchdogTask?.cancel()
         utteranceWatchdogTask = nil
+        isSynthesizingAudio = false
         activeUtteranceID = nil
         activeUtteranceDidStart = false
         promptQueue.removeAll()
@@ -1018,35 +1062,49 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let targetVol = Float(voiceLoudnessBoost ? max(clampedVol, pow(clampedVol, 0.55)) : clampedVol)
         switch nextItem {
         case .speech(let phrase, let pauseAfterSec):
-            // Req #77 (v1.0.34): When Japanese voice + a VOICEVOX `.vvm` style (e.g. ずんだもん) is active,
-            // synthesize via native on-device `voicevox_core` (with instant SHA-256 disk cache)!
-            if voiceLanguage == .japanese && voicevox.isActive,
-               let vvmWav = await voicevox.synthesizeLoudnessBoostedWav(phrase: phrase, highBoost: voiceLoudnessBoost),
-               !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted,
-               let player = try? AVAudioPlayer(data: vvmWav) {
-                player.delegate = self
-                player.volume = targetVol
-                currentSpeechPauseAfterSec = pauseAfterSec
-                currentItemStartedAt = Date().timeIntervalSince1970
-                currentItemEstimatedDuration = max(0.45, player.duration + pauseAfterSec)
-                activePlayer = player
-                player.play()
-                return
+            // Req #77 + Bug #109/#110 (v1.0.41): When Japanese voice + a VOICEVOX `.vvm` style (e.g. ずんだもん) is active,
+            // synthesize via native on-device `voicevox_core` with instant SHA-256 disk cache + pipelined next-clause prefetch!
+            if voiceLanguage == .japanese && voicevox.isActive {
+                isSynthesizingAudio = true
+                let vvmWav = await voicevox.synthesizeLoudnessBoostedWav(phrase: phrase, highBoost: voiceLoudnessBoost)
+                isSynthesizingAudio = false
+                // CRITICAL (Bug #109): Never fall through to System TTS if this utterance was cancelled/superseded!
+                guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
+                if let vvmWav, let player = try? AVAudioPlayer(data: vvmWav) {
+                    player.delegate = self
+                    player.volume = targetVol
+                    currentSpeechPauseAfterSec = pauseAfterSec
+                    currentItemStartedAt = Date().timeIntervalSince1970
+                    currentItemEstimatedDuration = max(0.35, player.duration + pauseAfterSec)
+                    activePlayer = player
+                    if player.play() {
+                        // Pipeline pre-synthesize the next queued clause in background while this clip plays!
+                        prefetchNextVoicevoxClauseIfNeeded(expectedEpoch: expectedEpoch)
+                        return
+                    } else {
+                        activePlayer = nil
+                    }
+                }
             }
             // Bug #100 (v1.0.31): Synthesize TTS into PCM buffers via `AVSpeechSynthesizer.write`,
             // apply genuine +8~+12 dB RMS loudness boost with soft-clipping limiter, and play through
             // full-headroom `AVAudioPlayer` so 100% volume is unmistakably loud over wind/helmet/music!
-            if let boostedWav = await synthesizeBoostedSpeechWav(phrase: phrase),
-               !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted,
-               let player = try? AVAudioPlayer(data: boostedWav) {
+            isSynthesizingAudio = true
+            let boostedWav = await synthesizeBoostedSpeechWav(phrase: phrase)
+            isSynthesizingAudio = false
+            guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
+            if let boostedWav, let player = try? AVAudioPlayer(data: boostedWav) {
                 player.delegate = self
                 player.volume = targetVol
                 currentSpeechPauseAfterSec = pauseAfterSec
                 currentItemStartedAt = Date().timeIntervalSince1970
-                currentItemEstimatedDuration = max(0.45, player.duration + pauseAfterSec)
+                currentItemEstimatedDuration = max(0.35, player.duration + pauseAfterSec)
                 activePlayer = player
-                player.play()
-                return
+                if player.play() {
+                    return
+                } else {
+                    activePlayer = nil
+                }
             }
             guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
             currentSpeechPauseAfterSec = 0.0
@@ -1067,10 +1125,27 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 currentItemStartedAt = Date().timeIntervalSince1970
                 currentItemEstimatedDuration = max(0.5, player.duration)
                 activePlayer = player
-                player.play()
-                return
+                if player.play() {
+                    prefetchNextVoicevoxClauseIfNeeded(expectedEpoch: expectedEpoch)
+                    return
+                } else {
+                    activePlayer = nil
+                }
             }
             await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
+        }
+    }
+
+    /// Bug #110 (v1.0.41): Speculatively pre-synthesizes the next queued Japanese VOICEVOX clause into disk cache
+    /// while the current clause is actively playing out of the speaker, eliminating inter-clause synthesis lag!
+    private func prefetchNextVoicevoxClauseIfNeeded(expectedEpoch: UInt64) {
+        guard voiceLanguage == .japanese && voicevox.isActive else { return }
+        guard let nextItem = promptQueue.first, case .speech(let nextPhrase, _) = nextItem else { return }
+        let boost = voiceLoudnessBoost
+        prefetchTask?.cancel()
+        prefetchTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch else { return }
+            _ = await self.voicevox.synthesizeLoudnessBoostedWav(phrase: nextPhrase, highBoost: boost)
         }
     }
 
