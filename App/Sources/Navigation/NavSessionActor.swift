@@ -305,11 +305,13 @@ public final class NavSessionController {
         address: String = "",
         routes: [NKCalculatedRoute] = [],
         selectedRouteID: UUID? = nil,
-        weather: NKDestinationWeatherSummary? = nil
+        weather: NKDestinationWeatherSummary? = nil,
+        initialWaypoints: [NKRouteWaypoint] = []
     ) {
         stopSimulation(restoreRealLocation: false, playEndPrompt: false)
         audioManager.stopAllPlayback()
         driveMode = .routePreview
+        waypoints = initialWaypoints
         destinationCoordinate = destination
         destinationName = title
         previewDestinationAddress = address
@@ -368,46 +370,8 @@ public final class NavSessionController {
         isRecalculatingPreview = true
         defer { isRecalculatingPreview = false }
 
-        let hdgHint: Double? = (currentSpeedKmh >= 4.0 || isDeveloperDebugMode) ? currentHeading : nil
-        var startPrefs = preferences
-        if startPrefs.startLayer == .automatic, let snap = lastCommittedSnap {
-            if snap.isElevated {
-                startPrefs.startLayer = .elevatedOnly
-            } else if snap.laneLabel == "快車道" {
-                startPrefs.startLayer = .fastLaneOnly
-            }
-        }
-
-        var variants: [(String, NKRoutePreferences)] = [
-            ("推薦路線", startPrefs)
-        ]
-        var fewerLights = startPrefs
-        fewerLights.fewerTrafficLights = !startPrefs.fewerTrafficLights
-        variants.append((fewerLights.fewerTrafficLights ? "少紅綠燈優先" : "標準幹道", fewerLights))
-        if startPrefs.vehicle == .car && !startPrefs.avoidTolls {
-            var noTolls = startPrefs
-            noTolls.avoidTolls = true
-            variants.append(("避開收費國道", noTolls))
-        }
-
-        var computed: [NKCalculatedRoute] = []
-        for (label, pref) in variants {
-            if let r = await routingClient.calculateRoute(
-                from: currentCoordinate,
-                to: dest,
-                originHeadingDegrees: hdgHint,
-                preferences: pref,
-                strategyLabel: label
-            ) {
-                let isDup = computed.contains { existing in
-                    Swift.abs(existing.totalDistanceMeters - r.totalDistanceMeters) < 40.0 &&
-                    existing.trafficLightCount == r.trafficLightCount
-                }
-                if !isDup {
-                    computed.append(r)
-                }
-            }
-        }
+        // Req #83 (v1.0.40): Route Preview now fully honors all intermediate stops & route extensions!
+        let computed = await calculateMultiStopRouteAlternatives(waypoints: waypoints, to: dest)
         guard driveMode == .routePreview else { return }
         previewRoutes = computed
         if let first = computed.first {
@@ -427,10 +391,16 @@ public final class NavSessionController {
         guard let dest = destinationCoordinate else { return }
         let selected = previewRoutes.first(where: { $0.id == selectedPreviewRouteID }) ?? activeRoute
         let title = destinationName
+        let preservedWaypoints = waypoints
         previewRoutes = []
         selectedPreviewRouteID = nil
         previewFocusCoordinate = nil
-        await startNavigation(to: dest, title: title, precomputedRoute: selected)
+        await startNavigation(
+            to: dest,
+            title: title,
+            precomputedRoute: selected,
+            initialWaypoints: preservedWaypoints
+        )
     }
 
     public func startSimulationFromPreview() async {
@@ -445,6 +415,7 @@ public final class NavSessionController {
         selectedPreviewRouteID = nil
         previewDestinationAddress = ""
         previewFocusCoordinate = nil
+        waypoints = []
         activeRoute = nil
         destinationCoordinate = nil
         destinationName = ""
@@ -483,10 +454,11 @@ public final class NavSessionController {
     public func startNavigation(
         to destination: CLLocationCoordinate2D,
         title: String,
-        precomputedRoute: NKCalculatedRoute? = nil
+        precomputedRoute: NKCalculatedRoute? = nil,
+        initialWaypoints: [NKRouteWaypoint] = []
     ) async {
         stopSimulation()
-        waypoints = []
+        waypoints = initialWaypoints
         destinationName = title
         destinationCoordinate = destination
 

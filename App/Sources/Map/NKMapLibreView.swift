@@ -1347,6 +1347,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 let altCollection = MLNShapeCollectionFeature(shapes: altShapes)
                 if let existingAlt = style.source(withIdentifier: "nk-alt-routes-src") as? MLNShapeSource {
                     existingAlt.shape = altCollection
+                    enforceOverlayZOrder(in: style)
                 } else if !altShapes.isEmpty {
                     let altSrc = MLNShapeSource(identifier: "nk-alt-routes-src", shape: altCollection, options: nil)
                     style.addSource(altSrc)
@@ -1546,6 +1547,9 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
             if let existingSrc = style.source(withIdentifier: "nk-route-src") as? MLNShapeSource {
                 existingSrc.shape = nearShape
+                if routeChanged {
+                    enforceOverlayZOrder(in: style)
+                }
             } else if let shape = nearShape {
                 let src = MLNShapeSource(identifier: "nk-route-src", shape: shape, options: nil)
                 style.addSource(src)
@@ -1658,16 +1662,51 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 style.addLayer(layer)
             }
 
-            // Route sits ABOVE roads/3D buildings, BELOW direct section speed road-color & road labels
+            /// Bug #107 (v1.0.40): Strictly orders an array of bottom-to-top sibling layers immediately BELOW `anchorID`.
+            /// Guarantees unselected gray alternative routes (`nk-alt-routes-*`) NEVER render above the selected route (`nk-route-*`)!
+            func placeLayerChain(_ layerIDs: [String], below anchorID: String) {
+                guard let anchor = style.layer(withIdentifier: anchorID) else { return }
+                let existing = layerIDs.compactMap { style.layer(withIdentifier: $0) }
+                guard !existing.isEmpty else { return }
+
+                // Check if already in strict ascending index order AND all strictly below anchor
+                let layers = style.layers
+                if let anchorIdx = layers.firstIndex(where: { $0.identifier == anchorID }) {
+                    var prevIdx = -1
+                    var alreadyOrdered = true
+                    for layer in existing {
+                        guard let idx = layers.firstIndex(where: { $0.identifier == layer.identifier }),
+                              idx > prevIdx, idx < anchorIdx else {
+                            alreadyOrdered = false
+                            break
+                        }
+                        prevIdx = idx
+                    }
+                    if alreadyOrdered { return }
+                }
+
+                for layer in existing {
+                    style.removeLayer(layer)
+                }
+                style.insertLayer(existing[0], below: anchor)
+                for i in 1..<existing.count {
+                    style.insertLayer(existing[i], above: existing[i - 1])
+                }
+            }
+
+            // Route sits ABOVE roads/3D buildings, BELOW direct section speed road-color & road labels,
+            // with unselected gray alternatives strictly BELOW the selected active route!
             let sectionOrLabelAnchor: String? = ["section-zones-road-casing", "section-zones-road-color", "road-labels", "traffic-lights-symbol"]
                 .first(where: { style.layer(withIdentifier: $0) != nil })
             if let anchor = sectionOrLabelAnchor {
-                moveLayer("nk-alt-routes-casing", below: anchor)
-                moveLayer("nk-alt-routes-core", below: anchor)
-                moveLayer("nk-route-far-glow", below: anchor)
-                moveLayer("nk-route-far-core", below: anchor)
-                moveLayer("nk-route-glow", below: anchor)
-                moveLayer("nk-route-core", below: anchor)
+                placeLayerChain([
+                    "nk-alt-routes-casing",
+                    "nk-alt-routes-core",
+                    "nk-route-far-glow",
+                    "nk-route-far-core",
+                    "nk-route-glow",
+                    "nk-route-core"
+                ], below: anchor)
             }
 
             // Item #5 (v1.0.20): Concentric 3-wave water ripples + pixel-aligned active camera icon ABOVE speed-cameras-symbol!

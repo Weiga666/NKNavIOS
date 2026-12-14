@@ -122,6 +122,8 @@ public struct DualSearchSheetView: View {
     @State private var selectedTitle: String?
     @State private var selectedAddress: String = ""
     @State private var selectedCoord: CLLocationCoordinate2D?
+    @State private var draftWaypoints: [NKRouteWaypoint] = []
+    @State private var showingDraftStopsSheet: Bool = false
     @State private var routeAlternatives: [NKCalculatedRoute] = []
     @State private var previewWeather: NKDestinationWeatherSummary?
     @State private var isCalculatingRoutes: Bool = false
@@ -233,6 +235,7 @@ public struct DualSearchSheetView: View {
                             selectedCoord = nil
                             selectedTitle = nil
                             selectedAddress = ""
+                            draftWaypoints = []
                             routeAlternatives = []
                         }
                     }
@@ -917,6 +920,20 @@ public struct DualSearchSheetView: View {
                     }
                     Spacer()
                     Button {
+                        showingDraftStopsSheet = true
+                    } label: {
+                        Label(
+                            draftWaypoints.isEmpty
+                                ? theme.tr("中途／延長", "Stops+", "経由・延長")
+                                : theme.tr("行程 (\(draftWaypoints.count))", "Stops (\(draftWaypoints.count))", "経由 (\(draftWaypoints.count))"),
+                            systemImage: "plus.circle.fill"
+                        )
+                            .font(.caption.bold())
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.orange)
+
+                    Button {
                         saveFavCustomName = title
                         saveFavTargetAddress = address.isEmpty ? title : address
                         saveFavTargetCoord = destination
@@ -927,6 +944,41 @@ public struct DualSearchSheetView: View {
                             .font(.caption.bold())
                     }
                     .buttonStyle(.bordered)
+                }
+
+                // Req #83 (v1.0.40): Live multi-stop chain summary inside Search Route Preview
+                if !draftWaypoints.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(draftWaypoints.enumerated()), id: \.element.id) { idx, wp in
+                            HStack(spacing: 8) {
+                                Text("\(idx + 1)")
+                                    .font(.caption2.weight(.black).monospacedDigit())
+                                    .foregroundStyle(.black)
+                                    .frame(width: 18, height: 18)
+                                    .background(Color.orange, in: Circle())
+                                Text(wp.name)
+                                    .font(.caption.bold())
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            Image(systemName: "flag.checkered.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                            Text(title)
+                                .font(.caption.bold())
+                                .lineLimit(1)
+                            Spacer()
+                            Button(theme.tr("編輯行程", "Edit Stops", "編集")) {
+                                showingDraftStopsSheet = true
+                            }
+                            .font(.caption2.bold())
+                            .foregroundStyle(.orange)
+                        }
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -946,7 +998,7 @@ public struct DualSearchSheetView: View {
                         }
                     }
                     .onChange(of: nav.preferences) { _, _ in
-                        Task { await prepareRoutePreview(title: title, address: address, coordinate: destination, recordHistory: false) }
+                        Task { await prepareRoutePreview(title: title, address: address, coordinate: destination, recordHistory: false, preserveDraftWaypoints: true) }
                     }
                 }
 
@@ -1016,10 +1068,15 @@ public struct DualSearchSheetView: View {
                                 }
                                 Spacer()
                                 HStack(spacing: 8) {
-                                    // Req #32 (v1.0.19): Left = Hollow 「開始導航」, Right = Solid 「預覽路線」!
+                                    // Req #32 & #83: Left = Hollow 「開始導航」, Right = Solid 「預覽路線」 (both carry draftWaypoints!)
                                     Button {
                                         Task {
-                                            await nav.startNavigation(to: destination, title: title, precomputedRoute: route)
+                                            await nav.startNavigation(
+                                                to: destination,
+                                                title: title,
+                                                precomputedRoute: route,
+                                                initialWaypoints: draftWaypoints
+                                            )
                                             dismiss()
                                         }
                                     } label: {
@@ -1040,7 +1097,8 @@ public struct DualSearchSheetView: View {
                                             address: address,
                                             routes: routeAlternatives,
                                             selectedRouteID: route.id,
-                                            weather: previewWeather
+                                            weather: previewWeather,
+                                            initialWaypoints: draftWaypoints
                                         )
                                         dismiss()
                                     } label: {
@@ -1061,6 +1119,37 @@ public struct DualSearchSheetView: View {
                 }
             }
             .padding()
+        }
+        .sheet(isPresented: $showingDraftStopsSheet) {
+            if let coord = selectedCoord {
+                WaypointManagerSheetView(
+                    nav: nav,
+                    theme: theme,
+                    draft: WaypointManagerSheetView.DraftBindings(
+                        waypoints: $draftWaypoints,
+                        destinationTitle: Binding(
+                            get: { selectedTitle ?? title },
+                            set: { selectedTitle = $0 }
+                        ),
+                        destinationAddress: $selectedAddress,
+                        destinationCoordinate: Binding(
+                            get: { selectedCoord ?? coord },
+                            set: { selectedCoord = $0 }
+                        ),
+                        onRouteChanged: {
+                            if let updatedCoord = selectedCoord {
+                                await prepareRoutePreview(
+                                    title: selectedTitle ?? title,
+                                    address: selectedAddress,
+                                    coordinate: updatedCoord,
+                                    recordHistory: false,
+                                    preserveDraftWaypoints: true
+                                )
+                            }
+                        }
+                    )
+                )
+            }
         }
     }
 
@@ -1170,23 +1259,35 @@ public struct DualSearchSheetView: View {
         title: String,
         address: String,
         coordinate: CLLocationCoordinate2D,
-        recordHistory: Bool = true
+        recordHistory: Bool = true,
+        preserveDraftWaypoints: Bool = false
     ) async {
         selectedTitle = title
         selectedAddress = address
         selectedCoord = coordinate
+        if !preserveDraftWaypoints {
+            draftWaypoints = []
+        }
         if recordHistory {
             recordRecentSearch(title: title, address: address, coordinate: coordinate)
         }
         isCalculatingRoutes = true
         previewWeather = nil
 
-        let alts = await nav.routingClient.calculateRouteAlternatives(
-            from: nav.currentCoordinate,
-            to: coordinate,
-            originHeadingDegrees: nav.currentSpeedKmh > 5.0 ? nav.currentHeading : nil,
-            basePreferences: nav.preferences
-        )
+        let alts: [NKCalculatedRoute]
+        if draftWaypoints.isEmpty {
+            alts = await nav.routingClient.calculateRouteAlternatives(
+                from: nav.currentCoordinate,
+                to: coordinate,
+                originHeadingDegrees: nav.currentSpeedKmh > 5.0 ? nav.currentHeading : nil,
+                basePreferences: nav.preferences
+            )
+        } else {
+            alts = await nav.calculateMultiStopRouteAlternatives(
+                waypoints: draftWaypoints,
+                to: coordinate
+            )
+        }
         routeAlternatives = alts
         isCalculatingRoutes = false
 

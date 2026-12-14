@@ -178,6 +178,7 @@ public enum NKAppLocalizer {
         case .english:
             switch raw {
             case "最快推薦", "推薦路線": return "Fastest"
+            case "推薦多點路線": return "Multi-Stop"
             case "少紅綠燈": return "Fewer Lights"
             case "避開收費", "避開國道": return "No Tolls"
             case "最短距離": return "Shortest"
@@ -187,6 +188,7 @@ public enum NKAppLocalizer {
         case .japanese:
             switch raw {
             case "最快推薦", "推薦路線": return "最速ルート"
+            case "推薦多點路線": return "経由ルート"
             case "少紅綠燈": return "信号少なめ"
             case "避開收費", "避開國道": return "無料優先"
             case "最短距離": return "距離優先"

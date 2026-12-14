@@ -11,6 +11,7 @@ public struct RoutePreviewOverlayView: View {
     public var onExitPreview: () -> Void
     public var onStartNavigation: () -> Void
     public var onStartSimulation: () -> Void
+    public var onOpenWaypoints: () -> Void
 
     @Environment(\.modelContext) private var modelContext
     @Query(
@@ -35,13 +36,15 @@ public struct RoutePreviewOverlayView: View {
         theme: ThemeManager,
         onExitPreview: @escaping () -> Void,
         onStartNavigation: @escaping () -> Void,
-        onStartSimulation: @escaping () -> Void
+        onStartSimulation: @escaping () -> Void,
+        onOpenWaypoints: @escaping () -> Void = {}
     ) {
         self.nav = nav
         self.theme = theme
         self.onExitPreview = onExitPreview
         self.onStartNavigation = onStartNavigation
         self.onStartSimulation = onStartSimulation
+        self.onOpenWaypoints = onOpenWaypoints
     }
 
     private var selectedRoute: NKCalculatedRoute? {
@@ -133,6 +136,24 @@ public struct RoutePreviewOverlayView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
+                    if !nav.waypoints.isEmpty {
+                        Button(action: onOpenWaypoints) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "smallcircle.filled.circle")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                                Text(theme.tr(
+                                    "途經 \(nav.waypoints.count) 處中途點（點擊編輯）",
+                                    "\(nav.waypoints.count) intermediate stop(s) (tap to edit)",
+                                    "経由地 \(nav.waypoints.count)箇所（タップで編集）"
+                                ))
+                                    .font(.caption2.bold())
+                                    .foregroundStyle(.orange)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
                     HStack(spacing: 6) {
                         Image(systemName: "mappin.circle.fill")
                             .font(.caption)
@@ -145,6 +166,17 @@ public struct RoutePreviewOverlayView: View {
                 }
 
                 Spacer(minLength: 4)
+
+                // Req #83 (v1.0.40): Add intermediate stops or extend destination directly during Route Preview!
+                Button(action: onOpenWaypoints) {
+                    Image(systemName: nav.waypoints.isEmpty ? "plus.circle.fill" : "list.number")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.orange)
+                        .frame(width: 36, height: 36)
+                        .background(Color.orange.opacity(0.16), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr("新增中途點或延長路線", "Add Stop or Extend Route", "経由地追加・ルート延長"))
 
                 // Req #61 (v1.0.27): Save or rename this route destination (including long-pressed map pins!) as a named favorite
                 Button {

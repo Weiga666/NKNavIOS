@@ -2,19 +2,80 @@ import Foundation
 import CoreLocation
 import NKMapCoreSwift
 
-// MARK: - Req #50 (v1.0.24): Multi-Stop Waypoints (`中途點`) Management & Leg Chaining
+// MARK: - Req #50 & #82–#84 (v1.0.40): Google Maps-Style Multi-Stop Waypoints (`中途點`) & Route Extension (`延長導航路線`)
 
 extension NavSessionController {
+    private var canEditRouteStops: Bool {
+        (driveMode == .activeNavigation || driveMode == .routePreview) && destinationCoordinate != nil
+    }
+
     public func addWaypoint(title: String, address: String = "", coordinate: CLLocationCoordinate2D) async {
-        guard driveMode == .activeNavigation, destinationCoordinate != nil else { return }
+        guard canEditRouteStops else { return }
         waypoints.append(NKRouteWaypoint(name: title, address: address, coordinate: coordinate))
-        await recalculateActiveRouteWithWaypoints()
+        await recalculateCurrentModeRouteWithWaypoints()
+    }
+
+    /// Req #82 (v1.0.40): Google Maps-style Route Extension (`延長導航路線`):
+    /// Demotes the current final destination into the last intermediate stop and sets the new point as the new final destination!
+    public func extendRoute(to title: String, address: String = "", coordinate: CLLocationCoordinate2D) async {
+        guard canEditRouteStops, let oldDest = destinationCoordinate else { return }
+        let oldTitle = destinationName.isEmpty
+            ? String(format: "%.4f, %.4f", oldDest.latitude, oldDest.longitude)
+            : destinationName
+        waypoints.append(NKRouteWaypoint(name: oldTitle, address: previewDestinationAddress, coordinate: oldDest))
+        destinationName = title
+        destinationCoordinate = coordinate
+        previewDestinationAddress = address
+        await recalculateCurrentModeRouteWithWaypoints()
+        await refreshDestinationEtaWeather(for: coordinate)
+    }
+
+    /// Req #84 (v1.0.40): Replaces the final destination in-place while staying in Active Navigation or Route Preview!
+    public func replaceDestination(
+        title: String,
+        address: String = "",
+        coordinate: CLLocationCoordinate2D,
+        clearWaypoints: Bool = false
+    ) async {
+        guard canEditRouteStops else { return }
+        if clearWaypoints {
+            waypoints = []
+        }
+        destinationName = title
+        destinationCoordinate = coordinate
+        previewDestinationAddress = address
+        await recalculateCurrentModeRouteWithWaypoints()
+        await refreshDestinationEtaWeather(for: coordinate)
+    }
+
+    /// Swaps the last intermediate stop with the final destination (1-tap Google Maps-style itinerary swap).
+    public func swapLastWaypointAndDestination() async {
+        guard canEditRouteStops, let oldDest = destinationCoordinate, let lastWP = waypoints.popLast() else { return }
+        let oldTitle = destinationName.isEmpty
+            ? String(format: "%.4f, %.4f", oldDest.latitude, oldDest.longitude)
+            : destinationName
+        waypoints.append(NKRouteWaypoint(name: oldTitle, address: previewDestinationAddress, coordinate: oldDest))
+        destinationName = lastWP.name
+        destinationCoordinate = lastWP.coordinate
+        previewDestinationAddress = lastWP.address
+        await recalculateCurrentModeRouteWithWaypoints()
+        await refreshDestinationEtaWeather(for: lastWP.coordinate)
+    }
+
+    /// Removes the final destination and promotes the last intermediate stop to become the new final destination.
+    public func removeDestinationAndPromoteLastWaypoint() async {
+        guard canEditRouteStops, let promoted = waypoints.popLast() else { return }
+        destinationName = promoted.name
+        destinationCoordinate = promoted.coordinate
+        previewDestinationAddress = promoted.address
+        await recalculateCurrentModeRouteWithWaypoints()
+        await refreshDestinationEtaWeather(for: promoted.coordinate)
     }
 
     public func removeWaypoint(id: UUID) async {
         guard let idx = waypoints.firstIndex(where: { $0.id == id }) else { return }
         waypoints.remove(at: idx)
-        await recalculateActiveRouteWithWaypoints()
+        await recalculateCurrentModeRouteWithWaypoints()
     }
 
     public func moveWaypoint(from source: IndexSet, to destination: Int) async {
@@ -27,13 +88,82 @@ extension NavSessionController {
         let target = min(reordered.count, max(0, destination - source.filter { $0 < destination }.count))
         reordered.insert(contentsOf: moving, at: target)
         waypoints = reordered
-        await recalculateActiveRouteWithWaypoints()
+        await recalculateCurrentModeRouteWithWaypoints()
     }
 
     public func clearWaypoints() async {
         guard !waypoints.isEmpty else { return }
         waypoints = []
-        await recalculateActiveRouteWithWaypoints()
+        await recalculateCurrentModeRouteWithWaypoints()
+    }
+
+    private func recalculateCurrentModeRouteWithWaypoints() async {
+        if driveMode == .routePreview {
+            await recalculatePreviewRoutes()
+        } else if driveMode == .activeNavigation {
+            await recalculateActiveRouteWithWaypoints()
+        }
+    }
+
+    private func refreshDestinationEtaWeather(for dest: CLLocationCoordinate2D) async {
+        let etaSec = activeRoute?.expectedTravelTimeSeconds ?? 900
+        let etaDate = Date().addingTimeInterval(etaSec)
+        if let w = await liveClient.fetchEtaWeather(at: dest, arrivalTime: etaDate),
+           (driveMode == .activeNavigation || driveMode == .routePreview) {
+            destinationEtaWeather = w
+        }
+    }
+
+    /// Req #83 (v1.0.40): Computes multi-leg strategy route alternatives supporting arbitrary intermediate stops
+    /// for BOTH Map Route Preview (`RoutePreviewOverlayView`) and Search Preview (`DualSearchSheetView`).
+    public func calculateMultiStopRouteAlternatives(
+        waypoints wps: [NKRouteWaypoint],
+        to destination: CLLocationCoordinate2D
+    ) async -> [NKCalculatedRoute] {
+        let hdgHint: Double? = (currentSpeedKmh >= 4.0 || isDeveloperDebugMode) ? currentHeading : nil
+        var startPrefs = preferences
+        if startPrefs.startLayer == .automatic, let snap = lastCommittedSnap {
+            if snap.isElevated {
+                startPrefs.startLayer = .elevatedOnly
+            } else if snap.laneLabel == "快車道" {
+                startPrefs.startLayer = .fastLaneOnly
+            }
+        }
+
+        var variants: [(String, NKRoutePreferences)] = [
+            (wps.isEmpty ? "推薦路線" : "推薦多點路線", startPrefs)
+        ]
+        var fewerLights = startPrefs
+        fewerLights.fewerTrafficLights = !startPrefs.fewerTrafficLights
+        variants.append((fewerLights.fewerTrafficLights ? "少紅綠燈優先" : "標準幹道", fewerLights))
+        if startPrefs.vehicle == .car && !startPrefs.avoidTolls {
+            var noTolls = startPrefs
+            noTolls.avoidTolls = true
+            variants.append(("避開收費國道", noTolls))
+        }
+
+        var computed: [NKCalculatedRoute] = []
+        for (label, pref) in variants {
+            if let r = await computeMultiLegRoute(
+                from: currentCoordinate,
+                waypoints: wps,
+                to: destination,
+                originHeadingDegrees: hdgHint,
+                preferences: pref,
+                strategyLabel: label,
+                isReroute: false,
+                rerouteBufferMeters: 0.0
+            ) {
+                let isDup = computed.contains { existing in
+                    Swift.abs(existing.totalDistanceMeters - r.totalDistanceMeters) < 40.0 &&
+                    existing.trafficLightCount == r.trafficLightCount
+                }
+                if !isDup {
+                    computed.append(r)
+                }
+            }
+        }
+        return computed
     }
 
     func recalculateActiveRouteWithWaypoints() async {

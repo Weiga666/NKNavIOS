@@ -192,7 +192,15 @@ public struct RootNavigationShellView: View {
         }
     }
 
+    private struct PendingLongPressPin: Identifiable {
+        let id = UUID()
+        let coordinate: CLLocationCoordinate2D
+        let title: String
+        let address: String
+    }
+
     @State private var activeSheet: ActiveSheet?
+    @State private var pendingLongPressPin: PendingLongPressPin?
     @State private var isFollowingMapCamera: Bool = true
     @State private var isNorthUpCamera: Bool = false
     @State private var isHudControlsVisible: Bool = true
@@ -300,6 +308,62 @@ public struct RootNavigationShellView: View {
                 onDismiss: { showWindshieldHud = false }
             )
         }
+        .confirmationDialog(
+            pendingLongPressPin?.title ?? theme.tr("地圖標記地點", "Pinned Map Location", "マップ上の地点"),
+            isPresented: Binding(
+                get: { pendingLongPressPin != nil },
+                set: { if !$0 { pendingLongPressPin = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let pin = pendingLongPressPin {
+                Button(theme.tr("加入中途點（於終點前經過）", "Add as Intermediate Stop", "経由地として追加")) {
+                    let chosen = pin
+                    pendingLongPressPin = nil
+                    Task {
+                        await nav.addWaypoint(title: chosen.title, address: chosen.address, coordinate: chosen.coordinate)
+                        showTransientToast(theme.tr(
+                            "已加入中途點：\(chosen.title)",
+                            "Added stop: \(chosen.title)",
+                            "経由地を追加：\(chosen.title)"
+                        ))
+                    }
+                }
+                Button(theme.tr("延長導航路線（設為新終點）", "Extend Route (New Destination)", "ルートを延長（新しい目的地）")) {
+                    let chosen = pin
+                    pendingLongPressPin = nil
+                    Task {
+                        await nav.extendRoute(to: chosen.title, address: chosen.address, coordinate: chosen.coordinate)
+                        showTransientToast(theme.tr(
+                            "已延長路線至：\(chosen.title)",
+                            "Route extended to: \(chosen.title)",
+                            "ルートを延長：\(chosen.title)"
+                        ))
+                    }
+                }
+                Button(theme.tr("改設為新目的地（替換目前終點）", "Replace Current Destination", "目的地をここに変更")) {
+                    let chosen = pin
+                    pendingLongPressPin = nil
+                    Task {
+                        await nav.replaceDestination(title: chosen.title, address: chosen.address, coordinate: chosen.coordinate)
+                        showTransientToast(theme.tr(
+                            "已更新目的地：\(chosen.title)",
+                            "Destination updated: \(chosen.title)",
+                            "目的地を変更：\(chosen.title)"
+                        ))
+                    }
+                }
+                Button(theme.tr("取消", "Cancel"), role: .cancel) {
+                    pendingLongPressPin = nil
+                }
+            }
+        } message: {
+            if let pin = pendingLongPressPin {
+                Text(pin.address.isEmpty
+                     ? String(format: "%.5f, %.5f", pin.coordinate.latitude, pin.coordinate.longitude)
+                     : pin.address)
+            }
+        }
         .sheet(item: $activeSheet) { sheet in
             Group {
                 switch sheet {
@@ -398,11 +462,45 @@ public struct RootNavigationShellView: View {
                             await nav.setDeveloperVirtualOrigin(coord, label: label)
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             showTransientToast("已設定虛擬起點：\(nav.currentRoadName.isEmpty ? label : nav.currentRoadName)")
+                        } else if nav.driveMode == .activeNavigation || nav.driveMode == .routePreview {
+                            // Bug #108 / Req #84 (v1.0.40): NEVER exit active navigation on map long-press!
+                            // Resolve nearest road name and show Google Maps-style Add Stop / Extend Route / Replace options.
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            let snap = await NKMapEngine.shared.snapLocation(
+                                coord,
+                                headingDegrees: nil,
+                                vehicle: nav.preferences.vehicle,
+                                layerLock: .automatic
+                            )
+                            let fallbackCoord = String(format: "自選座標 (%.4f, %.4f)", coord.latitude, coord.longitude)
+                            let resolvedTitle = (snap?.roadName.isEmpty == false) ? snap!.roadName : fallbackCoord
+                            let resolvedAddr: String = {
+                                let parts = [snap?.adminDistrict ?? "", snap?.nearbyDoorplate ?? ""].filter { !$0.isEmpty }
+                                return parts.joined(separator: " ")
+                            }()
+                            pendingLongPressPin = PendingLongPressPin(
+                                coordinate: coord,
+                                title: resolvedTitle,
+                                address: resolvedAddr
+                            )
                         } else {
                             isFollowingMapCamera = false
+                            let snap = await NKMapEngine.shared.snapLocation(
+                                coord,
+                                headingDegrees: nil,
+                                vehicle: nav.preferences.vehicle,
+                                layerLock: .automatic
+                            )
+                            let fallbackCoord = String(format: "自選座標 (%.4f, %.4f)", coord.latitude, coord.longitude)
+                            let resolvedTitle = (snap?.roadName.isEmpty == false) ? snap!.roadName : fallbackCoord
+                            let resolvedAddr: String = {
+                                let parts = [snap?.adminDistrict ?? "", snap?.nearbyDoorplate ?? ""].filter { !$0.isEmpty }
+                                return parts.joined(separator: " ")
+                            }()
                             nav.enterRoutePreview(
                                 destination: coord,
-                                title: String(format: "自選座標 (%.4f, %.4f)", coord.latitude, coord.longitude)
+                                title: resolvedTitle,
+                                address: resolvedAddr
                             )
                         }
                     }
@@ -434,6 +532,9 @@ public struct RootNavigationShellView: View {
                         isFollowingMapCamera = true
                         wakeHudControls()
                         Task { await nav.startSimulationFromPreview() }
+                    },
+                    onOpenWaypoints: {
+                        activeSheet = .waypoints
                     }
                 )
                 .transition(.opacity)
