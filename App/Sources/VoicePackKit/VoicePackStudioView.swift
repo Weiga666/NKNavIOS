@@ -268,7 +268,11 @@ public struct VoicePackStudioView: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                 TextField(
-                    theme.tr("搜尋 83 句語音項目或台詞...", "Search 83 voice slots...", "83フレーズを検索..."),
+                    theme.tr(
+                        "搜尋 \(NKVoiceSlotCatalog.allSlots.count) 句語音項目或台詞...",
+                        "Search \(NKVoiceSlotCatalog.allSlots.count) voice slots...",
+                        "\(NKVoiceSlotCatalog.allSlots.count)フレーズを検索..."
+                    ),
                     text: $searchText
                 )
                 .autocorrectionDisabled()

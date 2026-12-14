@@ -1197,18 +1197,13 @@ public final class NavSessionController {
                                     text: aiPrefix,
                                     pauseAfter: true
                                 ))
+                                let itemSlotID = NKVoiceSlotCatalog.techEnforcementSlotID(forZhItem: nearestCam.techItemsText)
                                 let itemSpoken = NKVoiceSlotCatalog.translateTechEnforcementItem(nearestCam.techItemsText, to: vLang)
-                                tokens.append(NKVoiceToken(slotID: nil, text: itemSpoken, pauseAfter: false))
+                                tokens.append(NKVoiceToken(slotID: itemSlotID, text: itemSpoken, pauseAfter: false))
                             } else if nearestCam.techItemCount >= 2 {
-                                let multiAiText: String = {
-                                    switch vLang {
-                                    case .english: return "multiple automated enforcement cameras ahead"
-                                    case .japanese: return "複合AI自動取締りがあります"
-                                    case .traditionalChinese: return "有多種科技執法取締"
-                                    }
-                                }()
+                                let multiAiText = NKVoiceSlotCatalog.defaultText(for: 700900, language: vLang)
                                 tokens.append(NKVoiceToken(
-                                    slotID: 700806,
+                                    slotID: 700900,
                                     text: multiAiText,
                                     pauseAfter: false
                                 ))

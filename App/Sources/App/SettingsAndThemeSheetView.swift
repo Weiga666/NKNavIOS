@@ -175,8 +175,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.43"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "45"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.44"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "46"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -346,9 +346,9 @@ private struct LanguageSettingsSubView: View {
                             Text(audio.voiceLanguage == .japanese && audio.voicevox.isActive
                                  ? "VOICEVOX：\(audio.voicevox.activeCharacterName)（\(audio.voicevox.activeStyleName)）"
                                  : theme.tr(
-                                     "調整 83 句自訂文字、匯入音檔或下載 .vvm 角色語音",
-                                     "Customize 83 phrase texts, import audio packs or .vvm characters",
-                                     "83フレーズ文字編集・音声パック・.vvmキャラ音声設定"
+                                     "調整 \(NKVoiceSlotCatalog.allSlots.count) 句自訂文字、匯入音檔或下載 .vvm 角色語音",
+                                     "Customize \(NKVoiceSlotCatalog.allSlots.count) phrase texts, import audio packs or .vvm characters",
+                                     "\(NKVoiceSlotCatalog.allSlots.count)フレーズ文字編集・音声パック・.vvmキャラ音声設定"
                                  ))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)

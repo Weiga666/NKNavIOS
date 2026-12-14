@@ -687,6 +687,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
     private static func actionTokens(for step: NKVoiceGuidanceStep, language: NKVoiceLanguage = .traditionalChinese) -> [NKVoiceToken] {
         if step.actionSlotID == 200009 && step.roundaboutExitNumber > 0 {
             let enterTxt = localizedText(slotID: 200009, fallbackZh: "進入圓環", language: language)
+            let exitSlotID = NKVoiceSlotCatalog.roundaboutExitSlotID(for: step.roundaboutExitNumber)
             let exitTxt: String
             switch language {
             case .english:
@@ -698,7 +699,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
             }
             var toks: [NKVoiceToken] = [
                 NKVoiceToken(slotID: 200009, text: enterTxt, pauseAfter: true),
-                NKVoiceToken(slotID: nil, text: exitTxt, pauseAfter: step.laneEntryText != nil)
+                NKVoiceToken(slotID: exitSlotID, text: exitTxt, pauseAfter: step.laneEntryText != nil)
             ]
             if let entryText = step.laneEntryText {
                 let thenTxt = localizedText(slotID: 800116, fallbackZh: "然後", language: language)
@@ -1064,7 +1065,12 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     ? "\(Int(km)) 公里後"
                     : String(format: "%.1f 公里後", km)
             }
-            return NKVoiceToken(slotID: nil, text: text, pauseAfter: pauseAfter)
+            let kmSlotID: UInt32? = {
+                if Swift.abs(km - 1.5) < 0.05 { return 301500 }
+                if Swift.abs(km - 2.0) < 0.05 { return 302000 }
+                return nil
+            }()
+            return NKVoiceToken(slotID: kmSlotID, text: text, pauseAfter: pauseAfter)
         }
         let rounded100 = max(100, Int((meters / 100.0).rounded()) * 100)
         let chosen: String = {
@@ -1081,6 +1087,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
         case 400: return NKVoiceToken(slotID: 300400, text: chosen, pauseAfter: pauseAfter)
         case 500: return NKVoiceToken(slotID: 300500, text: chosen, pauseAfter: pauseAfter)
         case 600: return NKVoiceToken(slotID: 300600, text: chosen, pauseAfter: pauseAfter)
+        case 700: return NKVoiceToken(slotID: 300700, text: chosen, pauseAfter: pauseAfter)
+        case 800: return NKVoiceToken(slotID: 300800, text: chosen, pauseAfter: pauseAfter)
+        case 900: return NKVoiceToken(slotID: 300900, text: chosen, pauseAfter: pauseAfter)
         default:  return NKVoiceToken(slotID: nil, text: chosen, pauseAfter: pauseAfter)
         }
     }

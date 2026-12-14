@@ -150,10 +150,11 @@ extension NavSessionController {
                         case .traditionalChinese: return " \(targetKmh) 公里"
                         }
                     }()
+                    let targetSpeedSlotID = NKVoiceSlotCatalog.sectionRecommendedSpeedSlotID(forKmh: targetKmh)
                     let tokens: [NKVoiceToken] = [
                         NKVoiceToken(slotID: 800404, text: NKVoiceSlotCatalog.defaultText(for: 800404, language: vLang), pauseAfter: false),
                         NKVoiceToken(
-                            slotID: nil,
+                            slotID: targetSpeedSlotID,
                             text: targetSpeedPhrase,
                             pauseAfter: false
                         )

@@ -103,7 +103,7 @@ public enum NKVoiceSlotCatalog {
         .init(id: 800205, slotNumber: 30, category: .turnAndLane, title: "請行駛中間車道",          teleprompterLine: "請行駛中間車道", fallbackVawFile: nil),
         .init(id: 800206, slotNumber: 31, category: .turnAndLane, title: "請行駛中間兩車道",        teleprompterLine: "請行駛中間兩車道", fallbackVawFile: nil),
 
-        // 2. 高架、匝道與圓環 (20 句)
+        // 2. 高架、匝道與圓環 (26 句)
         .init(id: 500101, slotNumber: 32, category: .rampAndTunnel, title: "進入高架道路",          teleprompterLine: "進入高架道路", fallbackVawFile: nil),
         .init(id: 500511, slotNumber: 33, category: .rampAndTunnel, title: "靠右上匝道",            teleprompterLine: "靠右上匝道", fallbackVawFile: nil),
         .init(id: 500522, slotNumber: 34, category: .rampAndTunnel, title: "靠左上匝道",            teleprompterLine: "靠左上匝道", fallbackVawFile: nil),
@@ -124,44 +124,76 @@ public enum NKVoiceSlotCatalog {
         .init(id: 500201, slotNumber: 49, category: .rampAndTunnel, title: "進入地下道",            teleprompterLine: "進入地下道", fallbackVawFile: nil),
         .init(id: 200009, slotNumber: 50, category: .rampAndTunnel, title: "進入圓環",              teleprompterLine: "進入圓環", fallbackVawFile: nil),
         .init(id: 200010, slotNumber: 51, category: .rampAndTunnel, title: "請離開圓環",            teleprompterLine: "請離開圓環", fallbackVawFile: nil),
+        // Req #87 (v1.0.44): Customizable Roundabout Exit Ordinals 1–6
+        .init(id: 200011, slotNumber: 52, category: .rampAndTunnel, title: "圓環第 1 個出口駛離",    teleprompterLine: "在第 1 個出口駛離", fallbackVawFile: nil),
+        .init(id: 200012, slotNumber: 53, category: .rampAndTunnel, title: "圓環第 2 個出口駛離",    teleprompterLine: "在第 2 個出口駛離", fallbackVawFile: nil),
+        .init(id: 200013, slotNumber: 54, category: .rampAndTunnel, title: "圓環第 3 個出口駛離",    teleprompterLine: "在第 3 個出口駛離", fallbackVawFile: nil),
+        .init(id: 200014, slotNumber: 55, category: .rampAndTunnel, title: "圓環第 4 個出口駛離",    teleprompterLine: "在第 4 個出口駛離", fallbackVawFile: nil),
+        .init(id: 200015, slotNumber: 56, category: .rampAndTunnel, title: "圓環第 5 個出口駛離",    teleprompterLine: "在第 5 個出口駛離", fallbackVawFile: nil),
+        .init(id: 200016, slotNumber: 57, category: .rampAndTunnel, title: "圓環第 6 個出口駛離",    teleprompterLine: "在第 6 個出口駛離", fallbackVawFile: nil),
 
-        // 3. 測速與執法警示 (14 句)
-        .init(id: 700800, slotNumber: 52, category: .speedAndCamera, title: "固定測速照相",         teleprompterLine: "有固定測速照相", fallbackVawFile: "speedLimit.vaw"),
-        .init(id: 700804, slotNumber: 53, category: .speedAndCamera, title: "區間測速",             teleprompterLine: "有區間測速", fallbackVawFile: "speedLimit.vaw"),
-        .init(id: 700803, slotNumber: 54, category: .speedAndCamera, title: "闖紅燈兼測速照相",     teleprompterLine: "有闖紅燈兼測速照相", fallbackVawFile: nil),
-        .init(id: 700805, slotNumber: 55, category: .speedAndCamera, title: "闖紅燈照相",           teleprompterLine: "有闖紅燈照相", fallbackVawFile: nil),
-        .init(id: 700806, slotNumber: 56, category: .speedAndCamera, title: "科技執法",             teleprompterLine: "有科技執法", fallbackVawFile: nil),
-        .init(id: 700801, slotNumber: 57, category: .speedAndCamera, title: "員警取締超速",         teleprompterLine: "常有員警取締超速", fallbackVawFile: nil),
-        .init(id: 700050, slotNumber: 58, category: .speedAndCamera, title: "限速 50 公里",         teleprompterLine: "限速 50 公里", fallbackVawFile: nil),
-        .init(id: 700060, slotNumber: 59, category: .speedAndCamera, title: "限速 60 公里",         teleprompterLine: "限速 60 公里", fallbackVawFile: nil),
-        .init(id: 700080, slotNumber: 60, category: .speedAndCamera, title: "限速 80 公里",         teleprompterLine: "限速 80 公里", fallbackVawFile: nil),
-        .init(id: 700006, slotNumber: 61, category: .speedAndCamera, title: "請放慢速度",           teleprompterLine: "請放慢速度", fallbackVawFile: "speedOver.vaw"),
-        .init(id: 800401, slotNumber: 62, category: .speedAndCamera, title: "進入區間測速",         teleprompterLine: "進入區間測速", fallbackVawFile: nil),
-        .init(id: 800402, slotNumber: 63, category: .speedAndCamera, title: "即將通過區間終點",     teleprompterLine: "前方即將通過區間測速終點", fallbackVawFile: nil),
-        .init(id: 800403, slotNumber: 64, category: .speedAndCamera, title: "區間測速結束",         teleprompterLine: "區間測速結束", fallbackVawFile: nil),
-        .init(id: 800404, slotNumber: 65, category: .speedAndCamera, title: "區間超速降速提醒前綴", teleprompterLine: "超速中，建議降速至", fallbackVawFile: nil),
+        // 3. 測速與執法警示 (37 句)
+        .init(id: 700800, slotNumber: 58, category: .speedAndCamera, title: "固定測速照相",         teleprompterLine: "有固定測速照相", fallbackVawFile: "speedLimit.vaw"),
+        .init(id: 700804, slotNumber: 59, category: .speedAndCamera, title: "區間測速",             teleprompterLine: "有區間測速", fallbackVawFile: "speedLimit.vaw"),
+        .init(id: 700803, slotNumber: 60, category: .speedAndCamera, title: "闖紅燈兼測速照相",     teleprompterLine: "有闖紅燈兼測速照相", fallbackVawFile: nil),
+        .init(id: 700805, slotNumber: 61, category: .speedAndCamera, title: "闖紅燈照相",           teleprompterLine: "有闖紅燈照相", fallbackVawFile: nil),
+        .init(id: 700806, slotNumber: 62, category: .speedAndCamera, title: "科技執法",             teleprompterLine: "有科技執法", fallbackVawFile: nil),
+        .init(id: 700801, slotNumber: 63, category: .speedAndCamera, title: "員警取締超速",         teleprompterLine: "常有員警取締超速", fallbackVawFile: nil),
+        .init(id: 700050, slotNumber: 64, category: .speedAndCamera, title: "限速 50 公里",         teleprompterLine: "限速 50 公里", fallbackVawFile: nil),
+        .init(id: 700060, slotNumber: 65, category: .speedAndCamera, title: "限速 60 公里",         teleprompterLine: "限速 60 公里", fallbackVawFile: nil),
+        .init(id: 700080, slotNumber: 66, category: .speedAndCamera, title: "限速 80 公里",         teleprompterLine: "限速 80 公里", fallbackVawFile: nil),
+        .init(id: 700006, slotNumber: 67, category: .speedAndCamera, title: "請放慢速度",           teleprompterLine: "請放慢速度", fallbackVawFile: "speedOver.vaw"),
+        .init(id: 800401, slotNumber: 68, category: .speedAndCamera, title: "進入區間測速",         teleprompterLine: "進入區間測速", fallbackVawFile: nil),
+        .init(id: 800402, slotNumber: 69, category: .speedAndCamera, title: "即將通過區間終點",     teleprompterLine: "前方即將通過區間測速終點", fallbackVawFile: nil),
+        .init(id: 800403, slotNumber: 70, category: .speedAndCamera, title: "區間測速結束",         teleprompterLine: "區間測速結束", fallbackVawFile: nil),
+        .init(id: 800404, slotNumber: 71, category: .speedAndCamera, title: "區間超速降速提醒前綴", teleprompterLine: "超速中，建議降速至", fallbackVawFile: nil),
+        // Req #87 (v1.0.44): Section Speed Recommended Target Speeds (20–110 km/h)
+        .init(id: 800420, slotNumber: 72, category: .speedAndCamera, title: "建議降速：20 公里",    teleprompterLine: "20 公里", fallbackVawFile: nil),
+        .init(id: 800430, slotNumber: 73, category: .speedAndCamera, title: "建議降速：30 公里",    teleprompterLine: "30 公里", fallbackVawFile: nil),
+        .init(id: 800440, slotNumber: 74, category: .speedAndCamera, title: "建議降速：40 公里",    teleprompterLine: "40 公里", fallbackVawFile: nil),
+        .init(id: 800450, slotNumber: 75, category: .speedAndCamera, title: "建議降速：50 公里",    teleprompterLine: "50 公里", fallbackVawFile: nil),
+        .init(id: 800460, slotNumber: 76, category: .speedAndCamera, title: "建議降速：60 公里",    teleprompterLine: "60 公里", fallbackVawFile: nil),
+        .init(id: 800470, slotNumber: 77, category: .speedAndCamera, title: "建議降速：70 公里",    teleprompterLine: "70 公里", fallbackVawFile: nil),
+        .init(id: 800480, slotNumber: 78, category: .speedAndCamera, title: "建議降速：80 公里",    teleprompterLine: "80 公里", fallbackVawFile: nil),
+        .init(id: 800490, slotNumber: 79, category: .speedAndCamera, title: "建議降速：90 公里",    teleprompterLine: "90 公里", fallbackVawFile: nil),
+        .init(id: 800500, slotNumber: 80, category: .speedAndCamera, title: "建議降速：100 公里",   teleprompterLine: "100 公里", fallbackVawFile: nil),
+        .init(id: 800510, slotNumber: 81, category: .speedAndCamera, title: "建議降速：110 公里",   teleprompterLine: "110 公里", fallbackVawFile: nil),
+        // Req #87 (v1.0.44): Official Taiwan 12 AI Tech Enforcement Items + Multi-Item
+        .init(id: 700900, slotNumber: 82, category: .speedAndCamera, title: "科技執法：多種複合取締",   teleprompterLine: "有多種科技執法取締", fallbackVawFile: nil),
+        .init(id: 700901, slotNumber: 83, category: .speedAndCamera, title: "科技執法：闖紅燈",         teleprompterLine: "闖紅燈", fallbackVawFile: nil),
+        .init(id: 700902, slotNumber: 84, category: .speedAndCamera, title: "科技執法：未依標誌標線號誌", teleprompterLine: "未依標誌標線號誌行駛", fallbackVawFile: nil),
+        .init(id: 700903, slotNumber: 85, category: .speedAndCamera, title: "科技執法：車輛未禮讓行人",   teleprompterLine: "車輛未禮讓行人", fallbackVawFile: nil),
+        .init(id: 700904, slotNumber: 86, category: .speedAndCamera, title: "科技執法：跨越雙白實線",     teleprompterLine: "跨越雙白實線", fallbackVawFile: nil),
+        .init(id: 700905, slotNumber: 87, category: .speedAndCamera, title: "科技執法：轉彎未依規定",     teleprompterLine: "轉彎未依規定", fallbackVawFile: nil),
+        .init(id: 700906, slotNumber: 88, category: .speedAndCamera, title: "科技執法：機車未兩段式左轉", teleprompterLine: "機車未兩段式左轉", fallbackVawFile: nil),
+        .init(id: 700907, slotNumber: 89, category: .speedAndCamera, title: "科技執法：佔用機車停等區",   teleprompterLine: "佔用機車停等區", fallbackVawFile: nil),
+        .init(id: 700908, slotNumber: 90, category: .speedAndCamera, title: "科技執法：未保持路口淨空",   teleprompterLine: "未保持路口淨空", fallbackVawFile: nil),
+        .init(id: 700909, slotNumber: 91, category: .speedAndCamera, title: "科技執法：違規迴轉",         teleprompterLine: "違規迴轉", fallbackVawFile: nil),
+        .init(id: 700910, slotNumber: 92, category: .speedAndCamera, title: "科技執法：噪音取締",         teleprompterLine: "噪音", fallbackVawFile: nil),
+        .init(id: 700911, slotNumber: 93, category: .speedAndCamera, title: "科技執法：跨越雙黃線",       teleprompterLine: "跨越雙黃線", fallbackVawFile: nil),
+        .init(id: 700912, slotNumber: 94, category: .speedAndCamera, title: "科技執法：跨越槽化線",       teleprompterLine: "跨越槽化線", fallbackVawFile: nil),
 
         // 4. 路線狀態與行程事件 (10 句)
-        .init(id: 700007, slotNumber: 66, category: .sessionStatus, title: "請小心駕駛",            teleprompterLine: "請小心駕駛", fallbackVawFile: nil),
-        .init(id: 900013, slotNumber: 67, category: .sessionStatus, title: "偏離重新規劃",          teleprompterLine: "偏離行程，重新規劃路線", fallbackVawFile: nil),
-        .init(id: 900018, slotNumber: 68, category: .sessionStatus, title: "已到達中途點",          teleprompterLine: "已到達中途點", fallbackVawFile: nil),
-        .init(id: 800301, slotNumber: 69, category: .sessionStatus, title: "抵達目的地（動作詞）",  teleprompterLine: "抵達目的地", fallbackVawFile: nil),
-        .init(id: 800302, slotNumber: 70, category: .sessionStatus, title: "目的地在左側",          teleprompterLine: "目的地就在您的左側", fallbackVawFile: nil),
-        .init(id: 800303, slotNumber: 71, category: .sessionStatus, title: "目的地在右側",          teleprompterLine: "目的地就在您的右側", fallbackVawFile: nil),
-        .init(id: 800304, slotNumber: 72, category: .sessionStatus, title: "目的地就在前方",        teleprompterLine: "目的地就在前方", fallbackVawFile: nil),
-        .init(id: 900016, slotNumber: 73, category: .sessionStatus, title: "已抵達目的地",          teleprompterLine: "已抵達目的地", fallbackVawFile: nil),
-        .init(id: 900070, slotNumber: 74, category: .sessionStatus, title: "導航模擬開始",          teleprompterLine: "導航模擬開始", fallbackVawFile: nil),
-        .init(id: 900071, slotNumber: 75, category: .sessionStatus, title: "導航模擬結束",          teleprompterLine: "導航模擬結束", fallbackVawFile: nil),
+        .init(id: 700007, slotNumber: 95,  category: .sessionStatus, title: "請小心駕駛",            teleprompterLine: "請小心駕駛", fallbackVawFile: nil),
+        .init(id: 900013, slotNumber: 96,  category: .sessionStatus, title: "偏離重新規劃",          teleprompterLine: "偏離行程，重新規劃路線", fallbackVawFile: nil),
+        .init(id: 900018, slotNumber: 97,  category: .sessionStatus, title: "已到達中途點",          teleprompterLine: "已到達中途點", fallbackVawFile: nil),
+        .init(id: 800301, slotNumber: 98,  category: .sessionStatus, title: "抵達目的地（動作詞）",  teleprompterLine: "抵達目的地", fallbackVawFile: nil),
+        .init(id: 800302, slotNumber: 99,  category: .sessionStatus, title: "目的地在左側",          teleprompterLine: "目的地就在您的左側", fallbackVawFile: nil),
+        .init(id: 800303, slotNumber: 100, category: .sessionStatus, title: "目的地在右側",          teleprompterLine: "目的地就在您的右側", fallbackVawFile: nil),
+        .init(id: 800304, slotNumber: 101, category: .sessionStatus, title: "目的地就在前方",        teleprompterLine: "目的地就在前方", fallbackVawFile: nil),
+        .init(id: 900016, slotNumber: 102, category: .sessionStatus, title: "已抵達目的地",          teleprompterLine: "已抵達目的地", fallbackVawFile: nil),
+        .init(id: 900070, slotNumber: 103, category: .sessionStatus, title: "導航模擬開始",          teleprompterLine: "導航模擬開始", fallbackVawFile: nil),
+        .init(id: 900071, slotNumber: 104, category: .sessionStatus, title: "導航模擬結束",          teleprompterLine: "導航模擬結束", fallbackVawFile: nil),
 
-        // 5. 彩蛋語音（Req #76 — 內建ずんだもん「〜なのだ！」台詞，支援直接匯入 VOICEVOX WAV/MP3/M4A）(8 句)
-        .init(id: 990001, slotNumber: 76, category: .easterEgg, title: "彩蛋：啟程元氣應援",      teleprompterLine: "出發囉！祝你行車平安順利！", fallbackVawFile: nil),
-        .init(id: 990002, slotNumber: 77, category: .easterEgg, title: "彩蛋：抵達歡呼慶祝",      teleprompterLine: "順利抵達目的地囉，辛苦了！", fallbackVawFile: nil),
-        .init(id: 990003, slotNumber: 78, category: .easterEgg, title: "彩蛋：安全通過測速",      teleprompterLine: "安全通過測速照相，太棒了！", fallbackVawFile: nil),
-        .init(id: 990004, slotNumber: 79, category: .easterEgg, title: "彩蛋：超速可愛吐槽",      teleprompterLine: "開太快囉，稍微放慢速度吧！", fallbackVawFile: nil),
-        .init(id: 990005, slotNumber: 80, category: .easterEgg, title: "彩蛋：連開一小時休息",    teleprompterLine: "已經連續行駛一小時了，找個地方休息一下吧！", fallbackVawFile: nil),
-        .init(id: 990006, slotNumber: 81, category: .easterEgg, title: "彩蛋：偏航重算打氣",      teleprompterLine: "換條路走嗎？馬上幫你重新規劃！", fallbackVawFile: nil),
-        .init(id: 990007, slotNumber: 82, category: .easterEgg, title: "彩蛋：停車位置記憶",      teleprompterLine: "停車位置已經牢牢記住囉！", fallbackVawFile: nil),
-        .init(id: 990008, slotNumber: 83, category: .easterEgg, title: "彩蛋：目的地下雨提醒",    teleprompterLine: "目的地降雨機率偏高，記得帶傘或雨衣喔！", fallbackVawFile: nil)
+        // 5. 彩蛋語音（Req #76）(8 句)
+        .init(id: 990001, slotNumber: 105, category: .easterEgg, title: "彩蛋：啟程元氣應援",      teleprompterLine: "出發囉！祝你行車平安順利！", fallbackVawFile: nil),
+        .init(id: 990002, slotNumber: 106, category: .easterEgg, title: "彩蛋：抵達歡呼慶祝",      teleprompterLine: "順利抵達目的地囉，辛苦了！", fallbackVawFile: nil),
+        .init(id: 990003, slotNumber: 107, category: .easterEgg, title: "彩蛋：安全通過測速",      teleprompterLine: "安全通過測速照相，太棒了！", fallbackVawFile: nil),
+        .init(id: 990004, slotNumber: 108, category: .easterEgg, title: "彩蛋：超速可愛吐槽",      teleprompterLine: "開太快囉，稍微放慢速度吧！", fallbackVawFile: nil),
+        .init(id: 990005, slotNumber: 109, category: .easterEgg, title: "彩蛋：連開一小時休息",    teleprompterLine: "已經連續行駛一小時了，找個地方休息一下吧！", fallbackVawFile: nil),
+        .init(id: 990006, slotNumber: 110, category: .easterEgg, title: "彩蛋：偏航重算打氣",      teleprompterLine: "換條路走嗎？馬上幫你重新規劃！", fallbackVawFile: nil),
+        .init(id: 990007, slotNumber: 111, category: .easterEgg, title: "彩蛋：停車位置記憶",      teleprompterLine: "停車位置已經牢牢記住囉！", fallbackVawFile: nil),
+        .init(id: 990008, slotNumber: 112, category: .easterEgg, title: "彩蛋：目的地下雨提醒",    teleprompterLine: "目的地降雨機率偏高，記得帶傘或雨衣喔！", fallbackVawFile: nil)
     ]
 
     private static let slotMap: [UInt32: NKVoiceSlot] = Dictionary(uniqueKeysWithValues: allSlots.map { ($0.id, $0) })
@@ -234,6 +266,12 @@ public enum NKVoiceSlotCatalog {
         500201: "enter the underpass",
         200009: "enter the roundabout",
         200010: "exit the roundabout",
+        200011: "take the 1st exit",
+        200012: "take the 2nd exit",
+        200013: "take the 3rd exit",
+        200014: "take the 4th exit",
+        200015: "take the 5th exit",
+        200016: "take the 6th exit",
         // Cameras & speed enforcement
         700800: "fixed speed camera ahead",
         700804: "average speed zone ahead",
@@ -257,6 +295,29 @@ public enum NKVoiceSlotCatalog {
         800402: "approaching end of average speed zone",
         800403: "average speed zone ended",
         800404: "overspeeding, slow down to",
+        800420: "20 kilometers per hour",
+        800430: "30 kilometers per hour",
+        800440: "40 kilometers per hour",
+        800450: "50 kilometers per hour",
+        800460: "60 kilometers per hour",
+        800470: "70 kilometers per hour",
+        800480: "80 kilometers per hour",
+        800490: "90 kilometers per hour",
+        800500: "100 kilometers per hour",
+        800510: "110 kilometers per hour",
+        700900: "multiple automated enforcement cameras ahead",
+        700901: "running a red light",
+        700902: "disobeying traffic signs or markings",
+        700903: "failure to yield to pedestrians",
+        700904: "crossing double solid white lines",
+        700905: "improper turning",
+        700906: "scooter two-stage left turn violation",
+        700907: "occupying scooter waiting box",
+        700908: "blocking the intersection",
+        700909: "illegal U-turn",
+        700910: "vehicle noise enforcement",
+        700911: "crossing double yellow lines",
+        700912: "crossing channelization markings",
         // Session events
         700007: "drive safely",
         900013: "off route, recalculating",
@@ -348,6 +409,12 @@ public enum NKVoiceSlotCatalog {
         500201: "地下道に入ります",
         200009: "ロータリーに入ります",
         200010: "ロータリーを出ます",
+        200011: "1つ目の出口を出ます",
+        200012: "2つ目の出口を出ます",
+        200013: "3つ目の出口を出ます",
+        200014: "4つ目の出口を出ます",
+        200015: "5つ目の出口を出ます",
+        200016: "6つ目の出口を出ます",
         // Cameras & speed enforcement
         700800: "固定式オービスがあります",
         700804: "区間速度取締りがあります",
@@ -371,6 +438,29 @@ public enum NKVoiceSlotCatalog {
         800402: "まもなく区間速度取締りの終点です",
         800403: "区間速度取締り終了です",
         800404: "速度超過中です、推奨速度は",
+        800420: "時速20キロです",
+        800430: "時速30キロです",
+        800440: "時速40キロです",
+        800450: "時速50キロです",
+        800460: "時速60キロです",
+        800470: "時速70キロです",
+        800480: "時速80キロです",
+        800490: "時速90キロです",
+        800500: "時速100キロです",
+        800510: "時速110キロです",
+        700900: "複合AI自動取締りがあります",
+        700901: "信号無視",
+        700902: "標識・標示違反",
+        700903: "横断歩道歩行者妨害",
+        700904: "車線変更禁止違反",
+        700905: "右左折方法違反",
+        700906: "原付二段階左折違反",
+        700907: "二輪車待機ゾーン侵入",
+        700908: "交差点内停車",
+        700909: "転回禁止違反",
+        700910: "騒音取締り",
+        700911: "はみ出し通行禁止違反",
+        700912: "ゼブラゾーン侵入",
         // Session events
         700007: "安全運転でお進みください",
         900013: "ルートを外れました、再探索します",
@@ -475,6 +565,37 @@ public enum NKVoiceSlotCatalog {
             case "跨越槽化線": return "ゼブラゾーン侵入"
             default: return "AI自動取締り"
             }
+        }
+    }
+
+    /// Req #87 (v1.0.44): Semantic slot ID for roundabout exits 1...6 (`200011`–`200016`).
+    public static func roundaboutExitSlotID(for exitNumber: UInt8) -> UInt32? {
+        guard exitNumber >= 1 && exitNumber <= 6 else { return nil }
+        return 200010 + UInt32(exitNumber)
+    }
+
+    /// Req #87 (v1.0.44): Semantic slot ID for section-speed recommended slow-down speeds (`800420`–`800510`, 20–110 km/h).
+    public static func sectionRecommendedSpeedSlotID(forKmh kmh: Int) -> UInt32? {
+        guard kmh >= 20 && kmh <= 110 && kmh % 10 == 0 else { return nil }
+        return UInt32(800400 + kmh)
+    }
+
+    /// Req #87 (v1.0.44): Semantic slot ID for the 12 official Taiwan AI tech enforcement items (`700901`–`700912`).
+    public static func techEnforcementSlotID(forZhItem zhItem: String) -> UInt32? {
+        switch zhItem.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "闖紅燈": return 700901
+        case "未依標誌標線號誌行駛": return 700902
+        case "車輛未禮讓行人": return 700903
+        case "跨越雙白實線": return 700904
+        case "轉彎未依規定": return 700905
+        case "機車未兩段式左轉": return 700906
+        case "佔用機車停等區": return 700907
+        case "未保持路口淨空": return 700908
+        case "違規迴轉": return 700909
+        case "噪音": return 700910
+        case "跨越雙黃線": return 700911
+        case "跨越槽化線": return 700912
+        default: return nil
         }
     }
 
