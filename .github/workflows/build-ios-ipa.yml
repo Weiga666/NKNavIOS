@@ -91,8 +91,11 @@ jobs:
           echo "=== Verified NKNavIOS.app/PlugIns (Dynamic Island Live Activity Widget Extension) ==="
           ls -la "$APP/PlugIns"
           test -d "$APP/PlugIns/NKLiveActivityExtension.appex"
+          echo "=== Verified NKNavIOS.app AppIcon & Assets.car ==="
+          ls -la "$APP/Assets.car" "$APP"/AppIcon*.png
+          test -f "$APP/Assets.car"
           echo "=== Verified NKNavIOS.app/Info.plist Keys ==="
-          plutil -p "$APP/Info.plist" | grep -E "UIBackgroundModes|NSLocationWhenInUseUsageDescription|UIFileSharingEnabled|UILaunchScreen"
+          plutil -p "$APP/Info.plist" | grep -E "CFBundleIcon|UIBackgroundModes|NSLocationWhenInUseUsageDescription|UIFileSharingEnabled|UILaunchScreen"
           echo "=== Verified Mach-O LC_RPATH ==="
           otool -l "$APP/NKNavIOS" | grep -A 2 "LC_RPATH"
 
