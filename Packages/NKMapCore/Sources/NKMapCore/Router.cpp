@@ -446,8 +446,10 @@ inline float turnTransitionPenaltySec(const RoadNetwork& net,
     float routing_extra = 0.0f;
     if (abs_d >= 135.0) {
         real_turn = 14.0f;
-        // Bug #23 + v1.0.22 (NET/rpcost.ini): Use official reroute_uturn_cost_add & uturn_cost scaling!
-        routing_extra = opts.is_reroute ? rc.reroute_uturn_cost_add_sec : (rc.uturn_cost_sec * 0.45f);
+        // Bug #23 + Req #85 (v1.0.42): Strongly deter gratuitous U-turns on both start and reroute!
+        routing_extra = opts.is_reroute
+            ? std::max(115.0f, rc.reroute_uturn_cost_add_sec * 1.45f)
+            : std::max(60.0f, rc.uturn_cost_sec * 0.85f);
     } else if (delta <= -55.0) {
         real_turn = 8.0f;  // Left turn across oncoming traffic
         routing_extra = (opts.vehicle == VehicleType::Scooter) ? 8.0f : 5.0f;
@@ -820,13 +822,15 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         ? GeoProjection::planarBearingDeg(s_poly.front().x, s_poly.front().y, s_poly.back().x, s_poly.back().y)
         : 0.0;
 
-    const float reverse_start_pen = opts.is_reroute ? 140.0f : 95.0f;
+    // Req #85 / Bug #111 (v1.0.42): Strongly prefer continuing forward along the driver's current road
+    // at navigation start & reroute instead of asking for immediate U-turns!
+    const float reverse_start_pen = opts.is_reroute ? 260.0f : 180.0f;
     if (s_link.allowSE()) {
         const uint32_t st_se = (s_gl << 1) | 0u;
         float init_cost = static_cast<float>((1.0 - s_snap->fraction_along_link) *
                                              edgeCostSeconds(s_gl, s_link, true, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
-        if (opts.has_origin_heading && angleDiffDeg(opts.origin_heading_deg, s_brg_se) > 105.0) {
-            init_cost += reverse_start_pen; // Bug #23: Strong U-turn deterrence on reroute
+        if (opts.has_origin_heading && angleDiffDeg(opts.origin_heading_deg, s_brg_se) > 95.0) {
+            init_cost += reverse_start_pen; // Strong U-turn deterrence on start & reroute
         }
         ws.setF(st_se, init_cost, UINT32_MAX);
         pq_f.push({init_cost + h_fwd(s_link.v_node), st_se});
@@ -836,7 +840,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         const double s_brg_es = std::fmod(s_brg_se + 180.0, 360.0);
         float init_cost = static_cast<float>(s_snap->fraction_along_link *
                                              edgeCostSeconds(s_gl, s_link, false, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
-        if (opts.has_origin_heading && angleDiffDeg(opts.origin_heading_deg, s_brg_es) > 105.0) {
+        if (opts.has_origin_heading && angleDiffDeg(opts.origin_heading_deg, s_brg_es) > 95.0) {
             init_cost += reverse_start_pen;
         }
         ws.setF(st_es, init_cost, UINT32_MAX);
@@ -947,28 +951,35 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     rev_prev[prev_cnt++] = cur;
                 }
 
-                // Bug #23 Fix: On reroute, if remaining distance on the starting link is shorter than `reroute_buffer_m`,
-                // check if a straight continuation exists and penalize immediate turns so the driver has reaction runway!
+                // Bug #23 + Req #85 (v1.0.42): Forward-continuation bias at BOTH navigation start & reroute!
+                // Strongly encourages staying forward along the current road for the initial departure zone
+                // instead of demanding immediate turns or 1-to-2-hop divided-median U-turns!
                 bool apply_reroute_first_turn_guard = false;
-                double start_in_brg = 0.0;
-                if (opts.is_reroute && opts.reroute_buffer_m > 1.0 && ws.parent_f[st_u] == UINT32_MAX) {
-                    const double rem_start_m =
-                        (in_se ? (1.0 - s_snap->fraction_along_link) : s_snap->fraction_along_link) *
-                        static_cast<double>(in_cl.length_m);
-                    if (rem_start_m < opts.reroute_buffer_m) {
-                        start_in_brg = linkChordBearingDeg(net_, in_cl, in_se);
-                        for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
-                            const auto& ed = adj[ei];
-                            if (ed.global_link_id == in_gl) continue;
-                            const auto& cand_cl = net_.link(ed.global_link_id);
-                            if (!(ed.forward_se ? cand_cl.allowSE() : cand_cl.allowES())) continue;
-                            if (!cand_cl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) continue;
-                            if (net_.isTurnProhibited(in_gl, ed.global_link_id, head_node)) continue;
-                            const double out_brg = linkChordBearingDeg(net_, cand_cl, ed.forward_se);
-                            if (std::abs(signedAngleDeltaDeg(start_in_brg, out_brg)) < 35.0) {
-                                apply_reroute_first_turn_guard = true;
-                                break;
-                            }
+                bool has_straight_continuation = false;
+                const bool in_initial_departure_zone =
+                    (opts.has_origin_heading && prev_cnt <= 3 && base_g <= 28.0f);
+                const double start_in_brg = in_initial_departure_zone ? linkChordBearingDeg(net_, in_cl, in_se) : 0.0;
+                if (in_initial_departure_zone) {
+                    for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+                        const auto& ed = adj[ei];
+                        if (ed.global_link_id == in_gl) continue;
+                        const auto& cand_cl = net_.link(ed.global_link_id);
+                        if (!(ed.forward_se ? cand_cl.allowSE() : cand_cl.allowES())) continue;
+                        if (!cand_cl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) continue;
+                        if (net_.isTurnProhibited(in_gl, ed.global_link_id, head_node)) continue;
+                        const double out_brg = linkChordBearingDeg(net_, cand_cl, ed.forward_se);
+                        if (std::abs(signedAngleDeltaDeg(start_in_brg, out_brg)) < 35.0) {
+                            has_straight_continuation = true;
+                            break;
+                        }
+                    }
+                    if (has_straight_continuation && opts.is_reroute && opts.reroute_buffer_m > 1.0 &&
+                        ws.parent_f[st_u] == UINT32_MAX) {
+                        const double rem_start_m =
+                            (in_se ? (1.0 - s_snap->fraction_along_link) : s_snap->fraction_along_link) *
+                            static_cast<double>(in_cl.length_m);
+                        if (rem_start_m < opts.reroute_buffer_m) {
+                            apply_reroute_first_turn_guard = true;
                         }
                     }
                 }
@@ -988,10 +999,19 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                         continue;
                     }
                     float turn_pen = turnTransitionPenaltySec(net_, in_cl, in_se, out_cl, ed.forward_se, opts);
-                    if (apply_reroute_first_turn_guard) {
+                    if (in_initial_departure_zone) {
                         const double out_brg = linkChordBearingDeg(net_, out_cl, ed.forward_se);
-                        if (std::abs(signedAngleDeltaDeg(start_in_brg, out_brg)) >= 35.0) {
-                            turn_pen += 45.0f;
+                        const double turn_abs = std::abs(signedAngleDeltaDeg(start_in_brg, out_brg));
+                        const double vs_origin = angleDiffDeg(opts.origin_heading_deg, out_brg);
+                        if (apply_reroute_first_turn_guard && turn_abs >= 35.0) {
+                            turn_pen += 80.0f;
+                        } else if (has_straight_continuation && prev_cnt <= 2 && turn_abs >= 35.0) {
+                            // Prefer continuing forward along current road over peeling off immediately
+                            turn_pen += opts.is_reroute ? 22.0f : 14.0f;
+                        }
+                        // Heavy deterrence against immediate 1-hop or 2-hop divided-median U-turns right after start/reroute!
+                        if (vs_origin >= 135.0) {
+                            turn_pen += opts.is_reroute ? 150.0f : 95.0f;
                         }
                     }
                     const float cand = base_g + turn_pen + fullStateCost(st_next);
@@ -1427,27 +1447,39 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         // Suppress duplicate turn on the immediate exit link already accounted for via short connector lookthrough
         const bool skip_dup_turn = (i <= consumed_until_idx);
 
-        // Bug #32 Fix: Detect multi-link divided median cutout U-turns (two ~80-100 deg turns summing to >=135 deg
-        // across a median cutout <= 70m, returning to same base road name or opposite carriageway heading)
+        // Bug #32 + Bug #113 (v1.0.42) Fix: Strict Taiwan divided-median cutout U-turn detection!
+        // In right-hand traffic, a divided-median U-turn MUST:
+        //  1. Enter LEFTWARD (`delta <= -55.0`, NEVER Right+Right around a city block!),
+        //  2. Cross a genuine short median cutout (`cutout_len <= 40m`, NEVER a 50–70m city block!),
+        //  3. Turn LEFTWARD again (`second_turn <= -35.0`) onto the opposing carriageway (`net_delta >= 145 deg`),
+        //  4. Return to the EXACT SAME base road name (`same_base == true`) — or unnamed-to-unnamed <= 22m —
+        //     so Left+Left between two distinct streets ALWAYS announces "左轉，然後左轉" instead of "迴轉"!
         bool is_divided_uturn = false;
         if (prev_exists && !skip_dup_turn && prev_bearing >= 0.0 && !cl.isRamp() && !cl.isRoundabout() &&
-            std::abs(delta) >= 55.0) {
+            delta <= -55.0) {
             double cutout_len = static_cast<double>(cl.length_m);
-            for (size_t k = i + 1; k < n_links && k <= i + 2 && cutout_len <= 70.0; ++k) {
+            double prev_cut_brg = walkRouteChordBearing(
+                route_twd97, link_start_vtx[i], link_start_vtx[i], link_end_vtx[i], true, 18.0);
+            for (size_t k = i + 1; k < n_links && k <= i + 2 && cutout_len <= 40.0; ++k) {
                 const auto& kcl = net_.link(state_seq[k] >> 1);
                 if (kcl.isRamp() || kcl.isRoundabout()) break;
                 const double k_brg = walkRouteChordBearing(
                     route_twd97, link_start_vtx[k], link_start_vtx[k], link_end_vtx[k], true, 22.0);
                 if (k_brg >= 0.0) {
                     const double net_delta_k = std::abs(signedAngleDeltaDeg(prev_bearing, k_brg));
+                    const double second_turn = (prev_cut_brg >= 0.0)
+                        ? signedAngleDeltaDeg(prev_cut_brg, k_brg)
+                        : -90.0;
                     const std::string k_rname = net_.roadName(kcl.rname_idx);
                     const bool same_base = (!k_rname.empty() && !cur_rname.empty() &&
                                             normalizeRoadBaseName(k_rname) == normalizeRoadBaseName(cur_rname));
-                    if (net_delta_k >= 135.0 && (same_base || net_delta_k >= 150.0)) {
+                    const bool both_unnamed_short = (k_rname.empty() && cur_rname.empty() && cutout_len <= 22.0);
+                    if (net_delta_k >= 145.0 && second_turn <= -35.0 && (same_base || both_unnamed_short)) {
                         is_divided_uturn = true;
                         lookthrough_end_idx = k;
                         break;
                     }
+                    prev_cut_brg = k_brg;
                 }
                 cutout_len += static_cast<double>(kcl.length_m);
             }
@@ -1881,11 +1913,11 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     consumed_until_idx = std::max(consumed_until_idx, lane_switch_end_idx);
                 }
             } else if (!skip_dup_turn &&
-                       (delta <= -140.0 ||
-                        (delta <= -122.0 && !has_fork && !cl.isRamp() &&
+                       (delta <= -145.0 ||
+                        (delta <= -128.0 && !has_fork && !cl.isRamp() &&
                          !rname.empty() && !cur_rname.empty() &&
                          normalizeRoadBaseName(rname) == normalizeRoadBaseName(cur_rname)) ||
-                        (delta >= 145.0 && !has_fork && !cl.isRamp() &&
+                        (delta >= 158.0 && !has_fork && !cl.isRamp() &&
                          !rname.empty() && !cur_rname.empty() &&
                          normalizeRoadBaseName(rname) == normalizeRoadBaseName(cur_rname)))) {
                 // Bug #32 + #67 Fix: U-turns in Taiwan right-hand traffic are leftward (<= -140 deg) or return to the

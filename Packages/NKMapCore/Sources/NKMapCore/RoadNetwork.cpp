@@ -2276,6 +2276,7 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
                     double heading_penalty_m = 0.0;
                     bool is_opposite_wrong_way = false;
 
+                    double heading_err_deg = 0.0;
                     if (heading_deg.has_value()) {
                         const double hdg = *heading_deg;
                         const double brg_se = best_seg_brg_se;
@@ -2291,6 +2292,7 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
                             chosen_hdg = brg_se;
                         }
                         const double min_err = std::min(err_se, err_es);
+                        heading_err_deg = min_err;
                         if (min_err > 100.0) {
                             is_opposite_wrong_way = true;
                             heading_penalty_m = 160.0;
@@ -2302,19 +2304,19 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
                     const double raw_score = dist + heading_penalty_m;
                     double effective_score = raw_score;
 
-                    // Bug #17 & Bug #25: ONLY grant HMM continuity & active-route affinity to heading-compatible links!
-                    // Wrong-way links NEVER receive continuity bonuses that could hold a vehicle in contraflow.
+                    // Bug #17, #25 & #112 (v1.0.42): ONLY grant HMM continuity & active-route affinity to heading-compatible links!
+                    // Tighten active-route affinity to <= 14m & heading <= 45 deg so turning off-route breaks free immediately!
                     if (!is_opposite_wrong_way) {
-                        if (previous_link_id.has_value() && dist <= 28.0) {
+                        if (previous_link_id.has_value() && dist <= 24.0 && heading_err_deg <= 55.0) {
                             if (gl_id == *previous_link_id) {
-                                effective_score -= 7.0;
-                            } else if (areLinksTopologicallyConnected(*previous_link_id, gl_id)) {
                                 effective_score -= 5.5;
+                            } else if (areLinksTopologicallyConnected(*previous_link_id, gl_id)) {
+                                effective_score -= 4.5;
                             }
                         }
-                        if (active_route_links != nullptr && dist <= 22.0 &&
+                        if (active_route_links != nullptr && dist <= 14.0 && heading_err_deg <= 45.0 &&
                             active_route_links->count(gl_id) > 0) {
-                            effective_score -= 4.5;
+                            effective_score -= 3.0;
                         }
                     }
 

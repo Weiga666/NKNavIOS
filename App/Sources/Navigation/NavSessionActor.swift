@@ -462,9 +462,11 @@ public final class NavSessionController {
         destinationName = title
         destinationCoordinate = destination
 
-        let effectiveStartHeading: Double? = (currentSpeedKmh >= 4.5)
+        // Req #85 (v1.0.42): Always supply driver's current forward road heading at navigation start so the router
+        // strongly prefers continuing forward along the current road instead of immediately asking to U-turn!
+        let effectiveStartHeading: Double? = (currentSpeedKmh >= 3.5)
             ? currentHeading
-            : lastReliableTravelHeadingDeg
+            : (lastReliableTravelHeadingDeg ?? lastCommittedSnap?.roadHeadingDegrees)
         let route: NKCalculatedRoute?
         if let pre = precomputedRoute {
             route = pre
@@ -870,10 +872,19 @@ public final class NavSessionController {
                     effectiveSnap = candidate
                 }
             } else {
-                // Bug #17 + Bug #33 Parallel-Road & Cruise Off-Road Debounce Gate: Require 3 consecutive consistent
-                // samples before switching to a topologically unconnected parallel road unless overwhelmingly closer!
+                // Bug #17, #33 & #112 (v1.0.42): Require 3 consistent samples for parallel-road jitter in cruise,
+                // BUT in active navigation break free in 1–2 ticks when the vehicle genuinely turned onto a closer non-route street!
                 let connected = await routingClient.areLinksConnected(prevID, candidate.globalLinkID)
-                if connected || (candidate.distanceMeters < 3.0 && prevSnap.distanceMeters > 14.0) {
+                let clearlyOffActiveRouteCand: Bool = {
+                    guard driveMode == .activeNavigation, let r = activeRoute, !r.linkIDs.isEmpty else { return false }
+                    let candOff = !r.linkIDs.contains(candidate.globalLinkID)
+                    let headingDivergedFromPrev = effectiveHeadingHint.map {
+                        Self.angleDifferenceDegrees($0, prevSnap.roadHeadingDegrees) > 50.0
+                    } ?? false
+                    return candOff && candidate.distanceMeters <= 12.0 &&
+                        (headingDivergedFromPrev || candidate.distanceMeters + 6.0 < prevSnap.distanceMeters)
+                }()
+                if connected || clearlyOffActiveRouteCand || (candidate.distanceMeters < 3.0 && prevSnap.distanceMeters > 14.0) {
                     pendingSwitchLinkID = nil
                     pendingSwitchCount = 0
                     effectiveSnap = candidate
@@ -899,7 +910,8 @@ public final class NavSessionController {
                         pendingSwitchLinkID = candidate.globalLinkID
                         pendingSwitchCount = 1
                     }
-                    if pendingSwitchCount >= 3 {
+                    let switchThreshold = (driveMode == .activeNavigation) ? 2 : 3
+                    if pendingSwitchCount >= switchThreshold {
                         pendingSwitchLinkID = nil
                         pendingSwitchCount = 0
                         effectiveSnap = candidate
@@ -1339,21 +1351,34 @@ public final class NavSessionController {
         activePolylineSegmentIndex = proj.segmentIndex
         activePolylineSegmentFraction = proj.segmentFraction
 
-        // Bug #47 Fix: Decisive off-route detection when snapped onto a non-route road link OR > 42m off polyline,
-        // and lock reroute `startLayer` to the driver's actual current elevated/surface layer so viaducts (e.g. 台64)
-        // NEVER reroute onto the surface road underneath!
-        let snappedOffRouteLink: Bool = {
-            guard let snap = effectiveSnap, !route.linkIDs.isEmpty, snap.distanceMeters <= 22.0 else { return false }
-            return !route.linkIDs.contains(snap.globalLinkID) && proj.perpendicularDistanceMeters > 20.0
+        // Bug #47 + Bug #112 (v1.0.42): Responsive multi-tier off-route detection (no more 5–6s sticky delay!)
+        // Computes active route segment bearing divergence and inspects both committed & fresh raw snaps!
+        let routeSegHeadingDivergence: Double = {
+            guard proj.segmentIndex + 1 < route.coordinates.count else { return 0.0 }
+            let a = route.coordinates[proj.segmentIndex]
+            let b = route.coordinates[proj.segmentIndex + 1]
+            let segBrg = Self.bearingDegrees(from: a, to: b)
+            let hdg = effectiveHeadingHint ?? currentHeading
+            return Self.angleDifferenceDegrees(hdg, segBrg)
         }()
-        let isClearlyOffRoute = (proj.perpendicularDistanceMeters > 42.0) || snappedOffRouteLink
-        let requiredOffRouteSamples = snappedOffRouteLink ? 2 : 3
+        let snappedOffRouteLink: Bool = {
+            guard !route.linkIDs.isEmpty else { return false }
+            let checkSnap = rawMatchedSnap ?? effectiveSnap
+            guard let snap = checkSnap, snap.distanceMeters <= 18.0 else { return false }
+            return !route.linkIDs.contains(snap.globalLinkID) && proj.perpendicularDistanceMeters > 14.0
+        }()
+        let isImmediateOffRoute =
+            (proj.perpendicularDistanceMeters > 32.0) ||
+            (snappedOffRouteLink && (routeSegHeadingDivergence >= 45.0 || proj.perpendicularDistanceMeters > 22.0)) ||
+            (proj.perpendicularDistanceMeters > 18.0 && routeSegHeadingDivergence >= 70.0)
+        let isClearlyOffRoute = isImmediateOffRoute || (proj.perpendicularDistanceMeters > 24.0) || snappedOffRouteLink
+        let requiredOffRouteSamples = isImmediateOffRoute ? 1 : 2
 
-        if !isSimulating && !isInTunnel && sample.speedKmh > 8.0 && isClearlyOffRoute {
+        if !isSimulating && !isInTunnel && sample.speedKmh > 3.5 && isClearlyOffRoute {
             consecutiveOffRouteSamples += 1
             if consecutiveOffRouteSamples >= requiredOffRouteSamples &&
                !isRerouting &&
-               (sample.timestamp - lastRerouteTimestamp) >= 4.0,
+               (sample.timestamp - lastRerouteTimestamp) >= 2.5,
                let dest = destinationCoordinate {
                 isRerouting = true
                 lastRerouteTimestamp = sample.timestamp
@@ -1364,7 +1389,8 @@ public final class NavSessionController {
                 }
                 // Bug #23 + #47 Fix: Preserve actual elevated/surface layer on reroute so viaduct stays on viaduct!
                 var reroutePrefs = preferences
-                if reroutePrefs.startLayer == .automatic, let snap = effectiveSnap {
+                let rerouteSnap = rawMatchedSnap ?? effectiveSnap
+                if reroutePrefs.startLayer == .automatic, let snap = rerouteSnap {
                     if snap.isElevated {
                         reroutePrefs.startLayer = .elevatedOnly
                     } else if snap.laneLabel == "快車道" {
@@ -1375,12 +1401,15 @@ public final class NavSessionController {
                         reroutePrefs.startLayer = .surfaceOnly
                     }
                 }
-                let rerouteBufferM = max(45.0, (currentSpeedKmh / 3.6) * 3.0)
+                // Req #85 (v1.0.42): Generous forward continuation runway (75m urban / 4.5s travel distance)
+                // so reroute flows smoothly forward along the new road instead of demanding immediate U-turns!
+                let rerouteBufferM = max(75.0, (currentSpeedKmh / 3.6) * 4.5)
+                let rerouteHeading = effectiveHeadingHint ?? currentHeading
                 if let rerouted = await computeMultiLegRoute(
                     from: currentCoordinate,
                     waypoints: waypoints,
                     to: dest,
-                    originHeadingDegrees: currentHeading,
+                    originHeadingDegrees: rerouteHeading,
                     preferences: reroutePrefs,
                     strategyLabel: "偏航重算",
                     isReroute: true,
