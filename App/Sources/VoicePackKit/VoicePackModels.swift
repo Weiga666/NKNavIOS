@@ -18,6 +18,98 @@ public struct NKCustomVoicePackManifest: Identifiable, Codable, Sendable, Equata
     public var slotFiles: [UInt32: String] = [:]
     /// Req #78 (v1.0.35): Optional per-language custom TTS text overrides bundled in `.nvpack` (`[bcp47: [slotID: text]]`).
     public var customTexts: [String: [UInt32: String]]? = nil
+
+    public init(
+        id: UUID = UUID(),
+        packName: String,
+        authorName: String = "自訂錄製",
+        createdAt: Date = Date(),
+        slotFiles: [UInt32: String] = [:],
+        customTexts: [String: [UInt32: String]]? = nil
+    ) {
+        self.id = id
+        self.packName = packName
+        self.authorName = authorName
+        self.createdAt = createdAt
+        self.slotFiles = slotFiles
+        self.customTexts = customTexts
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, packName, authorName, createdAt, slotFiles, customTexts
+    }
+
+    /// Bug #117 (v1.0.47): Tolerant decoder accepting BOTH standard JSON object `"slotFiles": {"900001": "slot_900001.wav"}`
+    /// (per custom voice pack spec) AND legacy Swift `[UInt32: String]` alternating-array encoding, with optional `id`/`authorName`/`createdAt`.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let uuid = try? c.decode(UUID.self, forKey: .id) {
+            self.id = uuid
+        } else if let uuidStr = try? c.decode(String.self, forKey: .id), let parsed = UUID(uuidString: uuidStr) {
+            self.id = parsed
+        } else {
+            self.id = UUID()
+        }
+        self.packName = (try? c.decode(String.self, forKey: .packName))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.authorName = (try? c.decode(String.self, forKey: .authorName))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "自訂語音包"
+
+        if let date = try? c.decode(Date.self, forKey: .createdAt) {
+            self.createdAt = date
+        } else if let isoStr = try? c.decode(String.self, forKey: .createdAt) {
+            let iso = ISO8601DateFormatter()
+            self.createdAt = iso.date(from: isoStr) ?? Date()
+        } else {
+            self.createdAt = Date()
+        }
+
+        var parsedSlots: [UInt32: String] = [:]
+        if let strMap = try? c.decode([String: String].self, forKey: .slotFiles) {
+            for (k, v) in strMap {
+                if let sid = UInt32(k.trimmingCharacters(in: .whitespacesAndNewlines)), !v.isEmpty {
+                    parsedSlots[sid] = v
+                }
+            }
+        } else if let legacyMap = try? c.decode([UInt32: String].self, forKey: .slotFiles) {
+            parsedSlots = legacyMap
+        }
+        self.slotFiles = parsedSlots
+
+        if let strTexts = try? c.decode([String: [String: String]].self, forKey: .customTexts) {
+            var out: [String: [UInt32: String]] = [:]
+            for (lang, inner) in strTexts {
+                var innerOut: [UInt32: String] = [:]
+                for (k, v) in inner {
+                    if let sid = UInt32(k.trimmingCharacters(in: .whitespacesAndNewlines)), !v.isEmpty {
+                        innerOut[sid] = v
+                    }
+                }
+                if !innerOut.isEmpty { out[lang] = innerOut }
+            }
+            self.customTexts = out.isEmpty ? nil : out
+        } else if let legacyTexts = try? c.decode([String: [UInt32: String]].self, forKey: .customTexts) {
+            self.customTexts = legacyTexts.isEmpty ? nil : legacyTexts
+        } else {
+            self.customTexts = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(packName, forKey: .packName)
+        try c.encode(authorName, forKey: .authorName)
+        try c.encode(createdAt, forKey: .createdAt)
+        let strSlots = Dictionary(uniqueKeysWithValues: slotFiles.map { (String($0.key), $0.value) })
+        try c.encode(strSlots, forKey: .slotFiles)
+        if let customTexts, !customTexts.isEmpty {
+            let strTexts = customTexts.mapValues { inner in
+                Dictionary(uniqueKeysWithValues: inner.map { (String($0.key), $0.value) })
+            }
+            try c.encode(strTexts, forKey: .customTexts)
+        }
+    }
 }
 
 /// Req #89 (v1.0.45): Cleanly separates System TTS text scripts from per-character VOICEVOX script packs.
@@ -603,30 +695,142 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    public func importVoicePack(from incomingURL: URL) async throws {
+    /// Bug #117 (v1.0.47): Bulletproof `.nvpack` / `.nvpak` / `.zip` importer:
+    /// - Copies security-scoped archive locally before unzipping so iCloud / external storage providers never fail.
+    /// - Finds `manifest.json` even when zipped inside a single wrapper subfolder (ignoring `__MACOSX`).
+    /// - Tolerates standard JSON object `slotFiles`, legacy array `slotFiles`, missing `id`/`createdAt`, AND case mismatches on APFS.
+    /// - Auto-discovers `slot_<ID>.<ext>` / `<ID>.<ext>` audio files even if `manifest.json` is omitted!
+    @discardableResult
+    public func importVoicePack(from incomingURL: URL) async throws -> NKCustomVoicePackManifest {
         let didAccess = incomingURL.startAccessingSecurityScopedResource()
         defer { if didAccess { incomingURL.stopAccessingSecurityScopedResource() } }
 
+        let fallbackPackName = incomingURL.deletingPathExtension().lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let localZipURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nvpack_src_\(UUID().uuidString).zip")
+        try FileManager.default.copyItem(at: incomingURL, to: localZipURL)
+
         let rootVoiceDir = Self.voicePacksRootDirectory
-        let importedManifest: NKCustomVoicePackManifest? = try await withCheckedThrowingContinuation { continuation in
+        let importedManifest: NKCustomVoicePackManifest = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("nvpack_\(UUID().uuidString)")
-                defer { try? FileManager.default.removeItem(at: tempDir) }
+                let fm = FileManager.default
+                let tempDir = fm.temporaryDirectory.appendingPathComponent("nvpack_\(UUID().uuidString)", isDirectory: true)
+                defer {
+                    try? fm.removeItem(at: localZipURL)
+                    try? fm.removeItem(at: tempDir)
+                }
 
                 do {
                     #if canImport(ZIPFoundation)
-                    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-                    try FileManager.default.unzipItem(at: incomingURL, to: tempDir)
-                    let manifestURL = tempDir.appendingPathComponent("manifest.json")
-                    var manifest = try JSONDecoder().decode(NKCustomVoicePackManifest.self, from: Data(contentsOf: manifestURL))
-                    manifest.id = UUID()
+                    try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+                    try fm.unzipItem(at: localZipURL, to: tempDir)
 
+                    // Locate `manifest.json` at root or inside a single nested subfolder (ignoring __MACOSX)
+                    var manifestURL: URL?
+                    var contentRoot = tempDir
+                    let rootManifest = tempDir.appendingPathComponent("manifest.json")
+                    if fm.fileExists(atPath: rootManifest.path) {
+                        manifestURL = rootManifest
+                    } else if let enumerator = fm.enumerator(at: tempDir, includingPropertiesForKeys: [.isRegularFileKey]) {
+                        for case let fileURL as URL in enumerator {
+                            if fileURL.path.contains("__MACOSX") { continue }
+                            if fileURL.lastPathComponent.lowercased() == "manifest.json" {
+                                manifestURL = fileURL
+                                contentRoot = fileURL.deletingLastPathComponent()
+                                break
+                            }
+                        }
+                    }
+
+                    // Index all audio files under contentRoot (handles case differences on iOS APFS + manifest-less packs)
+                    let audioExts: Set<String> = ["wav", "mp3", "m4a", "caf", "aac", "aiff"]
+                    var relFilesByLower: [String: String] = [:]
+                    var baseNameByLower: [String: String] = [:]
+                    var autoDiscoveredSlots: [UInt32: String] = [:]
+                    let rootPathPrefix = contentRoot.standardizedFileURL.path.hasSuffix("/")
+                        ? contentRoot.standardizedFileURL.path
+                        : contentRoot.standardizedFileURL.path + "/"
+
+                    if let enumerator = fm.enumerator(at: contentRoot, includingPropertiesForKeys: [.isRegularFileKey]) {
+                        for case let fileURL as URL in enumerator {
+                            if fileURL.path.contains("__MACOSX") { continue }
+                            let ext = fileURL.pathExtension.lowercased()
+                            guard audioExts.contains(ext) else { continue }
+                            let stdPath = fileURL.standardizedFileURL.path
+                            let relPath = stdPath.hasPrefix(rootPathPrefix)
+                                ? String(stdPath.dropFirst(rootPathPrefix.count))
+                                : fileURL.lastPathComponent
+                            relFilesByLower[relPath.lowercased()] = relPath
+                            baseNameByLower[fileURL.lastPathComponent.lowercased()] = relPath
+
+                            // Auto-detect `slot_900001.wav` or `900001.wav`
+                            var stem = fileURL.deletingPathExtension().lastPathComponent.lowercased()
+                            if stem.hasPrefix("slot_") { stem = String(stem.dropFirst(5)) }
+                            if let sid = UInt32(stem), autoDiscoveredSlots[sid] == nil {
+                                autoDiscoveredSlots[sid] = relPath
+                            }
+                        }
+                    }
+
+                    var manifest: NKCustomVoicePackManifest
+                    if let mURL = manifestURL {
+                        let data = try Data(contentsOf: mURL)
+                        manifest = try JSONDecoder().decode(NKCustomVoicePackManifest.self, from: data)
+                    } else {
+                        manifest = NKCustomVoicePackManifest(
+                            packName: fallbackPackName.isEmpty ? "匯入語音包" : fallbackPackName,
+                            authorName: "匯入語音包",
+                            slotFiles: autoDiscoveredSlots
+                        )
+                    }
+
+                    if manifest.packName.isEmpty {
+                        manifest.packName = fallbackPackName.isEmpty ? "匯入語音包" : fallbackPackName
+                    }
+
+                    // Normalize `slotFiles` relative paths against actual extracted files (case-insensitive)
+                    var verifiedSlots: [UInt32: String] = [:]
+                    for (sid, rawRel) in manifest.slotFiles {
+                        let cleanRel = rawRel.trimmingCharacters(in: .whitespacesAndNewlines)
+                            .replacingOccurrences(of: "\\", with: "/")
+                        let directURL = contentRoot.appendingPathComponent(cleanRel)
+                        if fm.fileExists(atPath: directURL.path) {
+                            verifiedSlots[sid] = cleanRel
+                        } else if let matched = relFilesByLower[cleanRel.lowercased()] {
+                            verifiedSlots[sid] = matched
+                        } else {
+                            let fileOnly = (cleanRel as NSString).lastPathComponent.lowercased()
+                            if let matchedByName = baseNameByLower[fileOnly] {
+                                verifiedSlots[sid] = matchedByName
+                            }
+                        }
+                    }
+                    // Merge any auto-discovered `slot_<ID>` files not explicitly listed in manifest
+                    for (sid, rel) in autoDiscoveredSlots where verifiedSlots[sid] == nil {
+                        verifiedSlots[sid] = rel
+                    }
+                    manifest.slotFiles = verifiedSlots
+
+                    if manifest.slotFiles.isEmpty && (manifest.customTexts?.isEmpty ?? true) {
+                        throw NSError(
+                            domain: "VoicePackKit",
+                            code: 422,
+                            userInfo: [NSLocalizedDescriptionKey: "語音包內找不到有效的音檔或 manifest.json（請確認壓縮包為 ZIP 格式並包含 slot_*.wav/.mp3/.m4a）"]
+                        )
+                    }
+
+                    manifest.id = UUID()
                     let dstFolder = rootVoiceDir.appendingPathComponent(manifest.id.uuidString, isDirectory: true)
-                    try? FileManager.default.removeItem(at: dstFolder)
-                    try FileManager.default.copyItem(at: tempDir, to: dstFolder)
+                    try? fm.removeItem(at: dstFolder)
+                    try fm.copyItem(at: contentRoot, to: dstFolder)
                     continuation.resume(returning: manifest)
                     #else
-                    continuation.resume(returning: nil)
+                    throw NSError(
+                        domain: "VoicePackKit",
+                        code: 501,
+                        userInfo: [NSLocalizedDescriptionKey: "此建置未啟用 ZIPFoundation 解壓縮模組"]
+                    )
                     #endif
                 } catch {
                     continuation.resume(throwing: error)
@@ -634,11 +838,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             }
         }
 
-        if let manifest = importedManifest {
-            saveManifest(manifest)
-            reloadInstalledPacks()
-            activePackID = manifest.id
-        }
+        saveManifest(importedManifest)
+        reloadInstalledPacks()
+        activePackID = importedManifest.id
+        return importedManifest
     }
 
     // MARK: - TTS-First Voice Pack Resolution + P1–P4 Priority Preemption Engine

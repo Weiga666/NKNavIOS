@@ -399,7 +399,7 @@ public struct VoicevoxPackManagerView: View {
             }
             .fileImporter(
                 isPresented: $showingVvmImporter,
-                allowedContentTypes: [.data, .item],
+                allowedContentTypes: [.item],
                 allowsMultipleSelection: false
             ) { result in
                 if case .success(let urls) = result, let url = urls.first {

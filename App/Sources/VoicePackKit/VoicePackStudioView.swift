@@ -149,13 +149,25 @@ public struct VoicePackStudioView: View {
         }
         .fileImporter(
             isPresented: $showingNvpackImporter,
-            allowedContentTypes: [.data, .zip],
+            allowedContentTypes: [.item],
             allowsMultipleSelection: false
         ) { result in
             if case .success(let urls) = result, let url = urls.first {
                 Task {
-                    try? await audioManager.importVoicePack(from: url)
-                    statusBanner = theme.tr("已成功匯入 .nvpack 語音包！", "Imported .nvpack voice pack!")
+                    do {
+                        let imported = try await audioManager.importVoicePack(from: url)
+                        statusBanner = theme.tr(
+                            "已成功匯入「\(imported.packName)」（\(imported.slotFiles.count) 句音檔）！",
+                            "Imported \"\(imported.packName)\" (\(imported.slotFiles.count) clips)!",
+                            "「\(imported.packName)」を読み込みました（\(imported.slotFiles.count)件）！"
+                        )
+                    } catch {
+                        statusBanner = theme.tr(
+                            "匯入失敗：\(error.localizedDescription)",
+                            "Import failed: \(error.localizedDescription)",
+                            "読み込み失敗：\(error.localizedDescription)"
+                        )
+                    }
                 }
             }
         }
@@ -918,7 +930,7 @@ private struct VoiceSlotEditorSheet: View {
             }
             .fileImporter(
                 isPresented: $showingAudioImporter,
-                allowedContentTypes: [.audio, .wav, .mp3, .mpeg4Audio],
+                allowedContentTypes: [.audio, .wav, .mp3, .mpeg4Audio, .item],
                 allowsMultipleSelection: false
             ) { result in
                 if case .success(let urls) = result, let url = urls.first {

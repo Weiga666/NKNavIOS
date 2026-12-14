@@ -35,8 +35,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.nknav.app
-        MARKETING_VERSION: 1.0.46
-        CURRENT_PROJECT_VERSION: 48
+        MARKETING_VERSION: 1.0.47
+        CURRENT_PROJECT_VERSION: 49
         # CRITICAL: Point directly to handwritten Info.plist (do NOT use `info: path:`, which overwrites it with an empty plist!)
         INFOPLIST_FILE: App/Resources/Info.plist
         GENERATE_INFOPLIST_FILE: NO

@@ -879,9 +879,17 @@ public struct RootNavigationShellView: View {
 
     private func handleIncomingURL(_ url: URL) {
         let ext = url.pathExtension.lowercased()
-        if ext == "nvpack" {
+        if ext == "nvpack" || ext == "nvpak" {
             Task {
-                try? await audio.importVoicePack(from: url)
+                _ = try? await audio.importVoicePack(from: url)
+                hasCompletedWelcomeIntro = true
+                activeSheet = .voiceStudio
+            }
+            return
+        }
+        if ext == "vvm" {
+            Task {
+                await audio.voicevox.importVvmFile(from: url)
                 hasCompletedWelcomeIntro = true
                 activeSheet = .voiceStudio
             }

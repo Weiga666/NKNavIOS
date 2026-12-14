@@ -175,8 +175,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.46"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "48"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.47"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "49"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -701,13 +701,25 @@ private struct VoiceSettingsContainerView: View {
         }
         .fileImporter(
             isPresented: $showingNvpackImporter,
-            allowedContentTypes: [.data, .zip],
+            allowedContentTypes: [.item],
             allowsMultipleSelection: false
         ) { result in
             if case .success(let urls) = result, let url = urls.first {
                 Task {
-                    try? await audio.importVoicePack(from: url)
-                    importNotice = theme.tr("已成功匯入 .nvpack 語音包！", "Imported .nvpack voice pack!")
+                    do {
+                        let imported = try await audio.importVoicePack(from: url)
+                        importNotice = theme.tr(
+                            "已成功匯入「\(imported.packName)」（\(imported.slotFiles.count) 句音檔）！",
+                            "Imported \"\(imported.packName)\" (\(imported.slotFiles.count) clips)!",
+                            "「\(imported.packName)」を読み込みました（\(imported.slotFiles.count)件）！"
+                        )
+                    } catch {
+                        importNotice = theme.tr(
+                            "匯入失敗：\(error.localizedDescription)",
+                            "Import failed: \(error.localizedDescription)",
+                            "読み込み失敗：\(error.localizedDescription)"
+                        )
+                    }
                 }
             }
         }
@@ -1014,7 +1026,7 @@ private struct MapAndBackupSubView: View {
         }
         .fileImporter(
             isPresented: $showingBackupRestoreImporter,
-            allowedContentTypes: [.data, .zip],
+            allowedContentTypes: [.item],
             allowsMultipleSelection: false
         ) { result in
             if case .success(let urls) = result, let url = urls.first {

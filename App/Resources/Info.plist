@@ -103,6 +103,7 @@
                 <key>public.filename-extension</key>
                 <array>
                     <string>nvpack</string>
+                    <string>nvpak</string>
                 </array>
             </dict>
         </dict>
