@@ -32,6 +32,7 @@ public struct VoicePackStudioView: View {
     @State private var exportedNvpackURL: URL?
     @State private var statusBanner: String?
 
+    @MainActor
     public init(
         audioManager: AudioPromptManager,
         theme: ThemeManager,
@@ -163,7 +164,8 @@ public struct VoicePackStudioView: View {
     // MARK: - Top Script Target Selector (System TTS vs VOICEVOX Character Pack) + .nvpack Audio Bar
 
     private var topPackAndPriorityHeader: some View {
-        VStack(spacing: 8) {
+        let vvChars = audioManager.voicevox.availableCharacterKeys
+        return VStack(spacing: 8) {
             // Row 1: Isolated Script Profile Picker (System TTS Languages vs Per-Character VOICEVOX Script Packs)
             HStack(spacing: 8) {
                 Menu {
@@ -185,7 +187,6 @@ public struct VoicePackStudioView: View {
                         }
                     }
 
-                    let vvChars = audioManager.voicevox.availableCharacterKeys
                     if !vvChars.isEmpty {
                         Section(theme.tr("VOICEVOX 角色專屬台詞包（獨立儲存・含彩蛋）", "VOICEVOX Character Script Packs (Isolated)", "VOICEVOXキャラ専用台本パック（独立保存）")) {
                             ForEach(vvChars, id: \.self) { charKey in
@@ -495,7 +496,7 @@ public struct VoicePackStudioView: View {
                                     HStack(spacing: 6) {
                                         Text(slot.title)
                                             .font(.subheadline.bold())
-                                            .foregroundStyle(source == .disabledOnSystemTTS ? .secondary : .primary)
+                                            .foregroundStyle(source == .disabledOnSystemTTS ? Color.secondary : Color.primary)
                                             .lineLimit(1)
                                         sourceChip(source)
                                     }
@@ -670,7 +671,7 @@ private struct VoiceSlotEditorSheet: View {
                                 .foregroundStyle(effectiveColor)
                             Text(targetSubtitle)
                                 .font(.caption2)
-                                .foregroundStyle(isVoicevoxTarget ? .green : .secondary)
+                                .foregroundStyle(isVoicevoxTarget ? Color.green : Color.secondary)
                         }
 
                         Spacer()
@@ -746,7 +747,7 @@ private struct VoiceSlotEditorSheet: View {
                                     .font(.caption.bold())
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(isVoicevoxTarget ? .green : theme.routeGlowColor)
+                            .tint(isVoicevoxTarget ? Color.green : theme.routeGlowColor)
 
                             Button {
                                 let toSpeak = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -875,7 +876,7 @@ private struct VoiceSlotEditorSheet: View {
                                 systemImage: isRecordingMic ? "stop.circle.fill" : "mic.circle.fill"
                             )
                             .font(.subheadline.bold())
-                            .foregroundStyle(isRecordingMic ? .red : .primary)
+                            .foregroundStyle(isRecordingMic ? Color.red : Color.primary)
                         }
                     }
                 } header: {
