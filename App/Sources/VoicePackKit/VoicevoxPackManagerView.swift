@@ -131,9 +131,42 @@ public struct VoicevoxPackManagerView: View {
                     Text("VOICEVOX Core \(vv.coreVersion) • \(theme.tr("所有 .vvm 皆於裝置本機離線合成，支援隨時加入任意 .vvm 角色。", "100% on-device offline synthesis. Import any .vvm file anytime.", "完全オフラインで端末内合成。任意の.vvmファイルをいつでも追加できます。"))")
                 }
 
-                // 2. Tuning & 83-Slot Pre-Cache (when active)
+                // 2. Character Script Pack, Tone, Speed & Pre-Cache (when active)
                 if vv.isActive {
-                    Section(theme.tr("ずんだもん口調・語速與零延遲快取", "Tone, Speed & Zero-Latency Cache", "口調・話速・事前キャッシュ")) {
+                    Section(theme.tr("角色台詞包・口調・語速與零延遲快取", "Character Scripts, Tone, Speed & Cache", "キャラ台本・口調・話速・事前キャッシュ")) {
+                        NavigationLink {
+                            VoicePackStudioView(
+                                audioManager: audioManager,
+                                theme: theme,
+                                embeddedInNavigationStack: true,
+                                initialTarget: .voicevoxCharacter(vv.activeCharacterKey)
+                            )
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "text.badge.star")
+                                    .font(.title3.bold())
+                                    .foregroundStyle(.white)
+                                    .frame(width: 32, height: 32)
+                                    .background(Color.green.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(theme.tr(
+                                        "編輯「\(vv.activeCharacterName)」專屬台詞包",
+                                        "Edit \"\(vv.activeCharacterName)\" Script Pack",
+                                        "「\(vv.activeCharacterName)」専用台本パックを編集"
+                                    ))
+                                    .font(.subheadline.bold())
+                                    let editedCnt = vv.customizedScriptCount()
+                                    Text(theme.tr(
+                                        "與系統 TTS 完全分離儲存 • 已自訂 \(editedCnt) / \(NKVoiceSlotCatalog.allSlots.count) 句",
+                                        "Isolated from System TTS • \(editedCnt) / \(NKVoiceSlotCatalog.allSlots.count) edited",
+                                        "標準TTSと完全分離保存 • 編集済 \(editedCnt) / \(NKVoiceSlotCatalog.allSlots.count)件"
+                                    ))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+
                         Toggle(isOn: Binding(
                             get: { vv.zundamonToneEnabled },
                             set: { vv.zundamonToneEnabled = $0 }
@@ -142,9 +175,9 @@ public struct VoicevoxPackManagerView: View {
                                 Text(theme.tr("ずんだもん「〜なのだ！」導航口調", "Zundamon \"-nanoda!\" Tone", "ずんだもん「〜なのだ！」ナビ口調"))
                                     .font(.subheadline.bold())
                                 Text(theme.tr(
-                                    "將一般日文轉向與測速語音自動轉換為ずんだもん口吻。",
-                                    "Automatically converts turn & speed alerts into Zundamon phrasing.",
-                                    "通常の案内やオービス警告もずんだもん口調に自動変換します。"
+                                    "僅套用於此 VOICEVOX 角色台詞包，切回系統 TTS 絕不會帶有此口調。",
+                                    "Applies only to this VOICEVOX character pack; never affects System TTS.",
+                                    "このVOICEVOXキャラ台本のみに適用され、標準TTSには影響しません。"
                                 ))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -187,7 +220,7 @@ public struct VoicevoxPackManagerView: View {
                                 vv.startPrecachingAllSlots(
                                     highBoost: audioManager.voiceLoudnessBoost,
                                     textResolver: { slotID in
-                                        audioManager.effectiveTtsText(for: slotID, language: .japanese)
+                                        vv.effectiveScript(for: slotID)
                                     }
                                 )
                             } label: {
@@ -384,7 +417,7 @@ public struct VoicevoxPackManagerView: View {
         isPreviewingVoice = true
         Task {
             audioManager.voiceLanguage = .japanese
-            await audioManager.previewDefaultGsdSlot(990001)
+            await audioManager.previewVoicevoxSlot(990001)
             isPreviewingVoice = false
         }
     }

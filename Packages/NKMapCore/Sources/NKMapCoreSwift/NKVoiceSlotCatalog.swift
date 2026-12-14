@@ -473,7 +473,27 @@ public enum NKVoiceSlotCatalog {
         900039: "ヘッドライトを点灯してください",
         900070: "シミュレーションを開始します",
         900071: "シミュレーションを終了しました",
-        // Easter Eggs — Zundamon VOICEVOX-ready scripts (Req #76)
+        // Easter Eggs — Neutral polite Japanese base (for non-Zundamon VOICEVOX characters & .nvpack reference).
+        // Zundamon's 「〜なのだ！」 scripts live strictly in `zundamonEasterEggTextMap` + `voicevoxDefaultText(...)`
+        // so System TTS and other characters NEVER leak Zundamon phrasing! (Bug #114 / Req #89, v1.0.45)
+        990001: "出発します！安全運転で行きましょう！",
+        990002: "目的地に到着しました！運転お疲れさまでした！",
+        990003: "オービスを安全に通過しました！さすがです！",
+        990004: "スピードが出すぎています、少し減速しましょう！",
+        990005: "連続走行が1時間になりました、そろそろ休憩しましょう！",
+        990006: "ルートを変更しました、すぐに新しい経路をご案内します！",
+        990007: "駐車場所を記録しました、安心してお出かけください！",
+        990008: "目的地は雨の可能性があります、雨具をお忘れなく！"
+    ]
+
+    /// Req #88 (v1.0.45): True for playful Easter Egg slots (`990001`–`990008`), which are strictly prohibited
+    /// on default System TTS and may ONLY play via imported `.nvpack` audio clips or active VOICEVOX `.vvm` packs.
+    public static func isEasterEggSlot(_ slotID: UInt32) -> Bool {
+        slotID >= 990001 && slotID <= 990008
+    }
+
+    /// Req #89 (v1.0.45): Dedicated Zundamon (`ずんだもん`) Easter Egg script pack — completely decoupled from System TTS!
+    public static let zundamonEasterEggTextMap: [UInt32: String] = [
         990001: "出発するのだ！安全運転で行くのだ！",
         990002: "目的地に到着したのだ！運転お疲れさまなのだ！",
         990003: "オービスを安全に通過したのだ！さすがなのだ！",
@@ -483,6 +503,73 @@ public enum NKVoiceSlotCatalog {
         990007: "駐車場所をバッチリ覚えたのだ！安心して行ってくるのだ！",
         990008: "目的地は雨かもしれないのだ！傘やカッパを忘れないのだ！"
     ]
+
+    /// Req #89 (v1.0.45): Converts a neutral Japanese navigation phrase into Zundamon's 「〜なのだ！」 phrasing.
+    /// Used exclusively inside VOICEVOX's Zundamon character script pack — NEVER applied to System TTS!
+    public static func applyZundamonTone(to phrase: String) -> String {
+        let trimmed = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("なのだ") else { return trimmed }
+
+        let replacements: [(String, String)] = [
+            ("左折です", "左折なのだ"),
+            ("右折です", "右折なのだ"),
+            ("Uターンです", "Uターンなのだ"),
+            ("二段階左折です", "二段階左折なのだ"),
+            ("斜め左方向です", "斜め左方向なのだ"),
+            ("斜め右方向です", "斜め右方向なのだ"),
+            ("そのまま直進してください", "そのまま直進するのだ"),
+            ("を走行してください", "を走るのだ"),
+            ("速度を落としてください", "スピードを落とすのだ"),
+            ("安全運転でお進みください", "安全運転で行くのだ"),
+            ("ヘッドライトを点灯してください", "ヘッドライトをつけるのだ"),
+            ("目的地に到着しました", "目的地に到着したのだ"),
+            ("目的地に到着します", "目的地に到着するのだ"),
+            ("経由地に到着しました", "経由地に到着したのだ"),
+            ("があります", "があるのだ"),
+            ("に入ります", "に入るのだ"),
+            ("へ進みます", "へ進むのだ"),
+            ("へ曲がります", "へ曲がるのだ"),
+            ("を降ります", "を降りるのだ"),
+            ("を出ます", "を出るのだ"),
+            ("再探索します", "再探索するのだ"),
+            ("開始します", "開始するのだ"),
+            ("終了しました", "終了したのだ"),
+            ("終了です", "終了なのだ"),
+            ("エリアです", "エリアなのだ"),
+            ("地点です", "地点なのだ"),
+            ("キロです", "キロなのだ"),
+            ("左側です", "左側なのだ"),
+            ("右側です", "右側なのだ"),
+            ("前方です", "前方なのだ")
+        ]
+
+        var result = trimmed
+        for (src, dst) in replacements {
+            result = result.replacingOccurrences(of: src, with: dst)
+        }
+        if result.hasSuffix("です") {
+            result = String(result.dropLast(2)) + "なのだ"
+        }
+        return result
+    }
+
+    /// Req #89 (v1.0.45): Built-in default script for a specific VOICEVOX character pack (`slotID`).
+    /// - Zundamon (`useZundamonTone == true`): dedicated Zundamon Easter Eggs + 「〜なのだ！」 navigation phrasing.
+    /// - Other VOICEVOX characters (or Zundamon with tone disabled): clean neutral Japanese phrasing.
+    public static func voicevoxDefaultText(
+        for slotID: UInt32,
+        characterName: String,
+        useZundamonTone: Bool
+    ) -> String {
+        if useZundamonTone {
+            if let zundaEgg = zundamonEasterEggTextMap[slotID] {
+                return zundaEgg
+            }
+            let neutral = defaultText(for: slotID, language: .japanese)
+            return applyZundamonTone(to: neutral)
+        }
+        return defaultText(for: slotID, language: .japanese)
+    }
 
     /// Default TTS text for any semantic slot ID in Traditional Chinese (`zh-TW`), English (`en-US`), or Japanese (`ja-JP`).
     public static func defaultText(for slotID: UInt32, language: NKVoiceLanguage = .traditionalChinese) -> String {

@@ -80,6 +80,22 @@ public struct NKVoicevoxOfficialCatalogEntry: Identifiable, Sendable {
     public var id: String { fileName }
 }
 
+/// Req #89 (v1.0.45): Dedicated per-character VOICEVOX script pack — architecturally parallel to `.nvpack` audio packs.
+/// Keeps every VOICEVOX character's lines (e.g. `ずんだもん` 「〜なのだ！」 vs `四国めたん` neutral Japanese)
+/// 100% isolated from System TTS (`customTtsTextsByLanguage`) so switching back to System TTS NEVER leaks character phrasing!
+public struct NKVoicevoxCharacterScriptPack: Codable, Sendable, Equatable {
+    public var characterKey: String
+    public var useZundamonTone: Bool
+    /// Per-slot user-edited Japanese script overrides for THIS VOICEVOX character only (`[slotID: customScript]`).
+    public var slotScripts: [UInt32: String] = [:]
+
+    public init(characterKey: String, useZundamonTone: Bool, slotScripts: [UInt32: String] = [:]) {
+        self.characterKey = characterKey
+        self.useZundamonTone = useZundamonTone
+        self.slotScripts = slotScripts
+    }
+}
+
 // MARK: - Native On-Device VOICEVOX `.vvm` Engine Manager (Req #77, v1.0.34)
 
 /// Manages native on-device VOICEVOX Core (`voicevox_core.xcframework` + `voicevox_onnxruntime.xcframework`)
@@ -118,9 +134,28 @@ public final class VoicevoxEngineManager {
     public var activeStyleName: String {
         didSet { UserDefaults.standard.set(activeStyleName, forKey: "nknav.voicevox.activeStyleName") }
     }
+    /// Req #89 (v1.0.45): Isolated per-character script packs (`[characterName: NKVoicevoxCharacterScriptPack]`),
+    /// persisted in UserDefaults (`"nknav.voicevox.characterScriptPacks.v1"`) AND mirrored to `Documents/VoicevoxScripts/`.
+    public private(set) var characterScriptPacks: [String: NKVoicevoxCharacterScriptPack] = [:]
+
     /// Automatically converts standard Japanese navigation phrases to 「〜なのだ！」 when speaking as ずんだもん!
+    /// Synced with the currently active VOICEVOX character's script pack so other characters stay neutral Japanese.
     public var zundamonToneEnabled: Bool {
-        didSet { UserDefaults.standard.set(zundamonToneEnabled, forKey: "nknav.voicevox.zundamonTone") }
+        didSet {
+            UserDefaults.standard.set(zundamonToneEnabled, forKey: "nknav.voicevox.zundamonTone")
+            let key = activeCharacterKey
+            if !key.isEmpty {
+                var pack = characterScriptPacks[key] ?? NKVoicevoxCharacterScriptPack(
+                    characterKey: key,
+                    useZundamonTone: zundamonToneEnabled
+                )
+                if pack.useZundamonTone != zundamonToneEnabled {
+                    pack.useZundamonTone = zundamonToneEnabled
+                    characterScriptPacks[key] = pack
+                    persistCharacterScriptPacks(updatedKey: key)
+                }
+            }
+        }
     }
     public var speechSpeedScale: Double {
         didSet { UserDefaults.standard.set(speechSpeedScale, forKey: "nknav.voicevox.speedScale") }
@@ -199,6 +234,191 @@ public final class VoicevoxEngineManager {
         return dir
     }
 
+    /// Req #89 (v1.0.45): Per-character script pack manifests stored alongside `.vvm` packs (parallel to `VoicePacks/`).
+    public static var scriptsDirectory: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? BackupManager.userDataDirectory
+        let dir = docs.appendingPathComponent("VoicevoxScripts", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static let scriptPacksDefaultsKey = "nknav.voicevox.characterScriptPacks.v1"
+
+    /// Canonical key identifying the currently active VOICEVOX character (e.g. `"ずんだもん"`).
+    public var activeCharacterKey: String {
+        activeCharacterName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// All VOICEVOX characters available to view/edit in the Voice Studio (installed `.vvm` characters + active + saved packs).
+    public var availableCharacterKeys: [String] {
+        var ordered: [String] = []
+        var seen = Set<String>()
+        func add(_ name: String) {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { return }
+            ordered.append(trimmed)
+        }
+        if !activeCharacterKey.isEmpty {
+            add(activeCharacterKey)
+        }
+        for pack in installedPacks {
+            for char in pack.characters where !char.talkStyles.isEmpty {
+                add(char.name)
+            }
+        }
+        for key in characterScriptPacks.keys.sorted() {
+            add(key)
+        }
+        return ordered
+    }
+
+    private static func loadCharacterScriptPacks() -> [String: NKVoicevoxCharacterScriptPack] {
+        var result: [String: NKVoicevoxCharacterScriptPack] = [:]
+        // 1. Load from Documents/VoicevoxScripts/*.json (if present)
+        let dir = scriptsDirectory
+        if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+            for file in files where file.pathExtension.lowercased() == "json" {
+                if let data = try? Data(contentsOf: file),
+                   let pack = try? JSONDecoder().decode(NKVoicevoxCharacterScriptPack.self, from: data),
+                   !pack.characterKey.isEmpty {
+                    result[pack.characterKey] = pack
+                }
+            }
+        }
+        // 2. Overlay from UserDefaults JSON string (backed up automatically in `.nkbak`)
+        if let jsonStr = UserDefaults.standard.string(forKey: scriptPacksDefaultsKey),
+           let data = jsonStr.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([String: NKVoicevoxCharacterScriptPack].self, from: data) {
+            for (k, v) in decoded {
+                result[k] = v
+            }
+        }
+        return result
+    }
+
+    private func persistCharacterScriptPacks(updatedKey: String? = nil) {
+        if let data = try? JSONEncoder().encode(characterScriptPacks),
+           let jsonStr = String(data: data, encoding: .utf8) {
+            UserDefaults.standard.set(jsonStr, forKey: Self.scriptPacksDefaultsKey)
+        }
+        if let key = updatedKey, !key.isEmpty {
+            let safeName = key.replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: ":", with: "_")
+            let fileURL = Self.scriptsDirectory.appendingPathComponent("\(safeName).json")
+            if let pack = characterScriptPacks[key] {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                if let fileData = try? encoder.encode(pack) {
+                    try? fileData.write(to: fileURL, options: .atomic)
+                }
+            } else {
+                try? FileManager.default.removeItem(at: fileURL)
+            }
+        }
+    }
+
+    public func useZundamonTone(for characterKey: String) -> Bool {
+        let key = characterKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let pack = characterScriptPacks[key] {
+            return pack.useZundamonTone
+        }
+        return key.contains("ずんだもん")
+    }
+
+    public func setUseZundamonTone(_ enabled: Bool, for characterKey: String) {
+        let key = characterKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        var pack = characterScriptPacks[key] ?? NKVoicevoxCharacterScriptPack(
+            characterKey: key,
+            useZundamonTone: enabled
+        )
+        pack.useZundamonTone = enabled
+        characterScriptPacks[key] = pack
+        persistCharacterScriptPacks(updatedKey: key)
+        if key == activeCharacterKey && zundamonToneEnabled != enabled {
+            zundamonToneEnabled = enabled
+        }
+    }
+
+    /// Returns the user-edited custom script for `(characterKey, slotID)`, or `nil` when using the character's built-in script.
+    public func customScript(for slotID: UInt32, characterKey: String? = nil) -> String? {
+        let key = (characterKey ?? activeCharacterKey).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty,
+              let text = characterScriptPacks[key]?.slotScripts[slotID]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else {
+            return nil
+        }
+        return text
+    }
+
+    /// Built-in default script for a specific VOICEVOX character (`ずんだもん` gets 「〜なのだ！」; others get clean neutral Japanese).
+    public func defaultScript(for slotID: UInt32, characterKey: String? = nil) -> String {
+        let key = (characterKey ?? activeCharacterKey).trimmingCharacters(in: .whitespacesAndNewlines)
+        let useTone = key.isEmpty ? zundamonToneEnabled : useZundamonTone(for: key)
+        return NKVoiceSlotCatalog.voicevoxDefaultText(
+            for: slotID,
+            characterName: key,
+            useZundamonTone: useTone
+        )
+    }
+
+    /// Effective script that VOICEVOX will synthesize for `(characterKey, slotID)` (`customScript > characterDefaultScript > fallback`).
+    public func effectiveScript(for slotID: UInt32, characterKey: String? = nil, fallback: String? = nil) -> String {
+        if let custom = customScript(for: slotID, characterKey: characterKey) {
+            return custom
+        }
+        let builtIn = defaultScript(for: slotID, characterKey: characterKey)
+        if !builtIn.isEmpty {
+            return builtIn
+        }
+        if let fallback, !fallback.isEmpty {
+            let key = (characterKey ?? activeCharacterKey).trimmingCharacters(in: .whitespacesAndNewlines)
+            let useTone = key.isEmpty ? zundamonToneEnabled : useZundamonTone(for: key)
+            return useTone ? NKVoiceSlotCatalog.applyZundamonTone(to: fallback) : fallback
+        }
+        return ""
+    }
+
+    public func setCustomScript(_ text: String?, for slotID: UInt32, characterKey: String? = nil) {
+        let key = (characterKey ?? activeCharacterKey).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let builtIn = defaultScript(for: slotID, characterKey: key).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var pack = characterScriptPacks[key] ?? NKVoicevoxCharacterScriptPack(
+            characterKey: key,
+            useZundamonTone: useZundamonTone(for: key)
+        )
+        if trimmed.isEmpty || trimmed == builtIn {
+            pack.slotScripts.removeValue(forKey: slotID)
+        } else {
+            pack.slotScripts[slotID] = trimmed
+        }
+        characterScriptPacks[key] = pack
+        persistCharacterScriptPacks(updatedKey: key)
+    }
+
+    public func resetAllCustomScripts(for characterKey: String? = nil) {
+        let key = (characterKey ?? activeCharacterKey).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        if var pack = characterScriptPacks[key] {
+            pack.slotScripts.removeAll()
+            characterScriptPacks[key] = pack
+            persistCharacterScriptPacks(updatedKey: key)
+        }
+    }
+
+    public func customizedScriptCount(for characterKey: String? = nil) -> Int {
+        let key = (characterKey ?? activeCharacterKey).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, let scripts = characterScriptPacks[key]?.slotScripts else { return 0 }
+        return NKVoiceSlotCatalog.allSlots.reduce(into: 0) { count, slot in
+            if let s = scripts[slot.id]?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                count += 1
+            }
+        }
+    }
+
     public static var openJtalkDictionaryURL: URL? {
         if let bundled = Bundle.main.url(forResource: "open_jtalk_dic_utf_8-1.11", withExtension: nil),
            FileManager.default.fileExists(atPath: bundled.appendingPathComponent("sys.dic").path) {
@@ -265,7 +485,16 @@ public final class VoicevoxEngineManager {
         }
         self.activeCharacterName = UserDefaults.standard.string(forKey: "nknav.voicevox.activeCharacterName") ?? ""
         self.activeStyleName = UserDefaults.standard.string(forKey: "nknav.voicevox.activeStyleName") ?? ""
-        self.zundamonToneEnabled = UserDefaults.standard.object(forKey: "nknav.voicevox.zundamonTone") as? Bool ?? true
+        let loadedPacks = Self.loadCharacterScriptPacks()
+        self.characterScriptPacks = loadedPacks
+        let charKey = self.activeCharacterName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !charKey.isEmpty, let pack = loadedPacks[charKey] {
+            self.zundamonToneEnabled = pack.useZundamonTone
+        } else if !charKey.isEmpty {
+            self.zundamonToneEnabled = charKey.contains("ずんだもん")
+        } else {
+            self.zundamonToneEnabled = UserDefaults.standard.object(forKey: "nknav.voicevox.zundamonTone") as? Bool ?? true
+        }
         let savedSpeed = UserDefaults.standard.object(forKey: "nknav.voicevox.speedScale") as? Double
         self.speechSpeedScale = (savedSpeed != nil) ? min(1.40, max(0.80, savedSpeed!)) : 1.08
         Task { await reloadInstalledPacks() }
@@ -280,7 +509,16 @@ public final class VoicevoxEngineManager {
         }
         self.activeCharacterName = UserDefaults.standard.string(forKey: "nknav.voicevox.activeCharacterName") ?? ""
         self.activeStyleName = UserDefaults.standard.string(forKey: "nknav.voicevox.activeStyleName") ?? ""
-        self.zundamonToneEnabled = UserDefaults.standard.object(forKey: "nknav.voicevox.zundamonTone") as? Bool ?? true
+        let loadedPacks = Self.loadCharacterScriptPacks()
+        self.characterScriptPacks = loadedPacks
+        let charKey = self.activeCharacterName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !charKey.isEmpty, let pack = loadedPacks[charKey] {
+            self.zundamonToneEnabled = pack.useZundamonTone
+        } else if !charKey.isEmpty {
+            self.zundamonToneEnabled = charKey.contains("ずんだもん")
+        } else {
+            self.zundamonToneEnabled = UserDefaults.standard.object(forKey: "nknav.voicevox.zundamonTone") as? Bool ?? true
+        }
         let savedSpeed = UserDefaults.standard.object(forKey: "nknav.voicevox.speedScale") as? Double
         self.speechSpeedScale = (savedSpeed != nil) ? min(1.40, max(0.80, savedSpeed!)) : 1.08
         Task { await reloadInstalledPacks() }
@@ -479,8 +717,8 @@ public final class VoicevoxEngineManager {
         activeStyleID = style.id
         activeCharacterName = character.name
         activeStyleName = style.name
-        // Automatically enable Zundamon 「〜なのだ！」 tone for Zundamon, standard Japanese for other speakers
-        zundamonToneEnabled = character.name.contains("ずんだもん")
+        // Req #89 (v1.0.45): Restore THIS character's saved tone preference (defaulting to Zundamon tone ONLY for ずんだもん!)
+        zundamonToneEnabled = useZundamonTone(for: character.name)
         lastErrorMessage = nil
         // Bug #110 (v1.0.41): Warm up ONNX + .vvm weights in background so the first road prompt has zero cold-start delay!
         Task { _ = await ensureEngineAndActiveModelLoaded() }
@@ -513,50 +751,7 @@ public final class VoicevoxEngineManager {
 
     public func applyZundamonToneIfNeeded(_ phrase: String) -> String {
         guard zundamonToneEnabled else { return phrase }
-        let trimmed = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("なのだ") else { return trimmed }
-
-        let replacements: [(String, String)] = [
-            ("左折です", "左折なのだ"),
-            ("右折です", "右折なのだ"),
-            ("Uターンです", "Uターンなのだ"),
-            ("二段階左折です", "二段階左折なのだ"),
-            ("斜め左方向です", "斜め左方向なのだ"),
-            ("斜め右方向です", "斜め右方向なのだ"),
-            ("そのまま直進してください", "そのまま直進するのだ"),
-            ("を走行してください", "を走るのだ"),
-            ("速度を落としてください", "スピードを落とすのだ"),
-            ("安全運転でお進みください", "安全運転で行くのだ"),
-            ("ヘッドライトを点灯してください", "ヘッドライトをつけるのだ"),
-            ("目的地に到着しました", "目的地に到着したのだ"),
-            ("目的地に到着します", "目的地に到着するのだ"),
-            ("経由地に到着しました", "経由地に到着したのだ"),
-            ("があります", "があるのだ"),
-            ("に入ります", "に入るのだ"),
-            ("へ進みます", "へ進むのだ"),
-            ("へ曲がります", "へ曲がるのだ"),
-            ("を降ります", "を降りるのだ"),
-            ("を出ます", "を出るのだ"),
-            ("再探索します", "再探索するのだ"),
-            ("開始します", "開始するのだ"),
-            ("終了しました", "終了したのだ"),
-            ("終了です", "終了なのだ"),
-            ("エリアです", "エリアなのだ"),
-            ("地点です", "地点なのだ"),
-            ("キロです", "キロなのだ"),
-            ("左側です", "左側なのだ"),
-            ("右側です", "右側なのだ"),
-            ("前方です", "前方なのだ")
-        ]
-
-        var result = trimmed
-        for (src, dst) in replacements {
-            result = result.replacingOccurrences(of: src, with: dst)
-        }
-        if result.hasSuffix("です") {
-            result = String(result.dropLast(2)) + "なのだ"
-        }
-        return result
+        return NKVoiceSlotCatalog.applyZundamonTone(to: phrase)
     }
 
     private func ensureEngineAndActiveModelLoaded() async -> Bool {
@@ -620,9 +815,12 @@ public final class VoicevoxEngineManager {
     }
 
     /// Synthesizes or retrieves cached loudness-boosted WAV data for the active VOICEVOX `.vvm` style!
-    public func synthesizeLoudnessBoostedWav(phrase: String, highBoost: Bool) async -> Data? {
+    /// - Parameter applyTone: Set `false` (default) when `phrase` has ALREADY been resolved through the character's
+    ///   `NKVoicevoxCharacterScriptPack` so user manual script edits are spoken verbatim without mangling!
+    public func synthesizeLoudnessBoostedWav(phrase: String, highBoost: Bool, applyTone: Bool = false) async -> Data? {
         guard let styleID = activeStyleID, activeVvmFileName != nil else { return nil }
-        let finalText = applyZundamonToneIfNeeded(phrase)
+        let finalText = (applyTone ? applyZundamonToneIfNeeded(phrase) : phrase)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !finalText.isEmpty else { return nil }
         let speed = speechSpeedScale
         let cacheURL = Self.cacheFileURL(styleID: styleID, speedScale: speed, highBoost: highBoost, text: finalText)
@@ -656,9 +854,9 @@ public final class VoicevoxEngineManager {
         }
     }
 
-    /// Pre-synthesizes all 83 catalog navigation + Easter Egg slots for the currently selected `.vvm` style
+    /// Pre-synthesizes all catalog navigation + Easter Egg slots for the currently selected `.vvm` style
     /// into the persistent disk cache so every driving prompt plays with ZERO latency and ZERO CPU spike!
-    /// Respects any user-customized Japanese TTS text passed via `textResolver`.
+    /// Always reads from THIS VOICEVOX character's own `NKVoicevoxCharacterScriptPack` (never System TTS!).
     public func startPrecachingAllSlots(
         highBoost: Bool,
         textResolver: ((UInt32) -> String)? = nil
@@ -667,7 +865,7 @@ public final class VoicevoxEngineManager {
         precacheTask?.cancel()
         isPrecaching = true
         let allPhrases = NKVoiceSlotCatalog.allSlots.map { slot in
-            textResolver?(slot.id) ?? NKVoiceSlotCatalog.defaultText(for: slot.id, language: .japanese)
+            textResolver?(slot.id) ?? effectiveScript(for: slot.id)
         }.filter { !$0.isEmpty }
         precacheCompletedCount = 0
         precacheTotalCount = allPhrases.count
@@ -677,7 +875,7 @@ public final class VoicevoxEngineManager {
             defer { self.isPrecaching = false }
             for phrase in allPhrases {
                 if Task.isCancelled { break }
-                _ = await self.synthesizeLoudnessBoostedWav(phrase: phrase, highBoost: highBoost)
+                _ = await self.synthesizeLoudnessBoostedWav(phrase: phrase, highBoost: highBoost, applyTone: false)
                 self.precacheCompletedCount += 1
             }
             if !Task.isCancelled {

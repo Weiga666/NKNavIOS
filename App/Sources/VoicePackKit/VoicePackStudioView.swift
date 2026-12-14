@@ -7,17 +7,20 @@ import UIKit
 #endif
 import NKMapCoreSwift
 
-/// Req #78 (v1.0.35): Redesigned 83-Slot Voice Text & Audio Pack Studio (`VoicePackKit`).
-/// Strict 3-Tier Per-Slot Playback Priority:
-/// 1. Imported / Recorded Custom Audio Clip (`pack.slotFiles[slotID]`)
-/// 2. User-Edited Custom TTS Text (`customTtsText(for: slotID, language:)`) — spoken via VOICEVOX `.vvm` or System TTS
-/// 3. Built-In Default Text (`NKVoiceSlotCatalog.defaultText(for:language:)`)
+/// Req #78 & #89 (v1.0.45): Redesigned 112-Slot Voice Script & Audio Pack Studio (`VoicePackKit`).
+/// Cleanly separates System TTS text scripts (`zh-TW` / `en-US` / neutral `ja-JP`) from per-character VOICEVOX
+/// script packs (`ずんだもん`, `四国めたん`, etc.) and `.nvpack` custom audio packs!
+/// Strict Playback Rules:
+/// 1. Imported / Recorded Custom Audio Clip (`pack.slotFiles[slotID]`) — highest priority (including Easter Eggs).
+/// 2. Active VOICEVOX Character Script Pack (isolated per character, supports Easter Eggs).
+/// 3. System TTS Text (`customTtsTextsByLanguage` > built-in neutral default; Easter Eggs strictly prohibited).
 public struct VoicePackStudioView: View {
     @Bindable public var audioManager: AudioPromptManager
     public let theme: ThemeManager
     public let embeddedInNavigationStack: Bool
     @Environment(\.dismiss) private var dismiss
 
+    @State private var scriptTarget: NKVoiceScriptTarget
     @State private var selectedCategory: NKVoiceCategory = .turnAndLane
     @State private var searchText: String = ""
     @State private var showOnlyCustomized: Bool = false
@@ -29,14 +32,35 @@ public struct VoicePackStudioView: View {
     @State private var exportedNvpackURL: URL?
     @State private var statusBanner: String?
 
-    public init(audioManager: AudioPromptManager, theme: ThemeManager, embeddedInNavigationStack: Bool = false) {
+    public init(
+        audioManager: AudioPromptManager,
+        theme: ThemeManager,
+        embeddedInNavigationStack: Bool = false,
+        initialTarget: NKVoiceScriptTarget? = nil
+    ) {
         self.audioManager = audioManager
         self.theme = theme
         self.embeddedInNavigationStack = embeddedInNavigationStack
+        _scriptTarget = State(initialValue: initialTarget ?? audioManager.activeScriptTarget)
     }
 
     private var activePack: NKCustomVoicePackManifest? {
         audioManager.installedPacks.first { $0.id == audioManager.activePackID }
+    }
+
+    private var isEditingVoicevox: Bool {
+        if case .voicevoxCharacter = scriptTarget { return true }
+        return false
+    }
+
+    private var scriptTargetLabel: String {
+        switch scriptTarget {
+        case .systemTTS(let lang):
+            let suffix = (lang == .japanese) ? theme.tr("・標準", " (Standard)", "・標準") : ""
+            return theme.tr("系統 TTS（\(lang.nativeLabel)\(suffix)）", "System TTS (\(lang.nativeLabel)\(suffix))", "標準TTS（\(lang.nativeLabel)\(suffix)）")
+        case .voicevoxCharacter(let charKey):
+            return "VOICEVOX：\(charKey)"
+        }
     }
 
     private var filteredSlots: [NKVoiceSlot] {
@@ -44,15 +68,18 @@ public struct VoicePackStudioView: View {
         let base: [NKVoiceSlot] = q.isEmpty
             ? NKVoiceSlotCatalog.allSlots.filter { $0.category == selectedCategory }
             : NKVoiceSlotCatalog.allSlots.filter { slot in
-                let effective = audioManager.effectiveTtsText(for: slot.id)
-                let defText = slot.teleprompterLine(for: audioManager.voiceLanguage)
+                let effective = audioManager.effectiveScript(for: slot.id, target: scriptTarget)
+                let defText = audioManager.defaultScript(for: slot.id, target: scriptTarget)
                 return slot.title.localizedCaseInsensitiveContains(q) ||
                        effective.localizedCaseInsensitiveContains(q) ||
                        defText.localizedCaseInsensitiveContains(q) ||
                        "\(slot.slotNumber)".contains(q)
             }
         if showOnlyCustomized {
-            return base.filter { audioManager.playbackSource(for: $0.id) != .defaultText }
+            return base.filter {
+                let src = audioManager.playbackSource(for: $0.id, target: scriptTarget)
+                return src == .customAudio || src == .customText || src == .voicevoxCustomScript
+            }
         }
         return base
     }
@@ -110,6 +137,7 @@ public struct VoicePackStudioView: View {
         .sheet(item: $editingSlot) { slot in
             VoiceSlotEditorSheet(
                 slot: slot,
+                scriptTarget: scriptTarget,
                 audioManager: audioManager,
                 theme: theme
             )
@@ -132,19 +160,102 @@ public struct VoicePackStudioView: View {
         }
     }
 
-    // MARK: - Top Pack Bar, VOICEVOX Quick Access & 3-Tier Priority Legend
+    // MARK: - Top Script Target Selector (System TTS vs VOICEVOX Character Pack) + .nvpack Audio Bar
 
     private var topPackAndPriorityHeader: some View {
         VStack(spacing: 8) {
-            // Active Pack Selector + Export
+            // Row 1: Isolated Script Profile Picker (System TTS Languages vs Per-Character VOICEVOX Script Packs)
+            HStack(spacing: 8) {
+                Menu {
+                    Section(theme.tr("系統 TTS 台詞庫（標準口調・不播彩蛋）", "System TTS Scripts (Standard, No Easter Eggs)", "標準TTS台本（標準口調・おまけ無効）")) {
+                        ForEach(NKVoiceLanguage.allCases) { lang in
+                            let target = NKVoiceScriptTarget.systemTTS(lang)
+                            let editedCnt = audioManager.customizedScriptCount(for: target)
+                            let suffix = (lang == .japanese) ? theme.tr("・標準", " Standard", "・標準") : ""
+                            Button {
+                                scriptTarget = target
+                            } label: {
+                                Label(
+                                    editedCnt > 0
+                                        ? "\(lang.nativeLabel)\(suffix) (\(editedCnt))"
+                                        : "\(lang.nativeLabel)\(suffix)",
+                                    systemImage: scriptTarget == target ? "checkmark" : "text.bubble"
+                                )
+                            }
+                        }
+                    }
+
+                    let vvChars = audioManager.voicevox.availableCharacterKeys
+                    if !vvChars.isEmpty {
+                        Section(theme.tr("VOICEVOX 角色專屬台詞包（獨立儲存・含彩蛋）", "VOICEVOX Character Script Packs (Isolated)", "VOICEVOXキャラ専用台本パック（独立保存）")) {
+                            ForEach(vvChars, id: \.self) { charKey in
+                                let target = NKVoiceScriptTarget.voicevoxCharacter(charKey)
+                                let editedCnt = audioManager.customizedScriptCount(for: target)
+                                Button {
+                                    scriptTarget = target
+                                } label: {
+                                    Label(
+                                        editedCnt > 0
+                                            ? "VOICEVOX：\(charKey) (\(editedCnt))"
+                                            : "VOICEVOX：\(charKey)",
+                                        systemImage: scriptTarget == target ? "checkmark" : "sparkles"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: isEditingVoicevox ? "sparkles" : "text.bubble.fill")
+                            .foregroundStyle(isEditingVoicevox ? Color.green : theme.routeGlowColor)
+                        Text(scriptTargetLabel)
+                            .font(.caption.bold())
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        (isEditingVoicevox ? Color.green : theme.routeGlowColor).opacity(0.15),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button {
+                    showingVoicevoxManager = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: audioManager.voicevox.isActive ? "waveform.circle.fill" : "sparkles.rectangle.stack")
+                            .font(.caption2.bold())
+                        Text(audioManager.voicevox.isActive ? audioManager.voicevox.activeCharacterName : "VOICEVOX")
+                            .font(.caption2.bold())
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(
+                        (audioManager.voicevox.isActive ? Color.green : Color.secondary).opacity(0.16),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(audioManager.voicevox.isActive ? Color.green : Color.primary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            // Row 2: Active Custom Audio Pack (.nvpack) Selector + Export
             HStack(spacing: 8) {
                 Menu {
                     Button {
                         audioManager.activePackID = nil
                     } label: {
                         Label(
-                            theme.tr("僅使用 TTS／VOICEVOX 文字語音", "TTS / VOICEVOX Text Only", "TTS・VOICEVOXテキストのみ"),
-                            systemImage: audioManager.activePackID == nil ? "checkmark" : "text.bubble"
+                            theme.tr("不使用錄音包（僅使用台詞／VOICEVOX）", "No Audio Pack (Script / VOICEVOX Only)", "録音パック未使用（台本／VOICEVOX）"),
+                            systemImage: audioManager.activePackID == nil ? "checkmark" : "waveform.slash"
                         )
                     }
                     if !audioManager.installedPacks.isEmpty {
@@ -164,19 +275,19 @@ public struct VoicePackStudioView: View {
                     Button {
                         showingNvpackImporter = true
                     } label: {
-                        Label(theme.tr("匯入 .nvpack 語音包...", "Import .nvpack...", ".nvpack を読み込む..."), systemImage: "square.and.arrow.down")
+                        Label(theme.tr("匯入 .nvpack 錄音包...", "Import .nvpack...", ".nvpack を読み込む..."), systemImage: "square.and.arrow.down")
                     }
                     Button {
                         showingNewPackAlert = true
                     } label: {
-                        Label(theme.tr("建立新音檔語音包...", "New Audio Pack...", "新規音声パック作成..."), systemImage: "plus.circle")
+                        Label(theme.tr("建立新錄音包...", "New Audio Pack...", "新規録音パック作成..."), systemImage: "plus.circle")
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: activePack != nil ? "waveform.badge.mic" : "text.bubble.fill")
-                            .foregroundStyle(theme.routeGlowColor)
-                        Text(activePack.map { "\($0.packName) (\($0.slotFiles.count))" }
-                             ?? theme.tr("TTS／VOICEVOX 模式", "TTS / VOICEVOX Mode", "TTS・VOICEVOXモード"))
+                        Image(systemName: activePack != nil ? "waveform.badge.mic" : "folder")
+                            .foregroundStyle(activePack != nil ? Color.green : Color.secondary)
+                        Text(activePack.map { "\($0.packName) (\($0.slotFiles.count)/\(NKVoiceSlotCatalog.allSlots.count))" }
+                             ?? theme.tr("錄音包 (.nvpack)：未啟用", "Audio Pack: None", "録音パック：未使用"))
                             .font(.caption.bold())
                             .lineLimit(1)
                         Image(systemName: "chevron.up.chevron.down")
@@ -184,8 +295,8 @@ public struct VoicePackStudioView: View {
                             .foregroundStyle(.secondary)
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(Color.secondary.opacity(0.13), in: Capsule())
+                    .padding(.vertical, 6)
+                    .background(Color.secondary.opacity(0.12), in: Capsule())
                 }
                 .buttonStyle(.plain)
 
@@ -209,38 +320,24 @@ public struct VoicePackStudioView: View {
                             .font(.caption2.bold())
                     }
                 }
-
-                Button {
-                    showingVoicevoxManager = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: audioManager.voicevox.isActive ? "waveform.circle.fill" : "sparkles")
-                            .font(.caption2.bold())
-                        Text(audioManager.voicevox.isActive ? audioManager.voicevox.activeCharacterName : "VOICEVOX")
-                            .font(.caption2.bold())
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(
-                        (audioManager.voicevox.isActive ? Color.green : theme.routeGlowColor).opacity(0.18),
-                        in: Capsule()
-                    )
-                    .foregroundStyle(audioManager.voicevox.isActive ? Color.green : theme.routeGlowColor)
-                }
-                .buttonStyle(.plain)
             }
 
-            // Crisp 3-Tier Playback Priority Banner
+            // Context-Aware Isolation & Priority Banner
             HStack(spacing: 6) {
-                Image(systemName: "arrow.triangle.branch")
+                Image(systemName: isEditingVoicevox ? "sparkles" : "arrow.triangle.branch")
                     .font(.caption2.bold())
-                    .foregroundStyle(theme.routeGlowColor)
-                Text(theme.tr(
-                    "優先順序：匯入音檔 ＞ 自訂文字 ＞ 預設文字（點擊任一句即可編輯）",
-                    "Priority: Imported Audio > Custom Text > Default (tap any phrase to edit)",
-                    "優先順位：音声ファイル ＞ カスタム文字 ＞ 標準文字（タップで編集）"
-                ))
+                    .foregroundStyle(isEditingVoicevox ? Color.green : theme.routeGlowColor)
+                Text(isEditingVoicevox
+                     ? theme.tr(
+                         "VOICEVOX 角色台詞包與系統 TTS 完全分離儲存，編輯此處絕不影響系統 TTS。",
+                         "VOICEVOX character scripts are stored separately from System TTS — switching back never leaks character tone.",
+                         "VOICEVOXキャラ台本は標準TTSと完全分離保存されます。標準TTS切替時に口調が混ざることはありません。"
+                     )
+                     : theme.tr(
+                         "系統 TTS 採標準口調且不播報彩蛋；優先順序：匯入音檔 ＞ 系統 TTS 自訂文字 ＞ 預設文字。",
+                         "System TTS uses standard phrasing & never plays Easter Eggs. Priority: Audio Clip > Custom TTS > Default.",
+                         "標準TTSは標準口調でおまけ音声を再生しません。優先順位：音声ファイル ＞ カスタム文字 ＞ 標準文字。"
+                     ))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -344,10 +441,24 @@ public struct VoicePackStudioView: View {
         }
     }
 
-    // MARK: - 83-Slot Clean Scannable List
+    // MARK: - 112-Slot Clean Scannable List
 
     private var slotList: some View {
         List {
+            if !isEditingVoicevox && selectedCategory == .easterEgg && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Label(
+                    theme.tr(
+                        "預設語音（系統 TTS）一律不播報彩蛋。若要啟用彩蛋播報，請點選項目匯入自訂錄音檔，或切換至 VOICEVOX 角色語音。",
+                        "Default System TTS never plays Easter Eggs. Import a custom audio clip for a slot or activate a VOICEVOX character to enable them.",
+                        "標準TTSではおまけ音声は再生されません。音声ファイルを登録するか、VOICEVOXキャラを有効にしてください。"
+                    ),
+                    systemImage: "info.circle.fill"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .listRowBackground(Color.orange.opacity(0.08))
+            }
+
             if filteredSlots.isEmpty {
                 ContentUnavailableView(
                     showOnlyCustomized
@@ -355,15 +466,16 @@ public struct VoicePackStudioView: View {
                         : theme.tr("找不到相符的語音項目", "No Matching Voice Slots", "一致するフレーズがありません"),
                     systemImage: "waveform.slash",
                     description: Text(theme.tr(
-                        "點擊任意語音項目即可修改 TTS 文字內容，或匯入／錄製專屬音檔。",
-                        "Tap any phrase to edit its TTS text or import/record a custom audio clip.",
-                        "任意の項目をタップするとTTSテキスト編集や音声ファイルの読込ができます。"
+                        "點擊任意語音項目即可修改台詞內容，或匯入／錄製專屬音檔。",
+                        "Tap any phrase to edit its script or import/record a custom audio clip.",
+                        "任意の項目をタップすると台本編集や音声ファイルの読込ができます。"
                     ))
                 )
             } else {
                 ForEach(filteredSlots) { slot in
-                    let source = audioManager.playbackSource(for: slot.id)
-                    let effectiveText = audioManager.effectiveTtsText(for: slot.id)
+                    let source = audioManager.playbackSource(for: slot.id, target: scriptTarget)
+                    let effectiveText = audioManager.effectiveScript(for: slot.id, target: scriptTarget)
+                    let canPreview = (source != .disabledOnSystemTTS)
                     HStack(spacing: 10) {
                         Button {
                             editingSlot = slot
@@ -373,19 +485,26 @@ public struct VoicePackStudioView: View {
                                     .font(.caption.monospacedDigit().bold())
                                     .frame(width: 28, height: 28)
                                     .background(sourceBadgeColor(source).opacity(0.22), in: Circle())
-                                    .foregroundStyle(source == .defaultText ? Color.primary : sourceBadgeColor(source))
+                                    .foregroundStyle(
+                                        (source == .defaultText || source == .disabledOnSystemTTS)
+                                            ? Color.primary
+                                            : sourceBadgeColor(source)
+                                    )
 
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
                                         Text(slot.title)
                                             .font(.subheadline.bold())
-                                            .foregroundStyle(.primary)
+                                            .foregroundStyle(source == .disabledOnSystemTTS ? .secondary : .primary)
                                             .lineLimit(1)
                                         sourceChip(source)
                                     }
                                     Text(effectiveText)
                                         .font(.caption)
-                                        .foregroundStyle(source == .customText ? Color.orange : Color.secondary)
+                                        .foregroundStyle(
+                                            source == .customText ? Color.orange
+                                                : (source == .voicevoxCustomScript ? Color.purple : Color.secondary)
+                                        )
                                         .lineLimit(2)
                                 }
                                 Spacer(minLength: 4)
@@ -394,15 +513,16 @@ public struct VoicePackStudioView: View {
                         }
                         .buttonStyle(.plain)
 
-                        // Quick 1-tap preview of the EXACT effective output (Audio > Custom Text > Default)
+                        // Quick 1-tap preview of the EXACT effective output for the selected target
                         Button {
-                            Task { await audioManager.previewEffectiveSlot(slot.id) }
+                            Task { await audioManager.previewEffectiveSlot(slot.id, target: scriptTarget) }
                         } label: {
-                            Image(systemName: "play.circle.fill")
+                            Image(systemName: canPreview ? "play.circle.fill" : "speaker.slash.circle")
                                 .font(.title3)
-                                .foregroundStyle(sourceBadgeColor(source))
+                                .foregroundStyle(canPreview ? sourceBadgeColor(source) : Color.secondary.opacity(0.45))
                         }
                         .buttonStyle(.plain)
+                        .disabled(!canPreview)
                         .accessibilityLabel(theme.tr("試聽", "Preview", "試聴"))
 
                         Image(systemName: "chevron.right")
@@ -419,8 +539,11 @@ public struct VoicePackStudioView: View {
     private func sourceBadgeColor(_ source: NKVoiceSlotSource) -> Color {
         switch source {
         case .customAudio: return .green
+        case .voicevoxCustomScript: return .purple
+        case .voicevoxDefaultScript: return .teal
         case .customText: return .orange
         case .defaultText: return .secondary
+        case .disabledOnSystemTTS: return .gray
         }
     }
 
@@ -434,8 +557,17 @@ public struct VoicePackStudioView: View {
                 .padding(.vertical, 2)
                 .background(Color.green.opacity(0.20), in: Capsule())
                 .foregroundStyle(.green)
+        case .voicevoxCustomScript:
+            Text(theme.tr("角色自訂", "Custom VV", "キャラ編集"))
+                .font(.system(size: 10, weight: .bold))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.purple.opacity(0.20), in: Capsule())
+                .foregroundStyle(.purple)
+        case .voicevoxDefaultScript:
+            EmptyView()
         case .customText:
-            Text(theme.tr("自訂文字", "Custom Text", "カスタム文字"))
+            Text(theme.tr("TTS 自訂", "Custom TTS", "TTS編集"))
                 .font(.system(size: 10, weight: .bold))
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
@@ -443,14 +575,22 @@ public struct VoicePackStudioView: View {
                 .foregroundStyle(.orange)
         case .defaultText:
             EmptyView()
+        case .disabledOnSystemTTS:
+            Text(theme.tr("TTS 不播報", "Off on TTS", "TTS無効"))
+                .font(.system(size: 10, weight: .bold))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.gray.opacity(0.22), in: Capsule())
+                .foregroundStyle(.secondary)
         }
     }
 }
 
-// MARK: - Dedicated Per-Slot Editor Sheet (Edit TTS Text OR Import/Record Custom Audio)
+// MARK: - Dedicated Per-Slot Editor Sheet (Edit Isolated Script OR Import/Record Custom Audio)
 
 private struct VoiceSlotEditorSheet: View {
     let slot: NKVoiceSlot
+    let scriptTarget: NKVoiceScriptTarget
     @Bindable var audioManager: AudioPromptManager
     let theme: ThemeManager
 
@@ -466,12 +606,24 @@ private struct VoiceSlotEditorSheet: View {
         audioManager.installedPacks.first { $0.id == audioManager.activePackID }
     }
 
-    private var defaultTextForCurrentLang: String {
-        slot.teleprompterLine(for: audioManager.voiceLanguage)
+    private var isVoicevoxTarget: Bool {
+        if case .voicevoxCharacter = scriptTarget { return true }
+        return false
+    }
+
+    private var isBlockedEasterEggOnSystemTTS: Bool {
+        if case .systemTTS = scriptTarget {
+            return NKVoiceSlotCatalog.isEasterEggSlot(slot.id)
+        }
+        return false
+    }
+
+    private var defaultTextForTarget: String {
+        audioManager.defaultScript(for: slot.id, target: scriptTarget)
     }
 
     private var currentSource: NKVoiceSlotSource {
-        audioManager.playbackSource(for: slot.id)
+        audioManager.playbackSource(for: slot.id, target: scriptTarget)
     }
 
     private var hasAudioClip: Bool {
@@ -479,7 +631,25 @@ private struct VoiceSlotEditorSheet: View {
     }
 
     private var isTextEdited: Bool {
-        audioManager.customTtsText(for: slot.id) != nil
+        audioManager.customScript(for: slot.id, target: scriptTarget) != nil
+    }
+
+    private var targetSubtitle: String {
+        switch scriptTarget {
+        case .systemTTS(let lang):
+            let suffix = (lang == .japanese) ? theme.tr("・標準口調", " Standard", "・標準口調") : ""
+            return theme.tr(
+                "系統 TTS（\(lang.nativeLabel)\(suffix)）• 與 VOICEVOX 分離",
+                "System TTS (\(lang.nativeLabel)\(suffix)) • Isolated from VOICEVOX",
+                "標準TTS（\(lang.nativeLabel)\(suffix)）• VOICEVOXと独立"
+            )
+        case .voicevoxCharacter(let charKey):
+            return theme.tr(
+                "VOICEVOX 角色台詞包：\(charKey) • 不影響系統 TTS",
+                "VOICEVOX Script Pack: \(charKey) • Isolated from System TTS",
+                "VOICEVOX台本パック：\(charKey) • 標準TTSと独立"
+            )
+        }
     }
 
     var body: some View {
@@ -498,31 +668,22 @@ private struct VoiceSlotEditorSheet: View {
                             Text(effectiveModeTitle)
                                 .font(.subheadline.bold())
                                 .foregroundStyle(effectiveColor)
-                            if audioManager.voiceLanguage == .japanese && audioManager.voicevox.isActive && !hasAudioClip {
-                                Text("VOICEVOX：\(audioManager.voicevox.activeCharacterName)（\(audioManager.voicevox.activeStyleName)）")
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(.green)
-                            } else {
-                                Text(theme.tr(
-                                    "語音語言：\(audioManager.voiceLanguage.nativeLabel)",
-                                    "Voice Language: \(audioManager.voiceLanguage.nativeLabel)",
-                                    "音声言語：\(audioManager.voiceLanguage.nativeLabel)"
-                                ))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
+                            Text(targetSubtitle)
+                                .font(.caption2)
+                                .foregroundStyle(isVoicevoxTarget ? .green : .secondary)
                         }
 
                         Spacer()
 
                         Button {
-                            Task { await audioManager.previewEffectiveSlot(slot.id) }
+                            Task { await audioManager.previewEffectiveSlot(slot.id, target: scriptTarget) }
                         } label: {
                             Label(theme.tr("試聽目前效果", "Play Active", "現在の設定を試聴"), systemImage: "play.fill")
                                 .font(.caption.bold())
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(effectiveColor == .secondary ? theme.routeGlowColor : effectiveColor)
+                        .disabled(currentSource == .disabledOnSystemTTS)
                     }
 
                     if let msg = feedbackMessage {
@@ -538,102 +699,125 @@ private struct VoiceSlotEditorSheet: View {
                     ))
                 }
 
-                // 2. Section A — Editable TTS Text Content
+                // 2. Section A — Editable Script Content (Strictly Scoped to Selected Target)
                 Section {
-                    if hasAudioClip {
+                    if isBlockedEasterEggOnSystemTTS {
                         Label(
                             theme.tr(
-                                "本句已綁定匯入音檔（優先播放音檔）；移除下方音檔後即會唸出此文字。",
-                                "An audio clip is currently active (highest priority). Remove the clip below to use this TTS text.",
-                                "音声ファイルが設定中のため音声が優先されます。下の音声を削除するとこのテキストが再生されます。"
+                                "預設語音（系統 TTS）一律禁止播報彩蛋。若要播報此彩蛋，請於下方匯入／錄製專屬音檔，或在語音工坊頂部切換至 VOICEVOX 角色台詞包。",
+                                "Default System TTS never plays Easter Eggs. Import/record a custom audio clip below, or switch to a VOICEVOX character script pack.",
+                                "標準TTSではおまけ音声を再生しません。下の音声ファイルを追加するか、VOICEVOXキャラ台本に切り替えてください。"
                             ),
-                            systemImage: "info.circle.fill"
+                            systemImage: "hand.raised.fill"
                         )
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                    }
-
-                    TextField(
-                        defaultTextForCurrentLang,
-                        text: $draftText,
-                        axis: .vertical
-                    )
-                    .lineLimit(2...5)
-                    .font(.body.weight(.semibold))
-                    .writingToolsBehavior(.disabled)
-
-                    HStack(spacing: 8) {
-                        Button {
-                            audioManager.setCustomTtsText(draftText, for: slot.id)
-                            feedbackMessage = theme.tr(
-                                "已儲存自訂 TTS 文字！",
-                                "Saved custom TTS text!",
-                                "カスタムTTSテキストを保存しました！"
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    } else {
+                        if hasAudioClip {
+                            Label(
+                                theme.tr(
+                                    "本句已綁定匯入音檔（優先播放音檔）；移除下方音檔後即會唸出此台詞。",
+                                    "An audio clip is currently active (highest priority). Remove the clip below to use this script.",
+                                    "音声ファイルが設定中のため音声が優先されます。下の音声を削除するとこの台本が再生されます。"
+                                ),
+                                systemImage: "info.circle.fill"
                             )
-                        } label: {
-                            Label(theme.tr("儲存文字", "Save Text", "テキスト保存"), systemImage: "checkmark.circle.fill")
-                                .font(.caption.bold())
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(theme.routeGlowColor)
-
-                        Button {
-                            let toSpeak = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-                            Task { await audioManager.previewTtsPhrase(toSpeak.isEmpty ? defaultTextForCurrentLang : toSpeak) }
-                        } label: {
-                            Label(theme.tr("試聽文字", "Test Text", "文字を試聴"), systemImage: "speaker.wave.2.fill")
-                                .font(.caption.bold())
-                        }
-                        .buttonStyle(.bordered)
-
-                        Button {
-                            #if canImport(UIKit)
-                            let textToCopy = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-                            UIPasteboard.general.string = textToCopy.isEmpty ? defaultTextForCurrentLang : textToCopy
-                            #endif
-                            feedbackMessage = theme.tr(
-                                "已複製台詞，可直接貼入 VOICEVOX 產生音檔！",
-                                "Script copied — paste into VOICEVOX to render audio!"
-                            )
-                        } label: {
-                            Image(systemName: "doc.on.doc")
-                                .font(.caption.bold())
-                        }
-                        .buttonStyle(.bordered)
-                        .accessibilityLabel(theme.tr("複製台詞", "Copy"))
-                    }
-
-                    if isTextEdited || draftText.trimmingCharacters(in: .whitespacesAndNewlines) != defaultTextForCurrentLang {
-                        Button(role: .destructive) {
-                            draftText = defaultTextForCurrentLang
-                            audioManager.setCustomTtsText(nil, for: slot.id)
-                            feedbackMessage = theme.tr(
-                                "已還原為系統預設文字。",
-                                "Restored default text.",
-                                "標準テキストに戻しました。"
-                            )
-                        } label: {
-                            Label(theme.tr("還原預設文字", "Reset to Default Text", "標準テキストに戻す"), systemImage: "arrow.uturn.backward")
-                                .font(.caption.bold())
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(theme.tr("系統預設文字", "Built-In Default Text", "標準デフォルトテキスト"))
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        Text(defaultTextForCurrentLang)
-                            .font(.caption.bold())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.orange)
+                        }
+
+                        TextField(
+                            defaultTextForTarget,
+                            text: $draftText,
+                            axis: .vertical
+                        )
+                        .lineLimit(2...5)
+                        .font(.body.weight(.semibold))
+                        .writingToolsBehavior(.disabled)
+
+                        HStack(spacing: 8) {
+                            Button {
+                                audioManager.setCustomScript(draftText, for: slot.id, target: scriptTarget)
+                                feedbackMessage = isVoicevoxTarget
+                                    ? theme.tr("已儲存角色專屬台詞！", "Saved character script!", "キャラ専用台本を保存しました！")
+                                    : theme.tr("已儲存系統 TTS 自訂文字！", "Saved System TTS text!", "標準TTSカスタム文字を保存しました！")
+                            } label: {
+                                Label(theme.tr("儲存台詞", "Save Script", "台本保存"), systemImage: "checkmark.circle.fill")
+                                    .font(.caption.bold())
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(isVoicevoxTarget ? .green : theme.routeGlowColor)
+
+                            Button {
+                                let toSpeak = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                Task { await audioManager.previewScriptText(toSpeak.isEmpty ? defaultTextForTarget : toSpeak, target: scriptTarget) }
+                            } label: {
+                                Label(theme.tr("試聽台詞", "Test Script", "台本を試聴"), systemImage: "speaker.wave.2.fill")
+                                    .font(.caption.bold())
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(isVoicevoxTarget && !audioManager.voicevox.isActive)
+
+                            Button {
+                                #if canImport(UIKit)
+                                let textToCopy = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                                UIPasteboard.general.string = textToCopy.isEmpty ? defaultTextForTarget : textToCopy
+                                #endif
+                                feedbackMessage = theme.tr(
+                                    "已複製台詞到剪貼簿！",
+                                    "Script copied to clipboard!",
+                                    "台本をコピーしました！"
+                                )
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.caption.bold())
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel(theme.tr("複製台詞", "Copy"))
+                        }
+
+                        if isTextEdited || draftText.trimmingCharacters(in: .whitespacesAndNewlines) != defaultTextForTarget {
+                            Button(role: .destructive) {
+                                draftText = defaultTextForTarget
+                                audioManager.setCustomScript(nil, for: slot.id, target: scriptTarget)
+                                feedbackMessage = theme.tr(
+                                    "已還原為此台詞庫的預設台詞。",
+                                    "Restored built-in default script.",
+                                    "この台本パックの標準に戻しました。"
+                                )
+                            } label: {
+                                Label(theme.tr("還原預設台詞", "Reset to Default", "標準に戻す"), systemImage: "arrow.uturn.backward")
+                                    .font(.caption.bold())
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(isVoicevoxTarget
+                                 ? theme.tr("角色預設台詞", "Character Default Script", "キャラ標準台本")
+                                 : theme.tr("系統預設文字", "Built-In Default Text", "標準デフォルトテキスト"))
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            Text(defaultTextForTarget)
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 } header: {
-                    Text(theme.tr("自訂 TTS 播報文字（無匯入音檔時自動唸出）", "Custom TTS Script (used when no audio clip is imported)", "カスタムTTSテキスト（音声未設定時に再生）"))
+                    Text(isVoicevoxTarget
+                         ? theme.tr("VOICEVOX 角色專屬台詞（獨立儲存，不影響系統 TTS）", "VOICEVOX Character Script (Isolated from System TTS)", "VOICEVOXキャラ専用台本（標準TTSと完全分離）")
+                         : theme.tr("系統 TTS 播報文字（無匯入音檔時自動唸出）", "System TTS Script (used when no audio clip is imported)", "標準TTSテキスト（音声未設定時に再生）"))
                 } footer: {
-                    Text(theme.tr(
-                        "若未更動將維持預設文字；更動後會直接唸出您編輯的新文字（搭配日文 VOICEVOX .vvm 時即會以ずんだもん等角色說出您的自訂台詞！）。",
-                        "Leave unchanged for default text, or edit to speak your own wording (also synthesized by active VOICEVOX .vvm characters!).",
-                        "未変更なら標準テキスト、変更すると編集後のテキストを読み上げます（VOICEVOX .vvm有効時はずんだもん等の声で合成されます！）。"
-                    ))
+                    Text(isVoicevoxTarget
+                         ? theme.tr(
+                             "修改後會直接由 VOICEVOX 以您編輯的原文合成（不會再額外改寫口調），且切回系統 TTS 時完全不會帶入角色口調。",
+                             "Edited lines are synthesized verbatim by VOICEVOX and never affect System TTS when switching back.",
+                             "編集後のテキストをそのままVOICEVOXで合成します。標準TTSに戻しても口調は一切混ざりません。"
+                         )
+                         : theme.tr(
+                             "僅套用於系統 TTS 播報，不會影響任何 VOICEVOX 角色台詞包。",
+                             "Applies strictly to System TTS and never overwrites VOICEVOX character scripts.",
+                             "標準TTSのみに適用され、VOICEVOXキャラ台本には影響しません。"
+                         ))
                 }
 
                 // 3. Section B — Custom Imported / Recorded Audio Override (Highest Priority)
@@ -709,18 +893,20 @@ private struct VoiceSlotEditorSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(theme.tr("完成", "Done")) {
-                        // Auto-save text changes when dismissing if user edited the field
-                        let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let currentEffective = audioManager.effectiveTtsText(for: slot.id)
-                        if trimmed != currentEffective {
-                            audioManager.setCustomTtsText(trimmed, for: slot.id)
+                        // Auto-save text changes when dismissing if editable and modified
+                        if !isBlockedEasterEggOnSystemTTS {
+                            let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let currentEffective = audioManager.effectiveScript(for: slot.id, target: scriptTarget)
+                            if trimmed != currentEffective {
+                                audioManager.setCustomScript(trimmed, for: slot.id, target: scriptTarget)
+                            }
                         }
                         dismiss()
                     }
                 }
             }
             .onAppear {
-                draftText = audioManager.effectiveTtsText(for: slot.id)
+                draftText = audioManager.effectiveScript(for: slot.id, target: scriptTarget)
             }
             .onDisappear {
                 if isRecordingMic {
@@ -744,16 +930,22 @@ private struct VoiceSlotEditorSheet: View {
     private var effectiveIcon: String {
         switch currentSource {
         case .customAudio: return "music.note"
+        case .voicevoxCustomScript: return "sparkles.rectangle.stack.fill"
+        case .voicevoxDefaultScript: return "sparkles"
         case .customText: return "pencil.and.outline"
         case .defaultText: return "speaker.wave.2.fill"
+        case .disabledOnSystemTTS: return "speaker.slash.fill"
         }
     }
 
     private var effectiveColor: Color {
         switch currentSource {
         case .customAudio: return .green
+        case .voicevoxCustomScript: return .purple
+        case .voicevoxDefaultScript: return .teal
         case .customText: return .orange
         case .defaultText: return .secondary
+        case .disabledOnSystemTTS: return .gray
         }
     }
 
@@ -761,10 +953,16 @@ private struct VoiceSlotEditorSheet: View {
         switch currentSource {
         case .customAudio:
             return theme.tr("目前生效：匯入音檔（最高優先）", "Active: Custom Audio Clip", "現在有効：カスタム音声（最優先）")
+        case .voicevoxCustomScript:
+            return theme.tr("目前生效：VOICEVOX 角色自訂台詞", "Active: Custom VOICEVOX Script", "現在有効：VOICEVOXカスタム台本")
+        case .voicevoxDefaultScript:
+            return theme.tr("目前生效：VOICEVOX 角色預設台詞", "Active: VOICEVOX Character Script", "現在有効：VOICEVOXキャラ標準台本")
         case .customText:
-            return theme.tr("目前生效：自訂 TTS 文字", "Active: Custom TTS Text", "現在有効：カスタムTTSテキスト")
+            return theme.tr("目前生效：系統 TTS 自訂文字", "Active: Custom System TTS Text", "現在有効：標準TTSカスタム文字")
         case .defaultText:
-            return theme.tr("目前生效：系統預設文字", "Active: Built-In Default Text", "現在有効：標準デフォルトテキスト")
+            return theme.tr("目前生效：系統 TTS 預設文字", "Active: System TTS Default Text", "現在有効：標準TTSデフォルト文字")
+        case .disabledOnSystemTTS:
+            return theme.tr("系統 TTS 不播報此彩蛋（需音檔或 VOICEVOX）", "Disabled on System TTS (Needs Audio or VOICEVOX)", "標準TTSでは再生されません（音声またはVOICEVOX必要）")
         }
     }
 

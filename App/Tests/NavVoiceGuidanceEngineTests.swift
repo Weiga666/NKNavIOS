@@ -638,13 +638,32 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let arrivalToks = NavVoiceGuidanceEngine.buildArrivalAnnouncement(side: .right, language: .japanese)
         XCTAssertEqual(arrivalToks.map(\.text), ["目的地に到着しました", "目的地は右側です"])
 
+        // Req #88 & #89 (v1.0.45): Neutral Japanese default catalog contains ZERO Zundamon 「なのだ」 phrasing,
+        // while VOICEVOX Zundamon character presets carry dedicated 「〜なのだ！」 lines isolated from System TTS!
+        XCTAssertTrue(NKVoiceSlotCatalog.isEasterEggSlot(990001))
+        XCTAssertFalse(NKVoiceSlotCatalog.isEasterEggSlot(700006))
         XCTAssertEqual(
             NKVoiceSlotCatalog.defaultText(for: 990001, language: .japanese),
+            "出発します！安全運転で行きましょう！"
+        )
+        XCTAssertFalse(
+            NKVoiceSlotCatalog.defaultText(for: 990003, language: .japanese).contains("なのだ")
+        )
+        XCTAssertEqual(
+            NKVoiceSlotCatalog.voicevoxDefaultText(for: 990001, characterName: "ずんだもん", useZundamonTone: true),
             "出発するのだ！安全運転で行くのだ！"
         )
         XCTAssertEqual(
-            NKVoiceSlotCatalog.defaultText(for: 990003, language: .japanese),
+            NKVoiceSlotCatalog.voicevoxDefaultText(for: 990003, characterName: "ずんだもん", useZundamonTone: true),
             "オービスを安全に通過したのだ！さすがなのだ！"
+        )
+        XCTAssertEqual(
+            NKVoiceSlotCatalog.voicevoxDefaultText(for: 900002, characterName: "ずんだもん", useZundamonTone: true),
+            "左折なのだ"
+        )
+        XCTAssertEqual(
+            NKVoiceSlotCatalog.voicevoxDefaultText(for: 900002, characterName: "四国めたん", useZundamonTone: false),
+            "左折です"
         )
     }
 }

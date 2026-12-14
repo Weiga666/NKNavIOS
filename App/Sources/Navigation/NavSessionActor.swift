@@ -1247,7 +1247,9 @@ public final class NavSessionController {
                 } else if themeManager.enableVoiceGuidance && themeManager.enableOverspeedWarning && exceedsWithTol && nearestCam.camType != 4 {
                     if sample.timestamp - lastOverspeedVoiceTimestamp >= 15.0 {
                         lastOverspeedVoiceTimestamp = sample.timestamp
-                        let useEasterEggScold = audioManager.enableEasterEggVoices && audioManager.voiceLanguage == .japanese
+                        // Req #88 (v1.0.45): Only play Easter Egg overspeed scold (990004) when active .nvpack has 990004 audio OR VOICEVOX is active!
+                        // Default System TTS ALWAYS speaks standard 700006 warning instead.
+                        let useEasterEggScold = audioManager.canPlayEasterEggVoice(for: 990004)
                         let overSlot: UInt32 = useEasterEggScold ? 990004 : 700006
                         audioManager.enqueueSafetyTokens(
                             [NKVoiceToken(slotID: overSlot, text: NKVoiceSlotCatalog.defaultText(for: overSlot, language: audioManager.voiceLanguage), pauseAfter: false)],

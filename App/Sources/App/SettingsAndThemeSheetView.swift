@@ -175,8 +175,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.44"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "46"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.45"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "47"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -453,8 +453,10 @@ private struct VoiceSettingsContainerView: View {
     @State private var importNotice: String?
 
     var body: some View {
-        let customTextCnt = audio.customizedTextCount()
+        let activeTarget = audio.activeScriptTarget
+        let customTextCnt = audio.customizedScriptCount(for: activeTarget)
         let customAudioCnt = audio.customizedAudioCount()
+        let isVoicevoxActive = audio.isVoicevoxSpeechActive
 
         Form {
             // 1. Master Toggle & Language
@@ -497,13 +499,19 @@ private struct VoiceSettingsContainerView: View {
                             .frame(width: 36, height: 36)
                             .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(theme.tr("自訂語音文字與音檔工坊", "Edit Phrase Texts & Audio Clips", "音声テキスト編集・音檔スタジオ"))
+                            Text(theme.tr("自訂語音台詞與音檔工坊", "Voice Script & Audio Pack Studio", "音声台本・パックスタジオ"))
                                 .font(.subheadline.bold())
-                            Text(theme.tr(
-                                "已改文字 \(customTextCnt) 句 • 已匯入音檔 \(customAudioCnt) 句（共 \(NKVoiceSlotCatalog.allSlots.count) 句）",
-                                "\(customTextCnt) custom texts • \(customAudioCnt) audio clips (\(NKVoiceSlotCatalog.allSlots.count) total)",
-                                "文字変更 \(customTextCnt)件 • 音声 \(customAudioCnt)件（全 \(NKVoiceSlotCatalog.allSlots.count)件）"
-                            ))
+                            Text(isVoicevoxActive
+                                 ? theme.tr(
+                                     "VOICEVOX \(audio.voicevox.activeCharacterName)台詞包（已改 \(customTextCnt) 句）• 音檔 \(customAudioCnt) 句",
+                                     "VOICEVOX \(audio.voicevox.activeCharacterName) (\(customTextCnt) edited) • \(customAudioCnt) clips",
+                                     "VOICEVOX \(audio.voicevox.activeCharacterName)台本（変更 \(customTextCnt)件）• 音声 \(customAudioCnt)件"
+                                 )
+                                 : theme.tr(
+                                     "系統 TTS（已改 \(customTextCnt) 句）• 匯入音檔 \(customAudioCnt) 句（共 \(NKVoiceSlotCatalog.allSlots.count) 句）",
+                                     "System TTS (\(customTextCnt) edited) • \(customAudioCnt) clips (\(NKVoiceSlotCatalog.allSlots.count) total)",
+                                     "標準TTS（変更 \(customTextCnt)件）• 音声 \(customAudioCnt)件（全 \(NKVoiceSlotCatalog.allSlots.count)件）"
+                                 ))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -583,11 +591,17 @@ private struct VoiceSettingsContainerView: View {
                         showingResetTextsConfirm = true
                     } label: {
                         Label(
-                            theme.tr(
-                                "重設目前語系全部自訂文字（\(customTextCnt) 句）",
-                                "Reset All Custom Texts for Current Language (\(customTextCnt))",
-                                "現在の言語のカスタム文字を全てリセット（\(customTextCnt)件）"
-                            ),
+                            isVoicevoxActive
+                                ? theme.tr(
+                                    "重設「\(audio.voicevox.activeCharacterName)」自訂台詞（\(customTextCnt) 句）",
+                                    "Reset \(audio.voicevox.activeCharacterName) Custom Scripts (\(customTextCnt))",
+                                    "「\(audio.voicevox.activeCharacterName)」のカスタム台本をリセット（\(customTextCnt)件）"
+                                )
+                                : theme.tr(
+                                    "重設目前語系系統 TTS 自訂文字（\(customTextCnt) 句）",
+                                    "Reset System TTS Custom Texts for Current Language (\(customTextCnt))",
+                                    "現在の言語の標準TTSカスタム文字をリセット（\(customTextCnt)件）"
+                                ),
                             systemImage: "arrow.uturn.backward.circle"
                         )
                         .font(.caption.bold())
@@ -603,9 +617,9 @@ private struct VoiceSettingsContainerView: View {
                 Text(theme.tr("語音內容與語音包", "Voice Script & Packs", "音声内容・パック設定"))
             } footer: {
                 Text(theme.tr(
-                    "播報優先順序：匯入音檔 ＞ 自訂 TTS 文字 ＞ 系統預設文字。未匯入音檔且未修改文字時自動使用預設文字。",
-                    "Playback priority: Imported Audio > Custom TTS Text > Default Text.",
-                    "再生優先順位：音声ファイル ＞ カスタムTTS文字 ＞ 標準テキスト。"
+                    "系統 TTS、VOICEVOX 角色台詞包與 .nvpack 錄音包各自獨立儲存，切換語音來源不會混用口調。優先順序：匯入音檔 ＞ 啟用中引擎台詞。",
+                    "System TTS, VOICEVOX character script packs, and .nvpack audio packs are stored independently so switching voices never leaks character tone. Priority: Imported Audio > Active Engine Script.",
+                    "標準TTS・VOICEVOXキャラ台本・.nvpack録音パックは完全分離保存されるため、切替時に口調が混ざることはありません。"
                 ))
             }
 
@@ -656,8 +670,20 @@ private struct VoiceSettingsContainerView: View {
                         .font(.subheadline)
                 }
                 Toggle(isOn: $audio.enableEasterEggVoices) {
-                    Label(theme.tr("彩蛋語音（ずんだもん口調／VOICEVOX 音檔）", "Easter Egg Voices (Zundamon / VOICEVOX)"), systemImage: "sparkles")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label(
+                            theme.tr("彩蛋語音（自訂錄音包／VOICEVOX 專用）", "Easter Egg Voices (Audio Pack / VOICEVOX Only)", "おまけ音声（録音パック／VOICEVOX専用）"),
+                            systemImage: "sparkles"
+                        )
                         .font(.subheadline)
+                        Text(theme.tr(
+                            "預設語音（系統 TTS）一律不播報彩蛋；僅於自訂語音包有匯入該彩蛋音檔或啟用 VOICEVOX 時播報。",
+                            "Never played on default System TTS; only plays when a custom audio clip is imported or VOICEVOX is active.",
+                            "標準TTSでは一切再生されず、録音パックに該当音声があるかVOICEVOX有効時のみ再生されます。"
+                        ))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
                 }
                 Toggle(isOn: $theme.enableRerouteVoicePrompt) {
                     Label(theme.tr("偏離時播報「重新規劃路線」語音", "Announce \"Recalculating\" When Off-Route"), systemImage: "arrow.triangle.branch")
@@ -686,12 +712,14 @@ private struct VoiceSettingsContainerView: View {
             }
         }
         .confirmationDialog(
-            theme.tr("確定要重設目前語系的全部自訂文字？", "Reset all custom TTS texts for this language?", "現在の言語のカスタム文字をすべて標準に戻しますか？"),
+            isVoicevoxActive
+                ? theme.tr("確定要重設「\(audio.voicevox.activeCharacterName)」的全部自訂台詞？", "Reset all custom scripts for \(audio.voicevox.activeCharacterName)?", "「\(audio.voicevox.activeCharacterName)」のカスタム台本をすべて標準に戻しますか？")
+                : theme.tr("確定要重設目前語系的全部系統 TTS 自訂文字？", "Reset all custom System TTS texts for this language?", "現在の言語の標準TTSカスタム文字をすべて標準に戻しますか？"),
             isPresented: $showingResetTextsConfirm,
             titleVisibility: .visible
         ) {
-            Button(theme.tr("重設全部自訂文字", "Reset All Custom Texts", "すべてリセット"), role: .destructive) {
-                audio.resetAllCustomTtsTexts()
+            Button(theme.tr("重設全部自訂台詞", "Reset All Custom Scripts", "すべてリセット"), role: .destructive) {
+                audio.resetAllCustomScripts(for: activeTarget)
             }
             Button(theme.tr("取消", "Cancel"), role: .cancel) {}
         }

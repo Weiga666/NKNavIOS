@@ -20,17 +20,33 @@ public struct NKCustomVoicePackManifest: Identifiable, Codable, Sendable, Equata
     public var customTexts: [String: [UInt32: String]]? = nil
 }
 
-/// Req #78 (v1.0.35): Strict 3-tier playback resolution order for every voice slot:
-/// `customAudio` (imported/recorded clip) > `customText` (user-edited TTS script) > `defaultText` (built-in catalog).
+/// Req #89 (v1.0.45): Cleanly separates System TTS text scripts from per-character VOICEVOX script packs.
+public enum NKVoiceScriptTarget: Hashable, Sendable {
+    case systemTTS(NKVoiceLanguage)
+    case voicevoxCharacter(String)
+}
+
+/// Req #78 & #89 (v1.0.45): Strict playback resolution order for every voice slot:
+/// `customAudio` (imported/recorded clip) > VOICEVOX character script pack (when active) OR System TTS text;
+/// Easter Egg slots (`990001`–`990008`) resolve to `.disabledOnSystemTTS` when using System TTS without audio.
 public enum NKVoiceSlotSource: Sendable, Equatable {
     case customAudio
+    case voicevoxCustomScript
+    case voicevoxDefaultScript
     case customText
     case defaultText
+    case disabledOnSystemTTS
+}
+
+private enum NKSpeechEngineMode: Equatable {
+    case auto(systemFallback: String?)
+    case systemTtsOnly(NKVoiceLanguage)
+    case voicevoxOnly
 }
 
 private enum NKQueuedAudioItem: Equatable {
     case customFile(URL)
-    case speech(String, Double) // (phrase, postUtteranceDelaySeconds)
+    case speech(String, Double, NKSpeechEngineMode) // (phrase, postUtteranceDelaySeconds, engineMode)
 }
 
 /// Section 6 Voice Priority Arbitration (P1 Highest -> P4 Lowest).
@@ -312,7 +328,30 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return FileManager.default.fileExists(atPath: fileURL.path)
     }
 
-    /// Returns the user-edited custom TTS text for `(language, slotID)` if modified, or `nil` when using default text.
+    /// Req #88 (v1.0.45): True when Japanese VOICEVOX `.vvm` neural character synthesis is actively governing playback.
+    public var isVoicevoxSpeechActive: Bool {
+        voiceLanguage == .japanese && voicevox.isActive
+    }
+
+    /// Req #89 (v1.0.45): The script target currently governing active playback (VOICEVOX character pack vs System TTS language).
+    public var activeScriptTarget: NKVoiceScriptTarget {
+        if isVoicevoxSpeechActive && !voicevox.activeCharacterKey.isEmpty {
+            return .voicevoxCharacter(voicevox.activeCharacterKey)
+        }
+        return .systemTTS(voiceLanguage)
+    }
+
+    /// Req #88 (v1.0.45): Default System TTS is STRICTLY prohibited from speaking Easter Egg prompts (`990001`–`990008`).
+    /// Easter Eggs may ONLY play when `enableEasterEggVoices == true` AND either:
+    /// 1. The active custom `.nvpack` has an imported/recorded audio clip for `slotID`, OR
+    /// 2. A VOICEVOX `.vvm` character pack is actively enabled (`isVoicevoxSpeechActive`).
+    public func canPlayEasterEggVoice(for slotID: UInt32) -> Bool {
+        guard enableEasterEggVoices else { return false }
+        return hasCustomAudioClip(for: slotID) || isVoicevoxSpeechActive
+    }
+
+    /// Returns the user-edited custom System TTS text for `(language, slotID)` if modified, or `nil` when using default text.
+    /// Completely isolated from VOICEVOX character script packs!
     public func customTtsText(for slotID: UInt32, language: NKVoiceLanguage? = nil) -> String? {
         let langKey = (language ?? voiceLanguage).rawValue
         if let packID = activePackID,
@@ -328,7 +367,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return nil
     }
 
-    /// Effective TTS text after applying user custom text override (or built-in default if unchanged).
+    /// Effective System TTS text after applying user custom text override (or clean built-in default if unchanged).
     public func effectiveTtsText(for slotID: UInt32, language: NKVoiceLanguage? = nil, fallback: String? = nil) -> String {
         let lang = language ?? voiceLanguage
         if let custom = customTtsText(for: slotID, language: lang) {
@@ -341,16 +380,84 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return fallback ?? ""
     }
 
-    /// Reports which tier currently governs playback for `slotID`:
-    /// 1. `.customAudio` (imported/recorded audio clip) > 2. `.customText` (edited TTS text) > 3. `.defaultText`.
-    public func playbackSource(for slotID: UInt32, language: NKVoiceLanguage? = nil) -> NKVoiceSlotSource {
+    /// Built-in default script for a specific `NKVoiceScriptTarget` (System TTS language vs VOICEVOX character pack).
+    public func defaultScript(for slotID: UInt32, target: NKVoiceScriptTarget) -> String {
+        switch target {
+        case .systemTTS(let lang):
+            return NKVoiceSlotCatalog.defaultText(for: slotID, language: lang)
+        case .voicevoxCharacter(let charKey):
+            return voicevox.defaultScript(for: slotID, characterKey: charKey)
+        }
+    }
+
+    /// User-edited custom script for a specific `NKVoiceScriptTarget` (strictly isolated between System TTS & VOICEVOX characters).
+    public func customScript(for slotID: UInt32, target: NKVoiceScriptTarget) -> String? {
+        switch target {
+        case .systemTTS(let lang):
+            return customTtsText(for: slotID, language: lang)
+        case .voicevoxCharacter(let charKey):
+            return voicevox.customScript(for: slotID, characterKey: charKey)
+        }
+    }
+
+    /// Effective script for a specific `NKVoiceScriptTarget` (`customScript > defaultScript`).
+    public func effectiveScript(for slotID: UInt32, target: NKVoiceScriptTarget, fallback: String? = nil) -> String {
+        switch target {
+        case .systemTTS(let lang):
+            return effectiveTtsText(for: slotID, language: lang, fallback: fallback)
+        case .voicevoxCharacter(let charKey):
+            return voicevox.effectiveScript(for: slotID, characterKey: charKey, fallback: fallback)
+        }
+    }
+
+    public func setCustomScript(_ text: String?, for slotID: UInt32, target: NKVoiceScriptTarget) {
+        switch target {
+        case .systemTTS(let lang):
+            setCustomTtsText(text, for: slotID, language: lang)
+        case .voicevoxCharacter(let charKey):
+            voicevox.setCustomScript(text, for: slotID, characterKey: charKey)
+        }
+    }
+
+    public func resetAllCustomScripts(for target: NKVoiceScriptTarget) {
+        switch target {
+        case .systemTTS(let lang):
+            resetAllCustomTtsTexts(for: lang)
+        case .voicevoxCharacter(let charKey):
+            voicevox.resetAllCustomScripts(for: charKey)
+        }
+    }
+
+    public func customizedScriptCount(for target: NKVoiceScriptTarget) -> Int {
+        switch target {
+        case .systemTTS(let lang):
+            return customizedTextCount(for: lang)
+        case .voicevoxCharacter(let charKey):
+            return voicevox.customizedScriptCount(for: charKey)
+        }
+    }
+
+    /// Reports which tier currently governs playback for `slotID` under `target` (defaults to `activeScriptTarget`).
+    public func playbackSource(for slotID: UInt32, target: NKVoiceScriptTarget? = nil) -> NKVoiceSlotSource {
         if hasCustomAudioClip(for: slotID) {
             return .customAudio
         }
-        if customTtsText(for: slotID, language: language) != nil {
-            return .customText
+        let resolvedTarget = target ?? activeScriptTarget
+        switch resolvedTarget {
+        case .voicevoxCharacter(let charKey):
+            if voicevox.customScript(for: slotID, characterKey: charKey) != nil {
+                return .voicevoxCustomScript
+            }
+            return .voicevoxDefaultScript
+        case .systemTTS(let lang):
+            if NKVoiceSlotCatalog.isEasterEggSlot(slotID) {
+                return .disabledOnSystemTTS
+            }
+            if customTtsText(for: slotID, language: lang) != nil {
+                return .customText
+            }
+            return .defaultText
         }
-        return .defaultText
     }
 
     public func setCustomTtsText(_ text: String?, for slotID: UInt32, language: NKVoiceLanguage? = nil) {
@@ -537,29 +644,49 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     // MARK: - TTS-First Voice Pack Resolution + P1–P4 Priority Preemption Engine
 
     /// Resolves ordered `NKVoiceToken` segments into playable items:
-    /// - Custom recorded/imported clip plays whenever `pack.slotFiles[slotID]` exists.
-    /// - Bug #74 Fix: Default TTS splits cleanly at `pauseAfter == true` clause boundaries with rhythmic
-    ///   `postUtteranceDelay` (0.22s) so TTS speaks with the same crisp, readable pauses as recorded voice packs!
+    /// - Tier 1: Custom recorded/imported clip plays whenever `pack.slotFiles[slotID]` exists (including Easter Eggs).
+    /// - Tier 2 (VOICEVOX active): Reads from the active VOICEVOX character's isolated `NKVoicevoxCharacterScriptPack`
+    ///   (never touches System TTS custom texts; Easter Eggs use `.voicevoxOnly` so System TTS never speaks them!).
+    /// - Tier 3 (System TTS): Reads strictly from `customTtsTextsByLanguage` / clean neutral defaults and drops any
+    ///   un-recorded Easter Egg tokens as defense-in-depth! (Req #88 & #89, v1.0.45)
     private func resolveTokensToItems(_ tokens: [NKVoiceToken]) -> [NKQueuedAudioItem] {
         let activePack = activePackID.flatMap { id in installedPacks.first(where: { $0.id == id }) }
         var resolved: [NKQueuedAudioItem] = []
         var currentClause = ""
+        var currentSystemFallbackClause = ""
+        var clauseHasEasterEgg = false
 
-        func flushClause(pauseAfterSec: Double) {
-            let clean = currentClause
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+        let lang = voiceLanguage
+        let isEnglish = (lang == .english)
+        let isJapanese = (lang == .japanese)
+        let useVoicevoxPipeline = isVoicevoxSpeechActive
+
+        func cleanClauseText(_ s: String) -> String {
+            s.trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "，，", with: "，")
                 .replacingOccurrences(of: ", ,", with: ",")
                 .replacingOccurrences(of: "  ", with: " ")
+        }
+
+        func flushClause(pauseAfterSec: Double) {
+            let clean = cleanClauseText(currentClause)
+            let cleanFallback = cleanClauseText(currentSystemFallbackClause)
+            let isEgg = clauseHasEasterEgg
             currentClause = ""
-            if !clean.isEmpty {
-                resolved.append(.speech(clean, pauseAfterSec))
+            currentSystemFallbackClause = ""
+            clauseHasEasterEgg = false
+            guard !clean.isEmpty else { return }
+            if useVoicevoxPipeline {
+                if isEgg {
+                    resolved.append(.speech(clean, pauseAfterSec, .voicevoxOnly))
+                } else {
+                    resolved.append(.speech(clean, pauseAfterSec, .auto(systemFallback: cleanFallback.isEmpty ? nil : cleanFallback)))
+                }
+            } else {
+                resolved.append(.speech(clean, pauseAfterSec, .systemTtsOnly(lang)))
             }
         }
 
-        let isEnglish = (voiceLanguage == .english)
-        let isJapanese = (voiceLanguage == .japanese)
-        let useVoicevoxPipeline = isJapanese && voicevox.isActive
         for (idx, token) in tokens.enumerated() {
             // Tier 1 (Highest Priority): Imported or recorded custom audio file for this slot
             if let slotID = token.slotID,
@@ -572,29 +699,62 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     continue
                 }
             }
-            // Tier 2: User-edited custom TTS text for `(voiceLanguage, slotID)`
-            // Tier 3: Built-in default text (`token.text`)
-            let rawText: String = {
-                if let slotID = token.slotID, let edited = customTtsText(for: slotID, language: voiceLanguage) {
-                    return edited
+
+            let isEggToken = token.slotID.map(NKVoiceSlotCatalog.isEasterEggSlot) ?? false
+
+            // Req #88 (v1.0.45): Defense-in-depth — System TTS NEVER speaks Easter Egg tokens!
+            if isEggToken && !useVoicevoxPipeline {
+                continue
+            }
+
+            let part: String
+            let fallbackPart: String
+            if useVoicevoxPipeline {
+                if let slotID = token.slotID {
+                    part = voicevox.effectiveScript(for: slotID, fallback: token.text)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    fallbackPart = isEggToken
+                        ? ""
+                        : effectiveTtsText(for: slotID, language: .japanese, fallback: token.text)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    let cleanToken = token.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    part = voicevox.applyZundamonToneIfNeeded(cleanToken)
+                    fallbackPart = cleanToken
                 }
-                return token.text
-            }()
-            let part = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                let rawText: String = {
+                    if let slotID = token.slotID, let edited = customTtsText(for: slotID, language: lang) {
+                        return edited
+                    }
+                    return token.text
+                }()
+                part = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                fallbackPart = part
+            }
+
             if !part.isEmpty {
+                if isEggToken {
+                    clauseHasEasterEgg = true
+                }
                 if isEnglish && !currentClause.isEmpty && !currentClause.hasSuffix(" ") && !part.hasPrefix(",") {
                     currentClause.append(" ")
                 }
                 currentClause.append(part)
+                if !fallbackPart.isEmpty {
+                    currentSystemFallbackClause.append(fallbackPart)
+                }
                 if token.pauseAfter && idx < tokens.count - 1 {
                     if useVoicevoxPipeline {
                         // Bug #104 & #110 (v1.0.41): For VOICEVOX `.vvm`, split into short cache-friendly clauses
                         // with near-zero gap (`0.02s`) + background lookahead pre-synthesis while the current clause plays!
-                        // Keeps first-word latency <150ms (or <2ms on 83-slot cache hit) AND eliminates inter-clause gaps!
                         if currentClause.count >= 5 {
                             flushClause(pauseAfterSec: 0.02)
                         } else if !currentClause.hasSuffix("、") && !currentClause.hasSuffix("。") && !currentClause.hasSuffix("！") {
                             currentClause.append("、")
+                            if !currentSystemFallbackClause.isEmpty && !currentSystemFallbackClause.hasSuffix("、") {
+                                currentSystemFallbackClause.append("、")
+                            }
                         }
                     } else if isJapanese {
                         if !currentClause.hasSuffix("、") && !currentClause.hasSuffix("。") && !currentClause.hasSuffix("！") {
@@ -627,7 +787,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     private func estimateInitialDuration(for items: [NKQueuedAudioItem]) -> Double {
         guard let first = items.first else { return 1.5 }
         switch first {
-        case .speech(let text, let pause):
+        case .speech(let text, let pause, _):
             return max(1.8, Double(text.count) * 0.16 + pause)
         case .customFile:
             return 1.5
@@ -831,16 +991,20 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         enqueueNavigationTokens(tokens, priority: urgent ? .p2PreManeuver : .p3Preview)
     }
 
-    /// Req #76 (v1.0.33): Plays a non-intrusive Easter Egg voice slot (`990001`–`990008`), e.g. VOICEVOX ずんだもん WAV
-    /// or native TTS fallback. Strictly lowest priority (`.p4PostManeuver`) with per-slot cooldown so it NEVER
-    /// interrupts active turn guidance, speed cameras, or P0 overspeed alarms!
+    /// Req #76 & #88 (v1.0.45): Plays a non-intrusive Easter Egg voice slot (`990001`–`990008`).
+    /// STRICT RULE: Default System TTS is NEVER permitted to speak Easter Eggs!
+    /// Only triggers when `enableEasterEggVoices == true` AND either:
+    /// - The active `.nvpack` has an imported/recorded audio clip for `slotID`, OR
+    /// - A VOICEVOX `.vvm` character pack is actively enabled (`isVoicevoxSpeechActive`).
     public func enqueueEasterEggPrompt(slotID: UInt32, cooldownSeconds: TimeInterval = 30.0, allowQueueIfBusy: Bool = false) {
-        guard !isMuted, enableEasterEggVoices, !isOverspeedAlarmActive else { return }
+        guard !isMuted, !isOverspeedAlarmActive, canPlayEasterEggVoice(for: slotID) else { return }
         let now = Date().timeIntervalSince1970
         if let last = lastEasterEggTimestamps[slotID], (now - last) < cooldownSeconds {
             return
         }
-        let text = NKVoiceSlotCatalog.defaultText(for: slotID, language: voiceLanguage)
+        let text = isVoicevoxSpeechActive
+            ? voicevox.effectiveScript(for: slotID)
+            : NKVoiceSlotCatalog.defaultText(for: slotID, language: voiceLanguage)
         let tokens = [NKVoiceToken(slotID: slotID, text: text, pauseAfter: false)]
         let items = resolveTokensToItems(tokens)
         guard !items.isEmpty else { return }
@@ -941,35 +1105,58 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    /// Previews the effective output for a catalog slot obeying strict 3-tier priority:
-    /// 1. Custom Audio Clip > 2. User-Edited TTS Text > 3. Built-In Default Text (via VOICEVOX `.vvm` or System TTS).
-    public func previewEffectiveSlot(_ slotID: UInt32) async {
+    /// Previews the effective output for a catalog slot under `target` (defaults to `activeScriptTarget`):
+    /// 1. Custom Audio Clip (highest priority) > 2. VOICEVOX Character Script OR System TTS Script.
+    /// Respects Req #88: System TTS preview refuses un-recorded Easter Egg slots instead of leaking TTS.
+    public func previewEffectiveSlot(_ slotID: UInt32, target: NKVoiceScriptTarget? = nil) async {
         stopAllPlayback()
         if let packID = activePackID, hasCustomAudioClip(for: slotID) {
             previewCustomSlot(slotID, in: packID)
             return
         }
-        let text = effectiveTtsText(for: slotID, language: voiceLanguage)
-        await previewTtsPhrase(text)
+        let resolvedTarget = target ?? activeScriptTarget
+        if case .systemTTS = resolvedTarget, NKVoiceSlotCatalog.isEasterEggSlot(slotID) {
+            return
+        }
+        let text = effectiveScript(for: slotID, target: resolvedTarget)
+        await previewScriptText(text, target: resolvedTarget)
     }
 
-    /// Previews any TTS text immediately (through VOICEVOX `.vvm` if active for Japanese, otherwise boosted System TTS).
-    public func previewTtsPhrase(_ text: String) async {
+    /// Previews a specific text phrase through the exact engine selected by `target` (strictly isolated!).
+    public func previewScriptText(_ text: String, target: NKVoiceScriptTarget) async {
         stopAllPlayback()
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         activePriority = .p2PreManeuver
         activeIsSafetyAlert = false
         activeIsProtected = false
-        promptQueue = [.speech(clean, 0.0)]
+        switch target {
+        case .systemTTS(let lang):
+            promptQueue = [.speech(clean, 0.0, .systemTtsOnly(lang))]
+        case .voicevoxCharacter:
+            promptQueue = [.speech(clean, 0.0, .voicevoxOnly)]
+        }
         let epoch = playbackEpoch
         await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: epoch)
     }
 
-    /// Previews the effective TTS (custom text if edited, else default text) for a catalog slot.
+    /// Previews a slot strictly through the active VOICEVOX `.vvm` character script pack.
+    public func previewVoicevoxSlot(_ slotID: UInt32) async {
+        guard voicevox.isActive else { return }
+        let text = voicevox.effectiveScript(for: slotID)
+        await previewScriptText(text, target: .voicevoxCharacter(voicevox.activeCharacterKey))
+    }
+
+    /// Previews any TTS text immediately using the currently active script engine.
+    public func previewTtsPhrase(_ text: String) async {
+        await previewScriptText(text, target: activeScriptTarget)
+    }
+
+    /// Previews the effective text for a catalog slot under the currently active script target.
     public func previewDefaultGsdSlot(_ slotID: UInt32) async {
-        let text = effectiveTtsText(for: slotID, language: voiceLanguage)
-        await previewTtsPhrase(text)
+        let target = activeScriptTarget
+        let text = effectiveScript(for: slotID, target: target)
+        await previewScriptText(text, target: target)
     }
 
     public func previewCustomSlot(_ slotID: UInt32, in packID: UUID) {
@@ -1061,14 +1248,21 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let clampedVol = min(1.0, max(0.1, voiceVolume))
         let targetVol = Float(voiceLoudnessBoost ? max(clampedVol, pow(clampedVol, 0.55)) : clampedVol)
         switch nextItem {
-        case .speech(let phrase, let pauseAfterSec):
-            // Req #77 + Bug #109/#110 (v1.0.41): When Japanese voice + a VOICEVOX `.vvm` style (e.g. ずんだもん) is active,
-            // synthesize via native on-device `voicevox_core` with instant SHA-256 disk cache + pipelined next-clause prefetch!
-            if voiceLanguage == .japanese && voicevox.isActive {
+        case .speech(let phrase, let pauseAfterSec, let engineMode):
+            let shouldTryVoicevox: Bool = {
+                switch engineMode {
+                case .voicevoxOnly: return voicevox.isActive
+                case .auto: return isVoicevoxSpeechActive
+                case .systemTtsOnly: return false
+                }
+            }()
+
+            // Req #77 + #89 + Bug #109/#110: Native on-device `voicevox_core` synthesis using the already-resolved
+            // per-character script (`applyTone: false` so manual edits stay verbatim and System TTS never leaks!).
+            if shouldTryVoicevox {
                 isSynthesizingAudio = true
-                let vvmWav = await voicevox.synthesizeLoudnessBoostedWav(phrase: phrase, highBoost: voiceLoudnessBoost)
+                let vvmWav = await voicevox.synthesizeLoudnessBoostedWav(phrase: phrase, highBoost: voiceLoudnessBoost, applyTone: false)
                 isSynthesizingAudio = false
-                // CRITICAL (Bug #109): Never fall through to System TTS if this utterance was cancelled/superseded!
                 guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
                 if let vvmWav, let player = try? AVAudioPlayer(data: vvmWav) {
                     player.delegate = self
@@ -1078,7 +1272,6 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     currentItemEstimatedDuration = max(0.35, player.duration + pauseAfterSec)
                     activePlayer = player
                     if player.play() {
-                        // Pipeline pre-synthesize the next queued clause in background while this clip plays!
                         prefetchNextVoicevoxClauseIfNeeded(expectedEpoch: expectedEpoch)
                         return
                     } else {
@@ -1086,11 +1279,36 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     }
                 }
             }
-            // Bug #100 (v1.0.31): Synthesize TTS into PCM buffers via `AVSpeechSynthesizer.write`,
+
+            // Req #88 (v1.0.45): Strictly VOICEVOX-only items (Easter Eggs & VOICEVOX Studio previews)
+            // NEVER fall through to System TTS if VOICEVOX is inactive or fails!
+            if case .voicevoxOnly = engineMode {
+                await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
+                return
+            }
+
+            let systemLang: NKVoiceLanguage
+            let systemPhrase: String
+            switch engineMode {
+            case .systemTtsOnly(let explicitLang):
+                systemLang = explicitLang
+                systemPhrase = phrase
+            case .auto(let neutralFallback):
+                systemLang = voiceLanguage
+                guard let fallback = neutralFallback, !fallback.isEmpty else {
+                    await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
+                    return
+                }
+                systemPhrase = fallback
+            case .voicevoxOnly:
+                return
+            }
+
+            // Bug #100 (v1.0.31): Synthesize System TTS into PCM buffers via `AVSpeechSynthesizer.write`,
             // apply genuine +8~+12 dB RMS loudness boost with soft-clipping limiter, and play through
             // full-headroom `AVAudioPlayer` so 100% volume is unmistakably loud over wind/helmet/music!
             isSynthesizingAudio = true
-            let boostedWav = await synthesizeBoostedSpeechWav(phrase: phrase)
+            let boostedWav = await synthesizeBoostedSpeechWav(phrase: systemPhrase, language: systemLang)
             isSynthesizingAudio = false
             guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
             if let boostedWav, let player = try? AVAudioPlayer(data: boostedWav) {
@@ -1109,7 +1327,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
             currentSpeechPauseAfterSec = 0.0
             speakPhraseWithRecovery(
-                phrase: phrase,
+                phrase: systemPhrase,
+                language: systemLang,
                 pauseAfterSec: pauseAfterSec,
                 targetVol: targetVol,
                 expectedEpoch: expectedEpoch,
@@ -1139,13 +1358,15 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Bug #110 (v1.0.41): Speculatively pre-synthesizes the next queued Japanese VOICEVOX clause into disk cache
     /// while the current clause is actively playing out of the speaker, eliminating inter-clause synthesis lag!
     private func prefetchNextVoicevoxClauseIfNeeded(expectedEpoch: UInt64) {
-        guard voiceLanguage == .japanese && voicevox.isActive else { return }
-        guard let nextItem = promptQueue.first, case .speech(let nextPhrase, _) = nextItem else { return }
+        guard isVoicevoxSpeechActive else { return }
+        guard let nextItem = promptQueue.first,
+              case .speech(let nextPhrase, _, let mode) = nextItem else { return }
+        if case .systemTtsOnly = mode { return }
         let boost = voiceLoudnessBoost
         prefetchTask?.cancel()
         prefetchTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch else { return }
-            _ = await self.voicevox.synthesizeLoudnessBoostedWav(phrase: nextPhrase, highBoost: boost)
+            _ = await self.voicevox.synthesizeLoudnessBoostedWav(phrase: nextPhrase, highBoost: boost, applyTone: false)
         }
     }
 
@@ -1178,9 +1399,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Bug #100 (v1.0.31): Renders `AVSpeechUtterance` offscreen via Apple's documented `write(_:toBufferCallback:)`,
     /// RMS-normalizes + boosts loudness (+8 to +12 dB with smooth `tanh` soft-clipping so zero harsh clipping occurs),
     /// and packs into a ready-to-play 16-bit mono WAV for full-power `AVAudioPlayer` playback!
-    private func synthesizeBoostedSpeechWav(phrase: String) async -> Data? {
+    private func synthesizeBoostedSpeechWav(phrase: String, language: NKVoiceLanguage) async -> Data? {
         let utterance = AVSpeechUtterance(string: phrase)
-        utterance.voice = Self.bestVoice(for: voiceLanguage)
+        utterance.voice = Self.bestVoice(for: language)
         utterance.rate = voiceLoudnessBoost ? 0.51 : 0.52
         utterance.pitchMultiplier = 1.0
         utterance.volume = 1.0
@@ -1437,6 +1658,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// recreates `AVSpeechSynthesizer` and RETRIES the exact same phrase once (so alerts like "進入區間測速" are never lost!).
     private func speakPhraseWithRecovery(
         phrase: String,
+        language: NKVoiceLanguage,
         pauseAfterSec: Double,
         targetVol: Float,
         expectedEpoch: UInt64,
@@ -1444,7 +1666,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     ) {
         guard expectedEpoch == playbackEpoch else { return }
         let utterance = AVSpeechUtterance(string: phrase)
-        utterance.voice = Self.bestVoice(for: voiceLanguage)
+        utterance.voice = Self.bestVoice(for: language)
         utterance.rate = voiceLoudnessBoost ? 0.50 : 0.52
         utterance.pitchMultiplier = 1.0
         utterance.volume = targetVol
@@ -1469,6 +1691,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 if allowRetry {
                     self.speakPhraseWithRecovery(
                         phrase: phrase,
+                        language: language,
                         pauseAfterSec: pauseAfterSec,
                         targetVol: targetVol,
                         expectedEpoch: expectedEpoch,
