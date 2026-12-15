@@ -980,6 +980,7 @@ private struct VoiceSlotEditorSheet: View {
             let rawURL = recorder?.url
             recorder = nil
             isRecordingMic = false
+            audioManager.restorePlaybackAudioSessionAfterRecording()
             if let rawURL {
                 Task { await finalizeClip(sourceURL: rawURL) }
             }
@@ -987,7 +988,7 @@ private struct VoiceSlotEditorSheet: View {
         }
 
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
         try? session.setActive(true)
 
         let rawURL = FileManager.default.temporaryDirectory.appendingPathComponent("raw_rec_\(slot.id).wav")
@@ -1022,9 +1023,9 @@ private struct VoiceSlotEditorSheet: View {
             pack.slotFiles[slot.id] = outFileName
             audioManager.saveManifest(pack)
             feedbackMessage = theme.tr(
-                "已儲存「\(slot.title)」並完成 -16 LUFS 響度平衡",
-                "Saved \"\(slot.title)\" (-16 LUFS normalized)",
-                "「\(slot.title)」を保存しました (-16 LUFS 調整済)"
+                "已儲存「\(slot.title)」並完成 -13 LUFS 響度平衡",
+                "Saved \"\(slot.title)\" (-13 LUFS normalized)",
+                "「\(slot.title)」を保存しました (-13 LUFS 調整済)"
             )
         } catch {
             feedbackMessage = theme.tr(

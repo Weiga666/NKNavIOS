@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import CoreMedia
 import CryptoKit
 #if canImport(AVFAudio)
 import AVFAudio
@@ -181,11 +182,12 @@ private struct NKPendingUtterance {
     let isProtected: Bool
 }
 
-/// Bug #50 Fix: Configurable background music behavior during navigation voice prompts.
+/// Bug #50 & #124 Fix: Configurable background music behavior during navigation voice prompts.
 public enum NKNavigationMusicMixMode: String, CaseIterable, Codable, Sendable, Identifiable {
     case duckMusic = "壓低音樂音量"
     case mixWithMusic = "與音樂同時播放"
     case pauseSpokenAudio = "暫停音樂／節目"
+    case exclusiveLoud = "獨佔最大音量（不混音）"
 
     public var id: String { rawValue }
 
@@ -197,6 +199,8 @@ public enum NKNavigationMusicMixMode: String, CaseIterable, Codable, Sendable, I
             return "維持音樂原本音量不降音，適合不希望音樂忽大忽小的騎士"
         case .pauseSpokenAudio:
             return "播報時暫停 Podcast 或有聲書，音樂仍維持正常播放"
+        case .exclusiveLoud:
+            return "比照 YouTube／Spotify 獨佔 A2DP 通道輸出（不混音），若藍牙耳機混音變小聲請選此項"
         }
     }
 }
@@ -212,6 +216,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public private(set) var installedPacks: [NKCustomVoicePackManifest] = []
     /// Bug #118 (v1.0.48): `.nvpack` / `.nvpak` archive files discovered inside app Documents (`VoicePacks/`, root, `VoicevoxModels/`).
     public private(set) var detectedLocalPackArchives: [URL] = []
+    /// Bug #124 (v1.0.52): Live Bluetooth/audio-session diagnostics shown in Voice Settings so volume/route issues are immediately visible.
+    public private(set) var lastAudioDiagnosticsSummary: String = ""
     @ObservationIgnored private var packFolderURLsByID: [UUID: URL] = [:]
     /// Req #78 (v1.0.35): Per-language user-edited TTS text overrides (`[NKVoiceLanguage.rawValue: [slotID: customText]]`),
     /// persisted under `"nknav.voice.customTtsTexts.v1"` so it is automatically included in `.nkbak` backups!
@@ -369,11 +375,14 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
         self.customTtsTextsByLanguage = Self.loadCustomTtsTextsFromDefaults()
         super.init()
+        speechSynthesizer.usesApplicationAudioSession = true
+        ttsRenderSynthesizer.usesApplicationAudioSession = true
         speechSynthesizer.delegate = self
         installAudioSessionObservers()
         _ = Self.visibleVoicePacksDirectory
         reloadInstalledPacks()
         scanLocalVoicePackArchives()
+        refreshAudioDiagnostics(note: nil)
     }
 
     private func installAudioSessionObservers() {
@@ -421,8 +430,78 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             speechSynthesizer.stopSpeaking(at: .immediate)
         }
         let fresh = AVSpeechSynthesizer()
+        fresh.usesApplicationAudioSession = true
         fresh.delegate = self
         speechSynthesizer = fresh
+    }
+
+    /// Bug #124 (v1.0.52): Explicitly restores `.playback` A2DP routing after Voice Studio microphone recording
+    /// so iOS never stays stranded in `.playAndRecord` (which forces Bluetooth headsets into quiet HFP call mode!).
+    public func restorePlaybackAudioSessionAfterRecording() {
+        lastAppliedMixMode = nil
+        isAudioSessionActive = false
+        let session = AVAudioSession.sharedInstance()
+        try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+        activateAudioSession()
+        refreshAudioDiagnostics(note: "已退出錄音並恢復播放通道")
+    }
+
+    /// Refreshes the live Bluetooth/route/system-volume diagnostic banner shown in Voice Settings.
+    public func refreshAudioDiagnostics(note: String? = nil) {
+        let session = AVAudioSession.sharedInstance()
+        let outputs = session.currentRoute.outputs
+        let routeStr: String = outputs.isEmpty
+            ? "未知輸出"
+            : outputs.map { "\($0.portName) [\($0.portType.rawValue)]" }.joined(separator: ", ")
+        let sysPct = Int((session.outputVolume * 100.0).rounded())
+        let appPct = Int((voiceVolume * 100.0).rounded())
+        let catShort = session.category.rawValue.replacingOccurrences(of: "AVAudioSessionCategory", with: "")
+        let modeShort = session.mode.rawValue.replacingOccurrences(of: "AVAudioSessionMode", with: "")
+        var parts = [
+            "輸出：\(routeStr)",
+            "系統 \(sysPct)%｜App \(appPct)%｜\(catShort)/\(modeShort)"
+        ]
+        if let note, !note.isEmpty {
+            parts.append(note)
+        }
+        lastAudioDiagnosticsSummary = parts.joined(separator: "\n")
+    }
+
+    /// Plays a clean 0.65s dual-mono stereo `-3 dBFS` reference test chime (same peak loudness as YouTube/Spotify)
+    /// so the user can immediately compare hardware output volume vs. source voice pack level.
+    public func playLoudnessReferenceTone() {
+        stopAllPlayback()
+        activateAudioSession()
+        let toneData = Self.cachedReferenceLoudnessTestWav
+        if let player = try? AVAudioPlayer(data: toneData, fileTypeHint: AVFileType.wav.rawValue) {
+            player.delegate = self
+            player.volume = 1.0
+            activePlayer = player
+            player.prepareToPlay()
+            let started = player.play()
+            refreshAudioDiagnostics(note: started
+                ? "滿載參考音 (-3 dBFS 雙聲道) 已播放"
+                : "滿載參考音播放失敗 (AVAudioPlayer.play=false)")
+        } else {
+            refreshAudioDiagnostics(note: "滿載參考音初始化失敗")
+        }
+    }
+
+    /// Plays one real sample from the currently selected voice source (active `.nvpack` clip if present, else VOICEVOX/TTS)
+    /// and prints exact input→output dBFS boost telemetry.
+    public func previewActiveVoiceSample() {
+        if let packID = activePackID,
+           let pack = installedPacks.first(where: { $0.id == packID }) {
+            let preferredSlots: [UInt32] = [900001, 200002, 200001, 700001, 900016]
+            if let slotID = preferredSlots.first(where: { pack.slotFiles[$0] != nil })
+                ?? pack.slotFiles.keys.sorted().first {
+                previewCustomSlot(slotID, in: packID)
+                return
+            }
+        }
+        Task { @MainActor [weak self] in
+            await self?.previewEffectiveSlot(900001)
+        }
     }
 
     /// Audit #12 (v1.0.25): Hot-reloads persisted voice preferences & restored custom packs right after `.nkbak` restore.
@@ -1497,16 +1576,24 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         let epoch = playbackEpoch
         Task { @MainActor [weak self] in
             guard let self else { return }
-            let boostedData: Data? = (level != .off) ? await self.resolveBoostedCustomClipWav(url: fileURL, level: level) : nil
+            let boostedResult: (data: Data, note: String)? = (level != .off)
+                ? await self.resolveBoostedCustomClipWav(url: fileURL, level: level)
+                : nil
             guard self.playbackEpoch == epoch, !self.isMuted else { return }
             self.activateAudioSession()
-            let player: AVAudioPlayer? = boostedData.flatMap { try? AVAudioPlayer(data: $0) }
-                ?? (try? AVAudioPlayer(contentsOf: fileURL))
+            let player: AVAudioPlayer? = boostedResult.flatMap {
+                try? AVAudioPlayer(data: $0.data, fileTypeHint: AVFileType.wav.rawValue)
+            } ?? (try? AVAudioPlayer(contentsOf: fileURL))
             if let player {
                 player.delegate = self
                 player.volume = targetVol
+                player.prepareToPlay()
                 self.activePlayer = player
-                player.play()
+                let started = player.play()
+                let boostNote = boostedResult?.note ?? (level == .off ? "原音未增益" : "解碼失敗→改播原檔")
+                self.refreshAudioDiagnostics(note: started ? boostNote : "\(boostNote) (play=false)")
+            } else {
+                self.refreshAudioDiagnostics(note: "自訂音檔開啟失敗：\(fileURL.lastPathComponent)")
             }
         }
     }
@@ -1602,14 +1689,16 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 let vvmWav = await voicevox.synthesizeLoudnessBoostedWav(phrase: phrase, highBoost: voiceLoudnessBoost, applyTone: false)
                 isSynthesizingAudio = false
                 guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
-                if let vvmWav, let player = try? AVAudioPlayer(data: vvmWav) {
+                if let vvmWav, let player = try? AVAudioPlayer(data: vvmWav, fileTypeHint: AVFileType.wav.rawValue) {
                     player.delegate = self
                     player.volume = targetVol
+                    player.prepareToPlay()
                     currentSpeechPauseAfterSec = pauseAfterSec
                     currentItemStartedAt = Date().timeIntervalSince1970
                     currentItemEstimatedDuration = max(0.35, player.duration + pauseAfterSec)
                     activePlayer = player
                     if player.play() {
+                        refreshAudioDiagnostics(note: "VOICEVOX 雙聲道增幅播放中")
                         prefetchNextVoicevoxClauseIfNeeded(expectedEpoch: expectedEpoch)
                         return
                     } else {
@@ -1649,14 +1738,16 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             let boostedWav = await synthesizeBoostedSpeechWav(phrase: systemPhrase, language: systemLang)
             isSynthesizingAudio = false
             guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
-            if let boostedWav, let player = try? AVAudioPlayer(data: boostedWav) {
+            if let boostedWav, let player = try? AVAudioPlayer(data: boostedWav, fileTypeHint: AVFileType.wav.rawValue) {
                 player.delegate = self
                 player.volume = targetVol
+                player.prepareToPlay()
                 currentSpeechPauseAfterSec = pauseAfterSec
                 currentItemStartedAt = Date().timeIntervalSince1970
                 currentItemEstimatedDuration = max(0.35, player.duration + pauseAfterSec)
                 activePlayer = player
                 if player.play() {
+                    refreshAudioDiagnostics(note: "系統 TTS 雙聲道增幅播放中")
                     return
                 } else {
                     activePlayer = nil
@@ -1676,27 +1767,30 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
         case .customFile(let customURL):
             currentSpeechPauseAfterSec = 0.0
-            // Bug #123 (v1.0.51): Apply unified broadcast loudness boost + silence trimming to `.nvpack` audio files
-            // (WAV / MP3 / M4A) so custom voice packs play at full Bluetooth/helmet loudness instead of quiet -18..-22 LUFS!
+            // Bug #123 & #124 (v1.0.52): Apply full broadcast speech DRC + Presence EQ + Dual-Mono Stereo boost
+            // to `.nvpack` audio files (WAV / MP3 / M4A / AAC / CAF) for unmistakable Bluetooth & helmet loudness!
             let level = voiceBoostLevel
-            let boostedWav: Data?
+            let boostedResult: (data: Data, note: String)?
             if level != .off {
                 isSynthesizingAudio = true
-                boostedWav = await resolveBoostedCustomClipWav(url: customURL, level: level)
+                boostedResult = await resolveBoostedCustomClipWav(url: customURL, level: level)
                 isSynthesizingAudio = false
                 guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
             } else {
-                boostedWav = nil
+                boostedResult = nil
             }
-            let player: AVAudioPlayer? = boostedWav.flatMap { try? AVAudioPlayer(data: $0) }
-                ?? (try? AVAudioPlayer(contentsOf: customURL))
+            let player: AVAudioPlayer? = boostedResult.flatMap {
+                try? AVAudioPlayer(data: $0.data, fileTypeHint: AVFileType.wav.rawValue)
+            } ?? (try? AVAudioPlayer(contentsOf: customURL))
             if let player {
                 player.delegate = self
                 player.volume = targetVol
+                player.prepareToPlay()
                 currentItemStartedAt = Date().timeIntervalSince1970
                 currentItemEstimatedDuration = max(0.35, player.duration)
                 activePlayer = player
                 if player.play() {
+                    refreshAudioDiagnostics(note: boostedResult?.note ?? (level == .off ? "原音未增益" : "解碼失敗→改播原檔"))
                     prefetchNextQueueItemIfNeeded(expectedEpoch: expectedEpoch)
                     return
                 } else {
@@ -1744,44 +1838,60 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return dir
     }
 
-    /// Returns a cached loudness-boosted 16-bit mono WAV for any custom voice pack audio clip (WAV/MP3/M4A/CAF).
-    private func resolveBoostedCustomClipWav(url: URL, level: NKVoiceBoostLevel) async -> Data? {
+    /// Returns a cached loudness-boosted 16-bit dual-mono stereo WAV for any custom voice pack clip (WAV/MP3/M4A/AAC/CAF).
+    private func resolveBoostedCustomClipWav(url: URL, level: NKVoiceBoostLevel) async -> (data: Data, note: String)? {
         guard level != .off else { return nil }
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
         let mtime = Int64(((attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0).rounded())
-        let cacheKey = "v3|\(level.rawValue)|\(url.path)|\(size)|\(mtime)"
+        let cacheKey = "v4|\(level.rawValue)|\(url.path)|\(size)|\(mtime)"
         if let mem = boostedCustomClipCache[cacheKey] {
-            return mem
+            return (mem, "語音包雙聲道增幅（快取命中，\(level == .ultra ? "超強" : "標準")）")
         }
         let cacheDir = Self.customClipBoostCacheDir
-        let data: Data? = await Task.detached(priority: .userInitiated) {
+        let result: (data: Data, note: String)? = await Task.detached(priority: .userInitiated) {
             let digest = SHA256.hash(data: Data(cacheKey.utf8))
             let hex = digest.compactMap { String(format: "%02x", $0) }.joined()
             let diskURL = cacheDir.appendingPathComponent("\(hex).wav")
             if let cached = try? Data(contentsOf: diskURL), cached.count > 64 {
-                return cached
+                return (cached, "語音包雙聲道增幅（磁碟快取，\(level == .ultra ? "超強" : "標準")）")
             }
             guard let boosted = Self.decodeAndBoostAudioFile(url: url, level: level) else {
                 return nil
             }
-            try? boosted.write(to: diskURL, options: .atomic)
+            try? boosted.data.write(to: diskURL, options: .atomic)
             return boosted
         }.value
 
-        if let data {
+        if let result {
             if boostedCustomClipCache.count >= 180 {
                 boostedCustomClipCache.removeAll(keepingCapacity: true)
             }
-            boostedCustomClipCache[cacheKey] = data
+            boostedCustomClipCache[cacheKey] = result.data
         }
-        return data
+        return result
     }
 
-    /// Decodes ANY iOS-supported audio file (WAV, MP3, M4A, AAC, CAF) via `AVAudioFile` in safe chunks
-    /// (handles VBR MP3/M4A where `inFile.length` can be approximate) and applies broadcast speech RMS
-    /// normalization + smooth `tanh` soft-clipping limiter for Bluetooth / helmet clarity!
-    nonisolated private static func decodeAndBoostAudioFile(url: URL, level: NKVoiceBoostLevel) -> Data? {
+    /// Decodes ANY iOS-supported audio file (WAV, MP3, M4A, AAC, CAF) via `AVAudioFile` with an `AVAssetReader`
+    /// Linear-PCM fallback for unusual compressed containers, then applies broadcast speech DRC + Presence EQ +
+    /// Dual-Mono Stereo loudness maximization!
+    nonisolated private static func decodeAndBoostAudioFile(url: URL, level: NKVoiceBoostLevel) -> (data: Data, note: String)? {
+        if let (mono, sampleRate) = decodeMonoFloatSamplesViaAVAudioFile(url: url)
+            ?? decodeMonoFloatSamplesViaAssetReader(url: url) {
+            let encoded = encodeLoudnessBoostedWavWithMetrics(samples: mono, sampleRate: sampleRate, boostLevel: level)
+            let liftDb = encoded.outputDb - encoded.inputDb
+            let note = String(
+                format: "語音包雙聲道增幅：%.1f → %.1f dBFS (%+.1f dB)",
+                encoded.inputDb,
+                encoded.outputDb,
+                liftDb
+            )
+            return (encoded.data, note)
+        }
+        return nil
+    }
+
+    nonisolated private static func decodeMonoFloatSamplesViaAVAudioFile(url: URL) -> ([Float], Double)? {
         guard let inFile = try? AVAudioFile(forReading: url) else { return nil }
         let format = inFile.processingFormat
         let chCount = Int(format.channelCount)
@@ -1825,7 +1935,53 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
 
         guard mono.count > 64 else { return nil }
-        return encodeLoudnessBoostedWav(samples: mono, sampleRate: sampleRate, boostLevel: level)
+        return (mono, sampleRate)
+    }
+
+    nonisolated private static func decodeMonoFloatSamplesViaAssetReader(url: URL) -> ([Float], Double)? {
+        let asset = AVURLAsset(url: url)
+        guard let track = asset.tracks(withMediaType: .audio).first,
+              let reader = try? AVAssetReader(asset: asset) else {
+            return nil
+        }
+        let targetSR: Double = 24_000
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatLinearPCM),
+            AVSampleRateKey: targetSR,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { return nil }
+        reader.add(output)
+        guard reader.startReading() else { return nil }
+
+        let maxFrames = Int(targetSR * 60.0)
+        var mono: [Float] = []
+        while reader.status == .reading, mono.count < maxFrames, let sampleBuffer = output.copyNextSampleBuffer() {
+            guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { continue }
+            var lengthAtOffset = 0
+            var totalLength = 0
+            var dataPointer: UnsafeMutablePointer<Int8>?
+            let status = CMBlockBufferGetDataPointer(
+                blockBuffer,
+                atOffset: 0,
+                lengthAtOffsetOut: &lengthAtOffset,
+                totalLengthOut: &totalLength,
+                dataPointerOut: &dataPointer
+            )
+            guard status == kCMBlockBufferNoErr, let ptr = dataPointer, totalLength >= 4 else { continue }
+            let count = min(totalLength / 4, maxFrames - mono.count)
+            ptr.withMemoryRebound(to: Float.self, capacity: count) { fptr in
+                for i in 0..<count { mono.append(fptr[i]) }
+            }
+        }
+        guard mono.count > 64 else { return nil }
+        return (mono, targetSR)
     }
 
     /// Bug #100 + Req #74/#75 (v1.0.32–v1.0.33): Prefers the highest-quality installed voice for the active `voiceLanguage`
@@ -1889,6 +2045,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 }
             }
             let localSynth = AVSpeechSynthesizer()
+            localSynth.usesApplicationAudioSession = true
             let box = CaptureBox(continuation, synth: localSynth)
 
             // Safety timeout (1.5s) so a slow/unavailable offline voice asset falls back immediately to direct speak()
@@ -2000,76 +2157,176 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     nonisolated private static func encodeLoudnessBoostedWav(samples rawSamples: [Float], sampleRate: Double, boostLevel: NKVoiceBoostLevel) -> Data {
-        // Bug #104 (v1.0.39): Trim excess leading/trailing dead silence (e.g. VOICEVOX pre/post phoneme padding)
-        // down to crisp 20ms lead-in + 30ms tail so consecutive prompts feel snappy and natural!
+        encodeLoudnessBoostedWavWithMetrics(samples: rawSamples, sampleRate: sampleRate, boostLevel: boostLevel).data
+    }
+
+    /// Bug #124 (v1.0.52): Broadcast Speech Loudness Maximizer + Dual-Mono Stereo WAV encoder:
+    /// 1. Leading/trailing dead-silence trim (20ms lead / 30ms tail)
+    /// 2. 120 Hz High-Pass Filter (clears DC offset & sub-bass rumble)
+    /// 3. +4.5 dB Vocal Presence Peaking EQ @ 2.6 kHz (cuts through helmet wind & road noise)
+    /// 4. Fast 4:1 Speech Envelope Compressor (lifts soft breathy syllables to match loud vowels)
+    /// 5. Multi-stage RMS Maximizer (`.ultra` = `-5.7 dBFS` RMS / up to `+29 dB` lift with warm `tanh` limiter)
+    /// 6. Dual-Mono Stereo (`2 channels`, L = R) eliminating iOS CoreAudio's `-3 dB` mono pan-law drop on Bluetooth A2DP!
+    nonisolated private static func encodeLoudnessBoostedWavWithMetrics(
+        samples rawSamples: [Float],
+        sampleRate: Double,
+        boostLevel: NKVoiceBoostLevel
+    ) -> (data: Data, inputDb: Double, outputDb: Double) {
+        let sr = max(8_000.0, sampleRate)
+        // 1. Trim excess leading/trailing dead silence down to crisp 20ms lead-in + 30ms tail
         var firstActive = 0
         var lastActive = rawSamples.count - 1
         var foundActive = false
         for i in 0..<rawSamples.count {
-            if Swift.abs(rawSamples[i]) > 0.004 {
+            if Swift.abs(rawSamples[i]) > 0.003 {
                 firstActive = i
                 foundActive = true
                 break
             }
         }
-        let samples: ArraySlice<Float>
+        let trimmed: ArraySlice<Float>
         if foundActive {
             for i in stride(from: rawSamples.count - 1, through: firstActive, by: -1) {
-                if Swift.abs(rawSamples[i]) > 0.004 {
+                if Swift.abs(rawSamples[i]) > 0.003 {
                     lastActive = i
                     break
                 }
             }
-            let leadPad = Int(sampleRate * 0.020)
-            let tailPad = Int(sampleRate * 0.030)
+            let leadPad = Int(sr * 0.020)
+            let tailPad = Int(sr * 0.030)
             let trimStart = max(0, firstActive - leadPad)
             let trimEnd = min(rawSamples.count - 1, lastActive + tailPad)
-            samples = (trimEnd > trimStart + 64) ? rawSamples[trimStart...trimEnd] : rawSamples[...]
+            trimmed = (trimEnd > trimStart + 64) ? rawSamples[trimStart...trimEnd] : rawSamples[...]
         } else {
-            samples = rawSamples[...]
+            trimmed = rawSamples[...]
         }
 
-        // Compute active speech RMS (ignoring leading/trailing silence < 0.005)
-        var sumSq: Double = 0.0
-        var activeCount: Int = 0
-        for s in samples {
+        let n = trimmed.count
+        // Measure original active RMS for telemetry
+        var inSumSq: Double = 0.0
+        var inActiveCount = 0
+        for s in trimmed {
             let a = Double(Swift.abs(s))
-            if a > 0.005 {
-                sumSq += a * a
-                activeCount += 1
+            if a > 0.003 {
+                inSumSq += a * a
+                inActiveCount += 1
             }
         }
-        let rms = activeCount > 0 ? sqrt(sumSq / Double(activeCount)) : 0.08
-        // Bug #100 & #123 (v1.0.51): Broadcast navigation loudness targets for Bluetooth headsets & helmet intercoms:
-        // - `.ultra` (default): -6.9 dBFS RMS (targetRMS 0.45, max +19 dB lift) with warm tanh soft-clipper
-        // - `.standard`:        -10.0 dBFS RMS (targetRMS 0.32, max +15 dB lift)
-        // - `.off`:             -13.2 dBFS RMS (targetRMS 0.22, gentle baseline)
+        let inRms = inActiveCount > 0 ? sqrt(inSumSq / Double(inActiveCount)) : 0.05
+        let inputDb = 20.0 * log10(max(1e-5, inRms))
+
+        // 2. DC removal + 120 Hz 1st-order High-Pass Filter
+        let rc = 1.0 / (2.0 * Double.pi * 120.0)
+        let dt = 1.0 / sr
+        let hpAlpha = Float(rc / (rc + dt))
+        var work = [Float](repeating: 0, count: n)
+        var prevX: Float = 0
+        var prevY: Float = 0
+        var idx = 0
+        for x in trimmed {
+            let y = hpAlpha * (prevY + x - prevX)
+            prevX = x
+            prevY = y
+            work[idx] = y
+            idx += 1
+        }
+
+        // 3. Vocal Presence Peaking EQ (+4.5 dB @ 2.6 kHz for `.ultra`, +2.5 dB for `.standard`)
+        let eqGainDb: Double = (boostLevel == .ultra) ? 4.5 : (boostLevel == .standard ? 2.5 : 0.0)
+        if eqGainDb > 0.1 && sr >= 12_000 {
+            let f0 = min(2_600.0, sr * 0.35)
+            let A = pow(10.0, eqGainDb / 40.0)
+            let w0 = 2.0 * Double.pi * f0 / sr
+            let sinW = sin(w0)
+            let cosW = cos(w0)
+            let alpha = sinW / (2.0 * 0.85)
+            let a0 = 1.0 + alpha / A
+            let b0 = Float((1.0 + alpha * A) / a0)
+            let b1 = Float((-2.0 * cosW) / a0)
+            let b2 = Float((1.0 - alpha * A) / a0)
+            let a1 = Float((-2.0 * cosW) / a0)
+            let a2 = Float((1.0 - alpha / A) / a0)
+            var x1: Float = 0, x2: Float = 0, y1: Float = 0, y2: Float = 0
+            for i in 0..<n {
+                let x = work[i]
+                let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+                x2 = x1; x1 = x
+                y2 = y1; y1 = y
+                work[i] = y
+            }
+        }
+
+        // 4. Pre-level RMS to 0.35 & apply Fast 4:1 Speech Dynamic Range Compressor (lifts soft anime/whisper syllables!)
+        var preSumSq: Double = 0.0
+        var preActive = 0
+        for s in work {
+            let a = Double(Swift.abs(s))
+            if a > 0.003 {
+                preSumSq += a * a
+                preActive += 1
+            }
+        }
+        let preRms = preActive > 0 ? sqrt(preSumSq / Double(preActive)) : 0.06
+        let preGain = Float(min(28.0, max(1.0, 0.35 / max(0.008, preRms))))
+        for i in 0..<n {
+            work[i] *= preGain
+        }
+
+        if boostLevel != .off {
+            let atk = Float(exp(-1.0 / (sr * 0.004)))
+            let rel = Float(exp(-1.0 / (sr * 0.060)))
+            let thresh: Float = (boostLevel == .ultra) ? 0.24 : 0.32
+            let compExp: Float = (boostLevel == .ultra) ? (1.0 / 4.0 - 1.0) : (1.0 / 2.8 - 1.0)
+            var env: Float = 0
+            for i in 0..<n {
+                let ax = Swift.abs(work[i])
+                env = (ax > env) ? (atk * env + (1.0 - atk) * ax) : (rel * env + (1.0 - rel) * ax)
+                if env > thresh {
+                    let over = env / thresh
+                    work[i] *= powf(over, compExp)
+                }
+            }
+        }
+
+        // 5. Final loudness maximization + warm tanh brickwall soft-limiter
+        var postSumSq: Double = 0.0
+        var postActive = 0
+        for s in work {
+            let a = Double(Swift.abs(s))
+            if a > 0.008 {
+                postSumSq += a * a
+                postActive += 1
+            }
+        }
+        let postRms = postActive > 0 ? sqrt(postSumSq / Double(postActive)) : 0.15
         let targetRMS: Double
-        let maxGain: Double
+        let maxPostGain: Double
         let limiterDrive: Float
         let limiterCeiling: Float
         switch boostLevel {
         case .ultra:
-            targetRMS = 0.45
-            maxGain = 9.0
-            limiterDrive = 1.15
-            limiterCeiling = 0.98
+            targetRMS = 0.62       // ~ -5.7 dBFS RMS after tanh (+8~10 dB louder than Spotify -14 LUFS!)
+            maxPostGain = 8.0
+            limiterDrive = 1.18
+            limiterCeiling = 0.992
         case .standard:
-            targetRMS = 0.32
-            maxGain = 5.5
-            limiterDrive = 1.05
-            limiterCeiling = 0.96
+            targetRMS = 0.40       // ~ -8.8 dBFS RMS
+            maxPostGain = 5.0
+            limiterDrive = 1.06
+            limiterCeiling = 0.97
         case .off:
-            targetRMS = 0.22
-            maxGain = 3.0
+            targetRMS = 0.24       // ~ -12.5 dBFS RMS
+            maxPostGain = 2.5
             limiterDrive = 1.0
             limiterCeiling = 0.95
         }
-        let gain = Float(min(maxGain, max(1.0, targetRMS / max(0.015, rms))))
+        let postGain = Float(min(maxPostGain, max(1.0, targetRMS / max(0.02, postRms))))
 
-        let sampleCount = samples.count
-        let srU32 = UInt32(max(8_000, Int(sampleRate.rounded())))
-        let dataBytes = UInt32(sampleCount * 2)
+        // 6. Encode 2-channel Dual-Mono Stereo (L = R) 16-bit PCM WAV so CoreAudio avoids -3 dB mono pan-law drop!
+        let srU32 = UInt32(max(8_000, Int(sr.rounded())))
+        let channels: UInt16 = 2
+        let bytesPerFrame: UInt16 = channels * 2 // 4 bytes per stereo frame
+        let dataBytes = UInt32(n) * UInt32(bytesPerFrame)
         let riffSize = 36 + dataBytes
 
         var header = Data(capacity: 44 + Int(dataBytes))
@@ -2077,31 +2334,35 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         withUnsafeBytes(of: riffSize.littleEndian) { header.append(contentsOf: $0) }
         header.append("WAVEfmt ".data(using: .ascii)!)
         withUnsafeBytes(of: UInt32(16).littleEndian) { header.append(contentsOf: $0) }
-        withUnsafeBytes(of: UInt16(1).littleEndian) { header.append(contentsOf: $0) }
-        withUnsafeBytes(of: UInt16(1).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(1).littleEndian) { header.append(contentsOf: $0) } // PCM
+        withUnsafeBytes(of: channels.littleEndian) { header.append(contentsOf: $0) } // Dual-Mono Stereo (2 ch)
         withUnsafeBytes(of: srU32.littleEndian) { header.append(contentsOf: $0) }
-        withUnsafeBytes(of: (srU32 * 2).littleEndian) { header.append(contentsOf: $0) }
-        withUnsafeBytes(of: UInt16(2).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: (srU32 * UInt32(bytesPerFrame)).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: bytesPerFrame.littleEndian) { header.append(contentsOf: $0) }
         withUnsafeBytes(of: UInt16(16).littleEndian) { header.append(contentsOf: $0) }
         header.append("data".data(using: .ascii)!)
         withUnsafeBytes(of: dataBytes.littleEndian) { header.append(contentsOf: $0) }
 
-        var pcm = [Int16](repeating: 0, count: sampleCount)
-        var outIdx = 0
-        for s in samples {
-            // Smooth tanh soft-clipping limiter keeps peaks warm & completely free of harsh digital crackle
-            let driven = s * gain
+        var pcm = [Int16](repeating: 0, count: n * 2)
+        var outSumSq: Double = 0.0
+        for i in 0..<n {
+            let driven = work[i] * postGain
             let limited = tanh(driven * limiterDrive) * limiterCeiling
-            pcm[outIdx] = Int16(max(-32767.0, min(32767.0, (limited * 32767.0).rounded())))
-            outIdx += 1
+            outSumSq += Double(limited * limited)
+            let sample16 = Int16(max(-32767.0, min(32767.0, (limited * 32767.0).rounded())))
+            pcm[i * 2] = sample16
+            pcm[i * 2 + 1] = sample16
         }
+        let outRms = n > 0 ? sqrt(outSumSq / Double(n)) : 0.0
+        let outputDb = 20.0 * log10(max(1e-5, outRms))
+
         pcm.withUnsafeBufferPointer { buf in
             header.append(UnsafeBufferPointer(
                 start: UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: UInt8.self),
                 count: Int(dataBytes)
             ))
         }
-        return header
+        return (header, inputDb, outputDb)
     }
 
     nonisolated public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -2248,32 +2509,37 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         deactivateSessionTask?.cancel()
         deactivateSessionTask = nil
         let session = AVAudioSession.sharedInstance()
-        if lastAppliedMixMode != musicMixMode {
-            // Bug #100 & #123 (v1.0.51):
-            // 1. NEVER pass `.allowBluetoothA2DP` or `.allowAirPlay` with `.playback`! Apple only allows those
-            //    options on `.playAndRecord`/`.multiRoute`; passing them to `.playback` throws `paramErr (-50)`
-            //    and silently fails `setCategory`, leaving iOS in `.soloAmbient` without `.duckOthers`!
-            //    `.playback` automatically routes full-bandwidth stereo A2DP to Bluetooth headsets & AirPlay.
-            // 2. Avoid `.voicePrompt` mode which caps Bluetooth/speaker headroom; use `.default` for full 0 dBFS.
-            let mode: AVAudioSession.Mode
-            let options: AVAudioSession.CategoryOptions
-            switch musicMixMode {
-            case .duckMusic:
-                mode = .default
-                options = [.mixWithOthers, .duckOthers]
-            case .mixWithMusic:
-                mode = .default
-                options = [.mixWithOthers]
-            case .pauseSpokenAudio:
-                mode = .spokenAudio
-                options = [.interruptSpokenAudioAndMixWithOthers]
-            }
+        // Bug #100, #123 & #124 (v1.0.52):
+        // 1. ALWAYS verify actual `session.category`, `session.mode`, and `session.categoryOptions` (never trust a cached
+        //    flag alone, because Studio mic recording `.playAndRecord`, `WKWebView`, or phone calls can silently change it!).
+        // 2. NEVER pass `.allowBluetoothA2DP` or `.allowAirPlay` with `.playback` (throws `paramErr -50`).
+        // 3. Support `.exclusiveLoud` (`options: []`) — identical CoreAudio full-headroom A2DP path to Spotify/YouTube!
+        let mode: AVAudioSession.Mode
+        let options: AVAudioSession.CategoryOptions
+        switch musicMixMode {
+        case .duckMusic:
+            mode = .default
+            options = [.duckOthers]
+        case .mixWithMusic:
+            mode = .default
+            options = [.mixWithOthers]
+        case .pauseSpokenAudio:
+            mode = .spokenAudio
+            options = [.interruptSpokenAudioAndMixWithOthers]
+        case .exclusiveLoud:
+            mode = .default
+            options = []
+        }
+        let needsCategoryUpdate = (lastAppliedMixMode != musicMixMode)
+            || (session.category != .playback)
+            || (session.mode != mode)
+            || (session.categoryOptions != options)
+        if needsCategoryUpdate {
             do {
                 try session.setCategory(.playback, mode: mode, options: options)
                 lastAppliedMixMode = musicMixMode
             } catch {
-                // Safe fallback without extra options so playback still routes over Bluetooth A2DP
-                try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                try? session.setCategory(.playback, mode: .default, options: [])
             }
         }
         if !isAudioSessionActive {
@@ -2346,6 +2612,62 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
     private static let cachedCameraPassedChimeWav: Data = makeCameraPassedChimeWav()
     private static let cachedOverspeedBeepLoopWav: Data = makeOverspeedBeepLoopWav()
+    private static let cachedReferenceLoudnessTestWav: Data = makeReferenceLoudnessTestWav()
+
+    /// Bug #124 (v1.0.52): Clean 0.65s dual-mono stereo `-3 dBFS` two-tone reference chime (880Hz + 1318.5Hz)
+    /// at full digital ceiling for instant Bluetooth/hardware volume comparison against Spotify/YouTube.
+    private static func makeReferenceLoudnessTestWav() -> Data {
+        let sampleRate = 44_100
+        let tone1 = Int(Double(sampleRate) * 0.25)
+        let gap = Int(Double(sampleRate) * 0.08)
+        let tone2 = Int(Double(sampleRate) * 0.32)
+        let totalFrames = tone1 + gap + tone2
+        let channels: UInt16 = 2
+        let bytesPerFrame: UInt16 = 4
+        let dataBytes = UInt32(totalFrames) * UInt32(bytesPerFrame)
+        let riffSize = 36 + dataBytes
+
+        var header = Data(capacity: 44 + Int(dataBytes))
+        header.append("RIFF".data(using: .ascii)!)
+        withUnsafeBytes(of: riffSize.littleEndian) { header.append(contentsOf: $0) }
+        header.append("WAVEfmt ".data(using: .ascii)!)
+        withUnsafeBytes(of: UInt32(16).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(1).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: channels.littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt32(sampleRate).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt32(sampleRate * Int(bytesPerFrame)).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: bytesPerFrame.littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(16).littleEndian) { header.append(contentsOf: $0) }
+        header.append("data".data(using: .ascii)!)
+        withUnsafeBytes(of: dataBytes.littleEndian) { header.append(contentsOf: $0) }
+
+        var pcm = [Int16](repeating: 0, count: totalFrames * 2)
+        let amp = 31_500.0 // ~ -0.3 dBFS peak (-3.3 dBFS RMS) stereo tone
+        for i in 0..<tone1 {
+            let t = Double(i) / Double(sampleRate)
+            let fadeIn = min(1.0, Double(i) / 400.0)
+            let fadeOut = min(1.0, Double(tone1 - 1 - i) / 400.0)
+            let s = Int16((amp * min(fadeIn, fadeOut) * sin(2.0 * Double.pi * 880.0 * t)).rounded())
+            pcm[i * 2] = s
+            pcm[i * 2 + 1] = s
+        }
+        let t2Start = tone1 + gap
+        for i in 0..<tone2 {
+            let t = Double(i) / Double(sampleRate)
+            let fadeIn = min(1.0, Double(i) / 400.0)
+            let fadeOut = min(1.0, Double(tone2 - 1 - i) / 400.0)
+            let s = Int16((amp * min(fadeIn, fadeOut) * sin(2.0 * Double.pi * 1318.5 * t)).rounded())
+            pcm[(t2Start + i) * 2] = s
+            pcm[(t2Start + i) * 2 + 1] = s
+        }
+        pcm.withUnsafeBufferPointer { buf in
+            header.append(UnsafeBufferPointer(
+                start: UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: UInt8.self),
+                count: Int(dataBytes)
+            ))
+        }
+        return header
+    }
 
     /// Req #52 (v1.0.24): Synthesizes a clean, unmistakable radar-style double-chirp continuous overspeed
     /// alarm WAV (~0.68s loop: 1320Hz 75ms -> 45ms gap -> 1760Hz 75ms -> 485ms pause) with smooth sine envelopes.

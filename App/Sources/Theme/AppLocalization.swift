@@ -706,12 +706,14 @@ public extension NKNavigationMusicMixMode {
             case .duckMusic: return "Duck Music"
             case .mixWithMusic: return "Mix with Music"
             case .pauseSpokenAudio: return "Pause Spoken Audio"
+            case .exclusiveLoud: return "Exclusive Max Volume (No Mix)"
             }
         case .japanese:
             switch self {
             case .duckMusic: return "音楽の音量を下げる"
             case .mixWithMusic: return "音楽と同時再生"
             case .pauseSpokenAudio: return "番組・音声を一時停止"
+            case .exclusiveLoud: return "最大音量・単独再生（非ミックス）"
             }
         }
     }
@@ -727,6 +729,8 @@ public extension NKNavigationMusicMixMode {
                 return "Keeps music volume steady without ducking during prompts."
             case .pauseSpokenAudio:
                 return "Pauses podcasts or audiobooks while speaking prompts; music continues playing."
+            case .exclusiveLoud:
+                return "Uses exclusive full-headroom A2DP playback (like YouTube/Spotify) without mixing — pick this if Bluetooth volume drops while mixing."
             }
         case .japanese:
             switch self {
@@ -736,6 +740,8 @@ public extension NKNavigationMusicMixMode {
                 return "案内中もBGM音量を下げずにそのまま同時再生します。"
             case .pauseSpokenAudio:
                 return "案内中はポッドキャストやオーディオブックを一時停止します（音楽は継続）。"
+            case .exclusiveLoud:
+                return "YouTube/Spotifyと同じ単独A2DP出力で最大音量を確保します（Bluetoothが小さい場合に推奨）。"
             }
         }
     }

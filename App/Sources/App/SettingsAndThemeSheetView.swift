@@ -175,8 +175,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.51"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "53"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.52"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "54"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -687,12 +687,50 @@ private struct VoiceSettingsContainerView: View {
                         .frame(maxWidth: 185)
                     }
                     Text(theme.tr(
-                        "同步對自訂語音包（WAV/MP3/M4A）、VOICEVOX 與系統語音套用廣播級增益＋防破音，藍牙耳機與安全帽內一樣清晰宏亮。",
-                        "Applies broadcast gain + soft limiter to custom audio packs, VOICEVOX, and TTS for loud clarity on Bluetooth headsets.",
-                        "録音パック・VOICEVOX・標準TTSすべてに音量ブーストと音割れ防止を適用し、Bluetoothイヤホンでもはっきり聞こえます。"
+                        "同步對自訂語音包（WAV/MP3/M4A）、VOICEVOX 與系統語音套用人聲壓縮＋2.6kHz 清晰等化＋雙聲道滿載增益，最高提升 +29 dB。",
+                        "Applies speech compressor, 2.6kHz vocal presence EQ, and dual-mono stereo boost (up to +29 dB) to custom packs, VOICEVOX, and TTS.",
+                        "録音パック・VOICEVOX・標準TTSすべてに音声コンプレッサー＋2.6kHz補正＋ステレオ最大ブースト（最大+29dB）を適用します。"
                     ))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button {
+                            audio.previewActiveVoiceSample()
+                        } label: {
+                            Label(
+                                theme.tr("測試語音包音量", "Test Voice", "音声テスト"),
+                                systemImage: "play.circle.fill"
+                            )
+                            .font(.caption.bold())
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color.orange)
+
+                        Button {
+                            audio.playLoudnessReferenceTone()
+                        } label: {
+                            Label(
+                                theme.tr("滿載參考音", "Max Ref Tone", "最大基準音"),
+                                systemImage: "waveform.circle"
+                            )
+                            .font(.caption.bold())
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    if !audio.lastAudioDiagnosticsSummary.isEmpty {
+                        Text(audio.lastAudioDiagnosticsSummary)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
+                .onAppear {
+                    audio.refreshAudioDiagnostics(note: nil)
                 }
                 Toggle(isOn: $audio.enableEasterEggVoices) {
                     VStack(alignment: .leading, spacing: 2) {
