@@ -175,8 +175,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.52"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "54"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.53"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "55"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -671,6 +671,23 @@ private struct VoiceSettingsContainerView: View {
                     Text(audio.musicMixMode.localizedDescription(theme.appLanguage))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                }
+
+                Toggle(isOn: $audio.useMediaVolumeChannel) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label(
+                            theme.tr("使用媒體音量播報導航語音", "Use Media Volume Channel", "メディア音量で案内を再生"),
+                            systemImage: "music.note.list"
+                        )
+                        .font(.subheadline)
+                        Text(theme.tr(
+                            "預設關閉（走 iOS 導航提示通道 VoicePrompt，播報時可獨立調整導航音量不影響音樂音量）。若部分車機／藍牙在巡航時不出聲，可開啟改走媒體通道。",
+                            "Off by default (uses iOS VoicePrompt guidance channel for independent navigation volume). Enable if a car stereo mutes prompts when idle.",
+                            "標準オフ（iOSの音声案内専用チャンネルを使用し、音楽と独立して音量を調整可能）。一部車載機で鳴らない場合のみオンにしてください。"
+                        ))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 6) {

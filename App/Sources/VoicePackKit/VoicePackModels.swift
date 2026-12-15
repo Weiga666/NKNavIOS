@@ -235,6 +235,16 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         didSet { UserDefaults.standard.set(bluetoothLeadInSilenceMs, forKey: "nknav.voice.btLeadInMs") }
     }
     /// Bug #50 Fix: User-configurable background music mix behavior & uniform navigation voice volume.
+    /// Req #98 (v1.0.53): When `false` (default), routes navigation audio through Apple's dedicated
+    /// `AVAudioSession.Mode.voicePrompt` guidance bus so navigation prompt volume can be adjusted independently
+    /// from music/media volume (matching NaviKing / Apple Maps / Google Maps). When `true`, forces standard
+    /// media playback mode (`Mode.default`) for car head units that mute `.voicePrompt` when idle.
+    public var useMediaVolumeChannel: Bool {
+        didSet {
+            UserDefaults.standard.set(useMediaVolumeChannel, forKey: "nknav.voice.useMediaVolumeChannel")
+            lastAppliedMixMode = nil
+        }
+    }
     public var musicMixMode: NKNavigationMusicMixMode {
         didSet {
             UserDefaults.standard.set(musicMixMode.rawValue, forKey: "nknav.voice.musicMixMode")
@@ -354,6 +364,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public override init() {
         let savedMs = UserDefaults.standard.object(forKey: "nknav.voice.btLeadInMs") as? Int
         self.bluetoothLeadInSilenceMs = savedMs ?? 220
+        self.useMediaVolumeChannel = UserDefaults.standard.object(forKey: "nknav.voice.useMediaVolumeChannel") as? Bool ?? false
         self.musicMixMode = UserDefaults.standard.string(forKey: "nknav.voice.musicMixMode")
             .flatMap(NKNavigationMusicMixMode.init(rawValue:)) ?? .duckMusic
         let savedVol = UserDefaults.standard.object(forKey: "nknav.voice.volume") as? Double
@@ -508,6 +519,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public func reloadFromUserDefaults() {
         let savedMs = UserDefaults.standard.object(forKey: "nknav.voice.btLeadInMs") as? Int
         self.bluetoothLeadInSilenceMs = savedMs ?? 220
+        self.useMediaVolumeChannel = UserDefaults.standard.object(forKey: "nknav.voice.useMediaVolumeChannel") as? Bool ?? false
         self.musicMixMode = UserDefaults.standard.string(forKey: "nknav.voice.musicMixMode")
             .flatMap(NKNavigationMusicMixMode.init(rawValue:)) ?? .duckMusic
         let savedVol = UserDefaults.standard.object(forKey: "nknav.voice.volume") as? Double
@@ -2509,25 +2521,23 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         deactivateSessionTask?.cancel()
         deactivateSessionTask = nil
         let session = AVAudioSession.sharedInstance()
-        // Bug #100, #123 & #124 (v1.0.52):
-        // 1. ALWAYS verify actual `session.category`, `session.mode`, and `session.categoryOptions` (never trust a cached
-        //    flag alone, because Studio mic recording `.playAndRecord`, `WKWebView`, or phone calls can silently change it!).
-        // 2. NEVER pass `.allowBluetoothA2DP` or `.allowAirPlay` with `.playback` (throws `paramErr -50`).
-        // 3. Support `.exclusiveLoud` (`options: []`) — identical CoreAudio full-headroom A2DP path to Spotify/YouTube!
-        let mode: AVAudioSession.Mode
+        // Bug #100, #123, #124 & Req #98 (v1.0.53):
+        // 1. Default (`useMediaVolumeChannel == false`): Use Apple's dedicated `AVAudioSession.Mode.voicePrompt`
+        //    navigation guidance channel so prompt volume can be adjusted independently without altering media volume!
+        // 2. Optional (`useMediaVolumeChannel == true`): Use `AVAudioSession.Mode.default` (standard media bus)
+        //    for car stereos / Bluetooth receivers that suppress `.voicePrompt` outside active CarPlay guidance.
+        // 3. ALWAYS verify live `session.category`, `session.mode`, and `session.categoryOptions` on every playback,
+        //    and NEVER pass `.allowBluetoothA2DP`/`.allowAirPlay` with `.playback` (throws `paramErr -50`).
+        let mode: AVAudioSession.Mode = useMediaVolumeChannel ? .default : .voicePrompt
         let options: AVAudioSession.CategoryOptions
         switch musicMixMode {
         case .duckMusic:
-            mode = .default
             options = [.duckOthers]
         case .mixWithMusic:
-            mode = .default
             options = [.mixWithOthers]
         case .pauseSpokenAudio:
-            mode = .spokenAudio
-            options = [.interruptSpokenAudioAndMixWithOthers]
+            options = [.interruptSpokenAudioAndMixWithOthers, .duckOthers]
         case .exclusiveLoud:
-            mode = .default
             options = []
         }
         let needsCategoryUpdate = (lastAppliedMixMode != musicMixMode)
@@ -2539,7 +2549,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 try session.setCategory(.playback, mode: mode, options: options)
                 lastAppliedMixMode = musicMixMode
             } catch {
-                try? session.setCategory(.playback, mode: .default, options: [])
+                try? session.setCategory(.playback, mode: .default, options: options)
             }
         }
         if !isAudioSessionActive {
