@@ -677,4 +677,64 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             "左折です"
         )
     }
+
+    /// Bug #121 / Req #95 (v1.0.49 — Option A): Dense consecutive traffic lights 50m apart must NEVER prematurely
+    /// announce "在紅綠燈左轉" before clearing the intervening light!
+    func testDenseTrafficLights50mApartAntiEarlyTurn() {
+        // Scenario 1: 3 lights 50m apart (L1 at 100m, L2 at 50m, target L3 at 0m), 40 km/h
+        do {
+            let target = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: 900002, actionText: "左轉")
+            var eng = NavVoiceGuidanceEngine(steps: [target])
+            eng.updateSmoothedSpeed(speedKmh: 40.0, timestamp: 1.0)
+            // Initial P4 at 600m
+            _ = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 600 }, currentRouteStepIndex: 1) { _ in
+                NKSignalAheadContext(countAhead: 3, distToFirstLightMeters: 500, spacingBetweenLastTwoLightsMeters: 50)
+            }
+            // P3 at 300m: 3 lights ahead -> standard distance preview (not dual-signal yet)
+            let p3 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 300 }, currentRouteStepIndex: 1) { _ in
+                NKSignalAheadContext(countAhead: 3, distToFirstLightMeters: 200, spacingBetweenLastTwoLightsMeters: 50)
+            }
+            XCTAssertEqual(p3?.priority, .p3Preview)
+            XCTAssertEqual(p3?.renderedDefaultText, "300 公尺後，在紅綠燈左轉")
+
+            // P2 at 78m (past L1, 28m BEFORE L2, 78m to target L3): must say dual-signal instead of bare "在紅綠燈左轉"!
+            let p2 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 78 }, currentRouteStepIndex: 1) { _ in
+                NKSignalAheadContext(countAhead: 2, distToFirstLightMeters: 28, spacingBetweenLastTwoLightsMeters: 50)
+            }
+            XCTAssertEqual(p2?.priority, .p2PreManeuver)
+            XCTAssertEqual(p2?.renderedDefaultText, "過下個紅綠燈後，在第二個紅綠燈左轉")
+            XCTAssertEqual(eng.state, .waitComplete)
+        }
+
+        // Scenario 2: 2 lights 50m apart (L1 at 50m, target L2 at 0m), 40 km/h
+        do {
+            let target = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: 900002, actionText: "左轉")
+            var eng = NavVoiceGuidanceEngine(steps: [target])
+            eng.updateSmoothedSpeed(speedKmh: 40.0, timestamp: 1.0)
+            _ = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 600 }, currentRouteStepIndex: 1) { _ in
+                NKSignalAheadContext(countAhead: 2, distToFirstLightMeters: 550, spacingBetweenLastTwoLightsMeters: 50)
+            }
+            // P3 at 300m: already announces dual-signal!
+            let p3 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 300 }, currentRouteStepIndex: 1) { _ in
+                NKSignalAheadContext(countAhead: 2, distToFirstLightMeters: 250, spacingBetweenLastTwoLightsMeters: 50)
+            }
+            XCTAssertEqual(p3?.priority, .p3Preview)
+            XCTAssertEqual(p3?.renderedDefaultText, "過下個紅綠燈後，在第二個紅綠燈左轉")
+
+            // At 78m (28m BEFORE L1): must HOLD P2 instead of prematurely saying "在紅綠燈左轉"!
+            let held = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 78 }, currentRouteStepIndex: 1) { _ in
+                NKSignalAheadContext(countAhead: 2, distToFirstLightMeters: 28, spacingBetweenLastTwoLightsMeters: 50)
+            }
+            XCTAssertNil(held)
+            XCTAssertEqual(eng.state, .preManeuver)
+
+            // At 48m (just PASSED L1, countAhead == 1): immediately speaks crisp "在紅綠燈左轉"!
+            let p2 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 48 }, currentRouteStepIndex: 1) { _ in
+                NKSignalAheadContext(countAhead: 1, distToFirstLightMeters: 48, spacingBetweenLastTwoLightsMeters: 9999)
+            }
+            XCTAssertEqual(p2?.priority, .p2PreManeuver)
+            XCTAssertEqual(p2?.renderedDefaultText, "在紅綠燈左轉")
+            XCTAssertEqual(eng.state, .waitComplete)
+        }
+    }
 }

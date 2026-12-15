@@ -91,6 +91,7 @@ public struct NKVoiceGuidanceStep: Sendable, Equatable {
 
     // Irreversible monotonic flags (only reset upon route creation / reroute)
     public var previewAnnounced: Bool = false
+    public var dualSignalPreAnnounced: Bool = false
     public var preAnnounced: Bool = false
     public var postAnnounced: Bool = false
 
@@ -434,6 +435,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         sigCtx.countAhead == 2 &&
                         sigCtx.spacingBetweenLastTwoLightsMeters <= 240.0 &&
                         sigCtx.distToFirstLightMeters >= 35.0
+                    if nearPrevSignal {
+                        steps[activeIndex].dualSignalPreAnnounced = true
+                    }
                     let directSignalBecauseTooCloseToFirst = step.atSignal &&
                         sigCtx.countAhead == 2 &&
                         sigCtx.distToFirstLightMeters < 35.0
@@ -472,10 +476,10 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     ? min(260.0, max(130.0, dPreVal * 1.6))
                     : dPreVal
                 if rem <= effectivePreTrigger {
-                    steps[activeIndex].previewAnnounced = true
-                    steps[activeIndex].preAnnounced = true
-                    state = .waitComplete
                     if step.isDestination {
+                        steps[activeIndex].previewAnnounced = true
+                        steps[activeIndex].preAnnounced = true
+                        state = .waitComplete
                         if rem <= Self.arrivalTriggerRadiusMeters {
                             steps[activeIndex].postAnnounced = true
                             state = .arrived
@@ -488,6 +492,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         let prio: NKVoicePriority = (rem < dCloseVal) ? .p1Arrival : .p2PreManeuver
                         return NKVoiceGuidanceEmission(priority: prio, tokens: tokens)
                     } else if step.isStraightLaneKeep {
+                        steps[activeIndex].previewAnnounced = true
+                        steps[activeIndex].preAnnounced = true
+                        state = .waitComplete
                         let tokens = Self.buildPreAnnouncement(
                             step: step,
                             nextStep: nil,
@@ -497,6 +504,41 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         )
                         return NKVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
                     } else {
+                        // Bug #121 / Req #95 (v1.0.49 — Option A): Dense traffic-light anti-early-turn guard!
+                        // When consecutive signals are closer than D_pre(v) (e.g. 3 signals 50m apart), never prematurely
+                        // say "在紅綠燈左轉" BEFORE clearing the intervening traffic light!
+                        if step.atSignal && rem > 22.0 {
+                            let sigCtx = signalContextForStep(step)
+                            if sigCtx.countAhead >= 2 {
+                                if sigCtx.countAhead == 2 &&
+                                   !steps[activeIndex].dualSignalPreAnnounced &&
+                                   sigCtx.distToFirstLightMeters >= 20.0 {
+                                    // P3 didn't use dual-signal wording (e.g. 3 lights were ahead at 300m) ->
+                                    // emit clear "過下個紅綠燈後，在第二個紅綠燈..." at P2 and finish!
+                                    steps[activeIndex].previewAnnounced = true
+                                    steps[activeIndex].dualSignalPreAnnounced = true
+                                    steps[activeIndex].preAnnounced = true
+                                    state = .waitComplete
+                                    let tokens = Self.buildPreviewAnnouncement(
+                                        step: step,
+                                        nextStep: nextStep,
+                                        remainingMeters: rem,
+                                        nearPreviousSignal: true,
+                                        dCloseMeters: dChainCloseVal,
+                                        depth: 0,
+                                        language: language
+                                    )
+                                    return NKVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
+                                }
+                                // Otherwise (P3 already announced dual-signal, or < 20m to intervening light, or >= 3 lights):
+                                // hold P2 until the vehicle passes the intervening light (`countAhead <= 1`)!
+                                return nil
+                            }
+                        }
+
+                        steps[activeIndex].previewAnnounced = true
+                        steps[activeIndex].preAnnounced = true
+                        state = .waitComplete
                         let tokens = Self.buildPreAnnouncement(
                             step: step,
                             nextStep: nextStep,
@@ -601,10 +643,28 @@ public struct NavVoiceGuidanceEngine: Sendable {
         }
 
         // Band 1b: Next maneuver very close (`rem < D_postClose(v)`) -> immediate P2, no redundant preview!
+        // Bug #121 (v1.0.49): If 2 signals are still ahead on a short block (e.g. 50m + 50m), use dual-signal wording!
         if !step.isDestination && rem < dPostCloseVal {
             steps[activeIndex].previewAnnounced = true
             steps[activeIndex].preAnnounced = true
             state = .waitComplete
+            let sigCtx = signalContextForStep(step)
+            if step.atSignal &&
+               sigCtx.countAhead == 2 &&
+               sigCtx.spacingBetweenLastTwoLightsMeters <= 240.0 &&
+               sigCtx.distToFirstLightMeters >= 20.0 {
+                steps[activeIndex].dualSignalPreAnnounced = true
+                let tokens = Self.buildPreviewAnnouncement(
+                    step: step,
+                    nextStep: nextStep,
+                    remainingMeters: rem,
+                    nearPreviousSignal: true,
+                    dCloseMeters: dChainCloseVal,
+                    depth: 0,
+                    language: language
+                )
+                return NKVoiceGuidanceEmission(priority: .p2PreManeuver, tokens: tokens)
+            }
             let tokens = Self.buildPreAnnouncement(
                 step: step,
                 nextStep: nextStep,
@@ -626,6 +686,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
                 sigCtx.countAhead == 2 &&
                 sigCtx.spacingBetweenLastTwoLightsMeters <= 240.0 &&
                 sigCtx.distToFirstLightMeters >= 35.0
+            if nearPrevSignal {
+                steps[activeIndex].dualSignalPreAnnounced = true
+            }
             let tokens = Self.buildPreviewAnnouncement(
                 step: step,
                 nextStep: nextStep,
