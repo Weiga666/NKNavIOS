@@ -270,6 +270,7 @@ struct RoadSnapResult {
     std::string nearby_doorplate;     // Item #5: Nearest real doorplate from addr.dbz net2hn (e.g. "112號")
     uint8_t speed_limit_kmh = 0;
     bool is_elevated = false;
+    bool is_ramp = false; // Bug #128 (v1.0.55): Ground-level on/off ramp flag so surface <-> ramp barriers match elevated barriers
     bool is_tunnel = false;
     bool has_parallel_elevated_or_surface = false; // Triggers Smart Liquid Glass [高架 ⇅ 平面] capsule!
     bool is_wrong_way = false; // Bug #25: True only if fallback snapped to an opposite-direction one-way carriageway
@@ -422,6 +423,12 @@ public:
 
     // Bug #17 Fix: Check whether two links are identical, share a node, or connect through a short <=45m intersection link
     bool areLinksTopologicallyConnected(uint32_t link_a, uint32_t link_b) const noexcept;
+
+    // Bug #128 (v1.0.55): Directed forward connectivity (prev_head -> next_tail, or 1-hop legally drivable <=45m forward link).
+    // Prevents diverging fork siblings sharing only the behind-you tail node (e.g. surface road vs adjacent on-ramp)
+    // from receiving fake topological continuity or active-route magnetism!
+    bool areLinksForwardConnected(uint32_t prev_link_id, bool prev_forward_se,
+                                  uint32_t next_link_id, bool next_forward_se) const noexcept;
 
     // Spatial road snapping with polyline curve projection, heading disambiguation, HMM hysteresis & layer lock (DEF-01 & Bug #17)
     std::optional<RoadSnapResult> snapToRoad(double x_m, double y_m,

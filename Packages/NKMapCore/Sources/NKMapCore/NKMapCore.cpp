@@ -173,6 +173,7 @@ RoadSnapResult NKMapContext::snapLocationWithContext(
             const uint8_t max_spd = lnk.speed_se > lnk.speed_es ? lnk.speed_se : lnk.speed_es;
             res.speed_limit_kmh = dir_spd > 0 ? dir_spd : max_spd;
             res.is_elevated = lnk.isElevated();
+            res.is_ramp = lnk.isRamp();
             res.is_tunnel = lnk.isTunnel();
 
             // Item #5 + Bug #70 Fix: Distinguish Expressway (frc==1 快速道路) vs Urban Viaduct (frc>=2 && elevated 高架道路)
@@ -273,6 +274,11 @@ RoadSnapResult NKMapContext::snapLocationWithContext(
 
 bool NKMapContext::areLinksConnected(uint32_t link_a, uint32_t link_b) const noexcept {
     return impl_->network.areLinksTopologicallyConnected(link_a, link_b);
+}
+
+bool NKMapContext::areLinksForwardConnected(uint32_t prev_link_id, bool prev_forward_se,
+                                            uint32_t next_link_id, bool next_forward_se) const noexcept {
+    return impl_->network.areLinksForwardConnected(prev_link_id, prev_forward_se, next_link_id, next_forward_se);
 }
 
 std::vector<ParallelRoadOption> NKMapContext::collectParallelRoadOptions(

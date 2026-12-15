@@ -76,6 +76,8 @@ public:
                                            const LinkIdVector& active_route_links) const;
 
     bool areLinksConnected(uint32_t link_a, uint32_t link_b) const noexcept;
+    bool areLinksForwardConnected(uint32_t prev_link_id, bool prev_forward_se,
+                                  uint32_t next_link_id, bool next_forward_se) const noexcept;
 
     std::vector<ParallelRoadOption> collectParallelRoadOptions(Wgs84Coord pos,
                                                                VehicleType vehicle,

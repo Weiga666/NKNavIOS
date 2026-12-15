@@ -862,8 +862,13 @@ public final class NavSessionController {
                 pendingSwitchCount = 0
                 effectiveSnap = candidate
             } else if sample.speedKmh < 2.5 && !isSimulating {
-                // Bug #17 Stationary Lock: When stopped (< 2.5 km/h), never jump onto an unconnected parallel road!
-                let connected = await routingClient.areLinksConnected(prevID, candidate.globalLinkID)
+                // Bug #17 + #128 Stationary Lock: When stopped (< 2.5 km/h), never jump onto a non-forward-connected parallel link!
+                let connected = await routingClient.areLinksForwardConnected(
+                    prevID,
+                    prevForwardSE: prevSnap.snappedForwardSE,
+                    to: candidate.globalLinkID,
+                    nextForwardSE: candidate.snappedForwardSE
+                )
                 if !connected && candidate.distanceMeters > 3.0 {
                     effectiveSnap = prevSnap
                 } else {
@@ -872,19 +877,31 @@ public final class NavSessionController {
                     effectiveSnap = candidate
                 }
             } else {
-                // Bug #17, #33, #112 & #126 (v1.0.54):
-                // - In active navigation, break free in 1–2 ticks when turning onto a closer non-route street on the SAME layer.
-                // - NEVER teleport vertically between disconnected surface <-> elevated viaduct layers in 1–2 seconds!
-                //   When a driver stays on a ground surface road underneath an elevated route ramp/viaduct, hold ground lock
-                //   unless barometric layer lock confirms elevation change OR 5 sustained samples clearly favor the other deck.
-                let connected = await routingClient.areLinksConnected(prevID, candidate.globalLinkID)
-                let disconnectedElevationJump = !connected && (prevSnap.isElevated != candidate.isElevated)
+                // Bug #17, #33, #112, #126 & #128 (v1.0.55):
+                // 1. Use DIRECTED forward connectivity (`areLinksForwardConnected`) so diverging fork siblings
+                //    (e.g. yellow surface road vs red on-ramp starting at the same fork node behind the car) are NOT treated as connected!
+                // 2. Treat ground-level ramps (`isRamp`) on par with elevated viaducts (`isElevated`) so a driver committed
+                //    to the surface road is NEVER pulled sideways back onto a planned on-ramp or overhead deck!
+                // 3. Also protect a driver already committed to an off-route surface branch from being pulled sideways back onto the planned route.
+                let connected = await routingClient.areLinksForwardConnected(
+                    prevID,
+                    prevForwardSE: prevSnap.snappedForwardSE,
+                    to: candidate.globalLinkID,
+                    nextForwardSE: candidate.snappedForwardSE
+                )
+                let prevGradeSeparated = prevSnap.isElevated || prevSnap.isRamp
+                let candGradeSeparated = candidate.isElevated || candidate.isRamp
+                let disconnectedLayerOrRampJump = !connected && (prevGradeSeparated != candGradeSeparated)
                 let barometerMatchesCandidateLayer: Bool = {
                     if candidate.isElevated { return sample.inferredLayerLock == .elevatedOnly }
                     return sample.inferredLayerLock == .surfaceOnly
                 }()
+                let pullingOffRouteBackToRoute: Bool = {
+                    guard !connected, driveMode == .activeNavigation, let r = activeRoute, !r.linkIDs.isEmpty else { return false }
+                    return !r.linkIDs.contains(prevID) && r.linkIDs.contains(candidate.globalLinkID)
+                }()
                 let clearlyOffActiveRouteCand: Bool = {
-                    guard !disconnectedElevationJump else { return false }
+                    guard !disconnectedLayerOrRampJump else { return false }
                     guard driveMode == .activeNavigation, let r = activeRoute, !r.linkIDs.isEmpty else { return false }
                     let candOff = !r.linkIDs.contains(candidate.globalLinkID)
                     let headingDivergedFromPrev = effectiveHeadingHint.map {
@@ -894,14 +911,17 @@ public final class NavSessionController {
                         (headingDivergedFromPrev || candidate.distanceMeters + 6.0 < prevSnap.distanceMeters)
                 }()
                 if connected || clearlyOffActiveRouteCand ||
-                   (!disconnectedElevationJump && candidate.distanceMeters < 3.0 && prevSnap.distanceMeters > 14.0) {
+                   (!disconnectedLayerOrRampJump && !pullingOffRouteBackToRoute &&
+                    candidate.distanceMeters < 3.0 && prevSnap.distanceMeters > 14.0) {
                     pendingSwitchLinkID = nil
                     pendingSwitchCount = 0
                     effectiveSnap = candidate
-                } else if disconnectedElevationJump && !barometerMatchesCandidateLayer &&
-                          prevSnap.distanceMeters <= 16.0 &&
+                } else if (disconnectedLayerOrRampJump || pullingOffRouteBackToRoute) &&
+                          !barometerMatchesCandidateLayer &&
+                          prevSnap.distanceMeters <= 15.0 &&
                           candidate.distanceMeters + 5.0 >= prevSnap.distanceMeters {
-                    // Reject spurious vertical jump (surface <-> elevated) while still tightly aligned with current layer!
+                    // Reject spurious sideways/vertical jump (surface <-> ramp/viaduct or off-route -> route pull-back)
+                    // while still tightly aligned with current committed branch!
                     pendingSwitchLinkID = nil
                     pendingSwitchCount = 0
                     effectiveSnap = prevSnap
@@ -927,9 +947,9 @@ public final class NavSessionController {
                         pendingSwitchLinkID = candidate.globalLinkID
                         pendingSwitchCount = 1
                     }
-                    let switchThreshold: Int = disconnectedElevationJump
+                    let switchThreshold: Int = disconnectedLayerOrRampJump
                         ? (barometerMatchesCandidateLayer ? 2 : 5)
-                        : ((driveMode == .activeNavigation) ? 2 : 3)
+                        : (pullingOffRouteBackToRoute ? 4 : ((driveMode == .activeNavigation) ? 2 : 3))
                     if pendingSwitchCount >= switchThreshold {
                         pendingSwitchLinkID = nil
                         pendingSwitchCount = 0
@@ -1379,16 +1399,22 @@ public final class NavSessionController {
         }()
         let snappedOffRouteLink: Bool = {
             guard !route.linkIDs.isEmpty else { return false }
-            let checkSnap = rawMatchedSnap ?? effectiveSnap
+            let checkSnap = effectiveSnap ?? rawMatchedSnap
             guard let snap = checkSnap, snap.distanceMeters <= 18.0 else { return false }
-            return !route.linkIDs.contains(snap.globalLinkID) && proj.perpendicularDistanceMeters > 14.0
+            guard !route.linkIDs.contains(snap.globalLinkID) else { return false }
+            // Bug #128 (v1.0.55): Detect both standard off-route turns (> 14m) AND tight parallel surface vs on-ramp
+            // forks (e.g. 建國北路一段 8–13m parallel to 建國高架入口匝道) once firmly committed to the non-route link!
+            return proj.perpendicularDistanceMeters > 14.0 ||
+                (snap.distanceMeters <= 8.0 && proj.perpendicularDistanceMeters > 6.5)
         }()
         let isImmediateOffRoute =
             (proj.perpendicularDistanceMeters > 32.0) ||
             (snappedOffRouteLink && (routeSegHeadingDivergence >= 45.0 || proj.perpendicularDistanceMeters > 22.0)) ||
             (proj.perpendicularDistanceMeters > 18.0 && routeSegHeadingDivergence >= 70.0)
         let isClearlyOffRoute = isImmediateOffRoute || (proj.perpendicularDistanceMeters > 24.0) || snappedOffRouteLink
-        let requiredOffRouteSamples = isImmediateOffRoute ? 1 : 2
+        let requiredOffRouteSamples: Int = isImmediateOffRoute
+            ? 1
+            : ((proj.perpendicularDistanceMeters <= 14.0 && snappedOffRouteLink) ? 3 : 2)
 
         if !isSimulating && !isInTunnel && sample.speedKmh > 3.5 && isClearlyOffRoute {
             consecutiveOffRouteSamples += 1
@@ -1403,9 +1429,9 @@ public final class NavSessionController {
                 if themeManager.enableVoiceGuidance && themeManager.enableRerouteVoicePrompt {
                     audioManager.enqueuePrompt(slotID: 900013)
                 }
-                // Bug #23 + #47 Fix: Preserve actual elevated/surface layer on reroute so viaduct stays on viaduct!
+                // Bug #23, #47 & #128 Fix: Preserve committed surface/elevated layer on reroute (never let a rejected raw snap override!)
                 var reroutePrefs = preferences
-                let rerouteSnap = rawMatchedSnap ?? effectiveSnap
+                let rerouteSnap = effectiveSnap ?? rawMatchedSnap
                 if reroutePrefs.startLayer == .automatic, let snap = rerouteSnap {
                     if snap.isElevated {
                         reroutePrefs.startLayer = .elevatedOnly

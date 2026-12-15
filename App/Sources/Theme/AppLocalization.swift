@@ -697,6 +697,31 @@ public extension NKPerformanceMode {
     }
 }
 
+public extension NKVoiceOutputChannel {
+    func localizedName(_ lang: NKAppLanguage) -> String {
+        switch lang {
+        case .traditionalChinese:
+            switch self {
+            case .voicePrompt: return "導航提示（CarPlay／高音質）"
+            case .bluetoothHFP: return "藍牙通話（耳機獨立音量）"
+            case .mediaChannel: return "媒體通道"
+            }
+        case .english:
+            switch self {
+            case .voicePrompt: return "Nav Prompt (CarPlay / Hi-Fi)"
+            case .bluetoothHFP: return "Bluetooth HFP (Separate Vol)"
+            case .mediaChannel: return "Media Channel"
+            }
+        case .japanese:
+            switch self {
+            case .voicePrompt: return "ナビ案内（CarPlay／高音質）"
+            case .bluetoothHFP: return "Bluetooth通話（独立音量）"
+            case .mediaChannel: return "メディア音量"
+            }
+        }
+    }
+}
+
 public extension NKNavigationMusicMixMode {
     func localizedName(_ lang: NKAppLanguage) -> String {
         switch lang {

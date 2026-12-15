@@ -332,6 +332,7 @@ public struct NKRoadSnapInfo: Sendable {
     public let nearbyDoorplate: String
     public let speedLimitKmh: Int
     public let isElevated: Bool
+    public let isRamp: Bool
     public let isTunnel: Bool
     public let hasParallelElevatedOrSurface: Bool
     public let isWrongWay: Bool
@@ -362,6 +363,7 @@ public struct NKRoadSnapInfo: Sendable {
         nearbyDoorplate: String,
         speedLimitKmh: Int,
         isElevated: Bool,
+        isRamp: Bool = false,
         isTunnel: Bool,
         hasParallelElevatedOrSurface: Bool,
         isWrongWay: Bool = false,
@@ -390,6 +392,7 @@ public struct NKRoadSnapInfo: Sendable {
         self.nearbyDoorplate = nearbyDoorplate
         self.speedLimitKmh = speedLimitKmh
         self.isElevated = isElevated
+        self.isRamp = isRamp
         self.isTunnel = isTunnel
         self.hasParallelElevatedOrSurface = hasParallelElevatedOrSurface
         self.isWrongWay = isWrongWay
@@ -797,6 +800,12 @@ public protocol NKMapRoutingClient: Sendable {
     ) async -> NKRoadSnapInfo?
 
     func areLinksConnected(_ linkA: UInt32, _ linkB: UInt32) async -> Bool
+    func areLinksForwardConnected(
+        _ prevLinkID: UInt32,
+        prevForwardSE: Bool,
+        to nextLinkID: UInt32,
+        nextForwardSE: Bool
+    ) async -> Bool
 
     func parallelRoadOptions(
         at coordinate: CLLocationCoordinate2D,
@@ -983,6 +992,15 @@ public struct NKPreviewMapRoutingClient: NKMapRoutingClient {
 
     public func areLinksConnected(_ linkA: UInt32, _ linkB: UInt32) async -> Bool {
         linkA == linkB
+    }
+
+    public func areLinksForwardConnected(
+        _ prevLinkID: UInt32,
+        prevForwardSE: Bool,
+        to nextLinkID: UInt32,
+        nextForwardSE: Bool
+    ) async -> Bool {
+        prevLinkID == nextLinkID
     }
 
     public func parallelRoadOptions(
@@ -1506,6 +1524,7 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
                 nearbyDoorplate: String(snap.nearby_doorplate),
                 speedLimitKmh: Int(snap.speed_limit_kmh),
                 isElevated: snap.is_elevated,
+                isRamp: snap.is_ramp,
                 isTunnel: snap.is_tunnel,
                 hasParallelElevatedOrSurface: snap.has_parallel_elevated_or_surface,
                 isWrongWay: snap.is_wrong_way,
@@ -1529,6 +1548,18 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
         await runConcurrentRead { [self] () -> Bool in
             guard ctx.isOpen() else { return false }
             return ctx.areLinksConnected(linkA, linkB)
+        }
+    }
+
+    public func areLinksForwardConnected(
+        _ prevLinkID: UInt32,
+        prevForwardSE: Bool,
+        to nextLinkID: UInt32,
+        nextForwardSE: Bool
+    ) async -> Bool {
+        await runConcurrentRead { [self] () -> Bool in
+            guard ctx.isOpen() else { return false }
+            return ctx.areLinksForwardConnected(prevLinkID, prevForwardSE, nextLinkID, nextForwardSE)
         }
     }
 

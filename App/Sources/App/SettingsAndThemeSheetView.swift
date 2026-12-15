@@ -168,8 +168,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.54"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "56"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.55"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "57"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -608,12 +608,10 @@ private struct VoiceSettingsContainerView: View {
                     }
                 }
 
-                Toggle(isOn: $audio.useMediaVolumeChannel) {
-                    Label(
-                        theme.tr("使用媒體音量播報導航語音", "Use Media Volume Channel", "メディア音量で案内を再生"),
-                        systemImage: "music.note.list"
-                    )
-                    .font(.subheadline)
+                Picker(theme.tr("語音輸出通道", "Voice Output Channel", "音声出力チャンネル"), selection: $audio.voiceOutputChannel) {
+                    ForEach(NKVoiceOutputChannel.allCases) { ch in
+                        Text(ch.localizedName(theme.appLanguage)).tag(ch)
+                    }
                 }
 
                 if audio.isContinuousVolumeTestPlaying && !audio.lastAudioDiagnosticsSummary.isEmpty {

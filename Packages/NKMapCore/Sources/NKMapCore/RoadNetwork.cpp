@@ -2167,6 +2167,35 @@ bool RoadNetwork::areLinksTopologicallyConnected(uint32_t link_a, uint32_t link_
     return false;
 }
 
+bool RoadNetwork::areLinksForwardConnected(uint32_t prev_link_id, bool prev_forward_se,
+                                           uint32_t next_link_id, bool next_forward_se) const noexcept {
+    if (!loaded_ || prev_link_id >= links_.size() || next_link_id >= links_.size()) return false;
+    if (prev_link_id == next_link_id) return true;
+    const auto& lp = links_[prev_link_id];
+    const auto& ln = links_[next_link_id];
+    const uint32_t prev_head = prev_forward_se ? lp.v_node : lp.u_node;
+    const uint32_t next_tail = next_forward_se ? ln.u_node : ln.v_node;
+    if (prev_head == next_tail) {
+        return true;
+    }
+    // Check 1-hop legally drivable forward short connector (<= 45m) from prev_head -> next_tail
+    if (prev_head < nodes_.size()) {
+        const auto& node_h = nodes_[prev_head];
+        const uint32_t next_head = next_forward_se ? ln.v_node : ln.u_node;
+        for (uint32_t ei = node_h.adj_begin; ei < node_h.adj_end; ++ei) {
+            const auto& e = adj_edges_[ei];
+            if (e.global_link_id == prev_link_id) continue;
+            if (e.global_link_id == next_link_id && e.to_node == next_head) {
+                return true;
+            }
+            if (links_[e.global_link_id].length_m <= 45 && e.to_node == next_tail) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
     double x_m, double y_m, VehicleType vt, RoadLayerFilter layer_filter,
     double max_search_radius_m, std::optional<double> heading_deg, bool unlock_bigbike_freeway,
@@ -2179,6 +2208,29 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
     auto angleDiff = [](double a, double b) noexcept -> double {
         return std::abs(std::fmod(a - b + 540.0, 360.0) - 180.0);
     };
+
+    // Bug #128 (v1.0.55): Infer previous link's travel direction once so diverging fork siblings
+    // (sharing only the behind-you tail node, e.g. surface road vs ground-level on-ramp) NEVER get
+    // treated as forward-connected!
+    bool prev_fwd_se = true;
+    bool prev_dir_known = false;
+    if (previous_link_id.has_value() && *previous_link_id < links_.size()) {
+        const auto& prev_cl = links_[*previous_link_id];
+        if (prev_cl.allowSE() && !prev_cl.allowES()) {
+            prev_fwd_se = true;
+            prev_dir_known = true;
+        } else if (prev_cl.allowES() && !prev_cl.allowSE()) {
+            prev_fwd_se = false;
+            prev_dir_known = true;
+        } else if (heading_deg.has_value()) {
+            const auto& nu = nodes_[prev_cl.u_node];
+            const auto& nv = nodes_[prev_cl.v_node];
+            const double brg_se = GeoProjection::planarBearingDeg(nu.x, nu.y, nv.x, nv.y);
+            const double brg_es = std::fmod(brg_se + 180.0, 360.0);
+            prev_fwd_se = (angleDiff(*heading_deg, brg_se) <= angleDiff(*heading_deg, brg_es));
+            prev_dir_known = true;
+        }
+    }
 
     // Bug #17, Item #5 & Bug #25: Support layer filtering + strict wrong-way prevention!
     // Pass separates legally forward-aligned lanes (`min_err <= 100 deg` in vehicle's allowed direction)
@@ -2304,35 +2356,57 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
                     const double raw_score = dist + heading_penalty_m;
                     double effective_score = raw_score;
 
-                    // Bug #17, #25, #112 & #126 (v1.0.54):
-                    // 1. ONLY grant HMM continuity & active-route affinity to heading-compatible links!
-                    // 2. NEVER let `active_route_links` pull a ground/surface vehicle vertically up onto a disconnected
-                    //    overhead viaduct/elevated deck (or vice versa) without traversing a connected ramp!
+                    // Bug #17, #25, #112, #126 & #128 (v1.0.55):
+                    // 1. ONLY grant HMM continuity & active-route affinity to heading-compatible, DIRECTED forward-connected links!
+                    // 2. Diverging fork siblings (sharing only the behind-you tail node, e.g. yellow surface road vs red on-ramp)
+                    //    are NOT forward-connected -> zero continuity bonus, zero route magnetism, and explicit barrier penalty!
+                    // 3. Treat ground-level ramps (`isRamp()`) on par with elevated decks (`isElevated()`) so a driver committed
+                    //    to the surface road is NEVER pulled sideways onto a parallel on-ramp or overhead viaduct!
                     if (!is_opposite_wrong_way) {
-                        bool topologically_connected_to_prev = false;
-                        bool disconnected_elevation_jump = false;
+                        bool forward_connected_to_prev = false;
+                        bool disconnected_layer_or_ramp_jump = false;
+                        bool is_diverging_sibling = false;
                         if (previous_link_id.has_value() && *previous_link_id < links_.size()) {
                             const auto& prev_cl = links_[*previous_link_id];
                             if (gl_id == *previous_link_id) {
-                                topologically_connected_to_prev = true;
+                                forward_connected_to_prev = true;
                                 if (dist <= 24.0 && heading_err_deg <= 55.0) {
-                                    effective_score -= 5.5;
+                                    // Full -5.5m within 12m, tapering smoothly to 0m at 24m so genuine lane departures recover cleanly
+                                    const double same_bonus = (dist <= 12.0) ? 5.5 : (5.5 * (24.0 - dist) / 12.0);
+                                    effective_score -= same_bonus;
                                 }
-                            } else if (areLinksTopologicallyConnected(*previous_link_id, gl_id)) {
-                                topologically_connected_to_prev = true;
-                                if (dist <= 24.0 && heading_err_deg <= 55.0) {
-                                    effective_score -= 4.5;
+                            } else {
+                                const bool is_fwd_conn = prev_dir_known
+                                    ? areLinksForwardConnected(*previous_link_id, prev_fwd_se, gl_id, chosen_se)
+                                    : areLinksTopologicallyConnected(*previous_link_id, gl_id);
+                                if (is_fwd_conn) {
+                                    forward_connected_to_prev = true;
+                                    if (dist <= 24.0 && heading_err_deg <= 55.0) {
+                                        effective_score -= 4.5;
+                                    }
+                                } else {
+                                    if (prev_dir_known) {
+                                        const uint32_t prev_tail = prev_fwd_se ? prev_cl.u_node : prev_cl.v_node;
+                                        const uint32_t cand_tail = chosen_se ? cl.u_node : cl.v_node;
+                                        if (prev_tail == cand_tail) {
+                                            is_diverging_sibling = true;
+                                        }
+                                    }
+                                    const bool prev_grade_sep = prev_cl.isElevated() || prev_cl.isRamp();
+                                    const bool cand_grade_sep = cl.isElevated() || cl.isRamp();
+                                    if (prev_grade_sep != cand_grade_sep) {
+                                        disconnected_layer_or_ramp_jump = true;
+                                        effective_score += 7.5;
+                                    } else if (is_diverging_sibling) {
+                                        effective_score += 5.5;
+                                    }
                                 }
-                            } else if (prev_cl.isElevated() != cl.isElevated()) {
-                                // Disconnected vertical layer jump (surface <-> elevated viaduct without a ramp!)
-                                disconnected_elevation_jump = true;
-                                effective_score += 12.0;
                             }
                         }
-                        if (!disconnected_elevation_jump &&
+                        if (!disconnected_layer_or_ramp_jump && !is_diverging_sibling &&
                             active_route_links != nullptr && dist <= 14.0 && heading_err_deg <= 45.0 &&
                             active_route_links->count(gl_id) > 0) {
-                            effective_score -= topologically_connected_to_prev ? 3.0 : 1.5;
+                            effective_score -= forward_connected_to_prev ? 3.0 : 1.0;
                         }
                     }
 
@@ -2349,6 +2423,7 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
                                                    : 0.0;
                     cand.snapped_forward_se = chosen_se;
                     cand.road_heading_deg = chosen_hdg;
+                    cand.is_ramp = cl.isRamp();
                     cand.is_wrong_way = is_opposite_wrong_way;
 
                     if (!is_opposite_wrong_way && effective_score < best_fwd_score) {
