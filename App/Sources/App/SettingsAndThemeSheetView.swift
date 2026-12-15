@@ -175,8 +175,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.47"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "49"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.48"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "50"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -381,7 +381,7 @@ private struct LanguageSettingsSubView: View {
         case .english:
             return theme.tr("英文導航與執法播報（en-US）", "English navigation & camera alerts (en-US)", "英語ナビ・取締り音声（en-US）")
         case .japanese:
-            return theme.tr("日文導航播報（支援 VOICEVOX .vvm ずんだもん）", "Japanese guidance (supports VOICEVOX .vvm Zundamon)", "日本語ナビ音声（VOICEVOX .vvm ずんだもん対応）")
+            return theme.tr("日文導航播報（支援 VOICEVOX .vvm 與自訂錄音包）", "Japanese guidance (supports VOICEVOX .vvm & custom packs)", "日本語ナビ音声（VOICEVOX .vvm・録音パック対応）")
         }
     }
 }
@@ -449,14 +449,16 @@ private struct VoiceSettingsContainerView: View {
 
     @State private var showingVoicevoxSheet: Bool = false
     @State private var showingNvpackImporter: Bool = false
-    @State private var showingResetTextsConfirm: Bool = false
     @State private var importNotice: String?
+    @State private var importIsError: Bool = false
 
     var body: some View {
+        let isJapanese = (audio.voiceLanguage == .japanese)
+        let hasAudioPack = (audio.activePackID != nil)
         let activeTarget = audio.activeScriptTarget
         let customTextCnt = audio.customizedScriptCount(for: activeTarget)
         let customAudioCnt = audio.customizedAudioCount()
-        let isVoicevoxActive = audio.isVoicevoxSpeechActive
+        let showVoicevoxControls = isJapanese && (!hasAudioPack || audio.japanesePackFallbackMode == .voicevox)
 
         Form {
             // 1. Master Toggle & Language
@@ -483,8 +485,112 @@ private struct VoiceSettingsContainerView: View {
                 }
             }
 
-            // 2. Voice Source: Custom Text Studio, Audio Pack Import (.nvpack), & VOICEVOX (.vvm)
+            // 2. Clean, Unified Voice Source & Packs (VOICEVOX strictly hidden when language != Japanese)
             Section {
+                Picker(theme.tr("自訂錄音包 (.nvpack)", "Custom Audio Pack (.nvpack)", "録音パック (.nvpack)"), selection: $audio.activePackID) {
+                    Text(theme.tr("不使用（改用文字語音）", "None (Use Text Voice)", "未使用（テキスト音声）")).tag(UUID?.none)
+                    ForEach(audio.installedPacks) { pack in
+                        Text("\(pack.packName) (\(pack.slotFiles.count)/\(NKVoiceSlotCatalog.allSlots.count))").tag(UUID?.some(pack.id))
+                    }
+                }
+
+                // Req #91 (v1.0.48): Japanese-only missing-slot fallback selector when an audio pack is active
+                if isJapanese && hasAudioPack {
+                    HStack {
+                        Label(
+                            theme.tr("缺漏語音補齊", "Missing Slot Voice", "未収録音声の補完"),
+                            systemImage: "arrow.triangle.branch"
+                        )
+                        .font(.subheadline)
+                        Spacer()
+                        Picker(theme.tr("缺漏語音補齊", "Missing Slot Voice", "未収録音声の補完"), selection: $audio.japanesePackFallbackMode) {
+                            Text(theme.tr("系統 TTS", "System TTS", "標準TTS")).tag(NKJapaneseMissingSlotFallback.systemTTS)
+                            Text("VOICEVOX").tag(NKJapaneseMissingSlotFallback.voicevox)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 190)
+                    }
+                }
+
+                // Req #92 (v1.0.48): VOICEVOX options shown ONLY when Japanese voice is selected
+                if showVoicevoxControls {
+                    if !audio.voicevox.selectableStyleChoices.isEmpty {
+                        Picker(
+                            theme.tr("VOICEVOX 角色", "VOICEVOX Character", "VOICEVOXキャラ"),
+                            selection: Binding(
+                                get: { audio.voicevox.activeSelectionKey },
+                                set: { newKey in
+                                    audio.voicevox.selectStyleByKey(newKey)
+                                }
+                            )
+                        ) {
+                            Text(theme.tr("停用（改用系統 TTS）", "Off (System TTS)", "オフ（標準TTS）")).tag("")
+                            ForEach(audio.voicevox.selectableStyleChoices) { choice in
+                                Text(choice.displayName).tag(choice.id)
+                            }
+                        }
+                    }
+
+                    Button {
+                        showingVoicevoxSheet = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: audio.voicevox.isActive ? "waveform.circle.fill" : "sparkles.rectangle.stack")
+                                .font(.body.bold())
+                                .foregroundStyle(audio.voicevox.isActive ? Color.green : Color.orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(theme.tr("管理 VOICEVOX 模型 (.vvm)", "Manage VOICEVOX Models (.vvm)", "VOICEVOXモデル管理 (.vvm)"))
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(.primary)
+                                Text(audio.voicevox.isActive
+                                     ? "\(audio.voicevox.activeCharacterName)（\(audio.voicevox.activeStyleName)）• \(theme.tr("語速／口調／快取", "Speed / Tone / Cache", "話速・口調・キャッシュ"))"
+                                     : theme.tr("下載或匯入 .vvm 離線語音模型", "Download or import .vvm voice models", ".vvmモデルを取得・読込"))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.bold())
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // Bug #118: 1-tap import for any .nvpack/.nvpak dropped in App Documents folders (VoicePacks/, root, VoicevoxModels/)
+                ForEach(audio.detectedLocalPackArchives, id: \.self) { archiveURL in
+                    Button {
+                        Task { await performVoicePackImport(from: archiveURL) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "tray.and.arrow.down.fill")
+                                .foregroundStyle(.green)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(theme.tr("匯入偵測到的語音包", "Import Detected Pack", "検出したパックを読み込む"))
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.green)
+                                Text(archiveURL.lastPathComponent)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Text(theme.tr("匯入", "Import", "読込"))
+                                .font(.caption.bold())
+                                .foregroundStyle(.green)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    showingNvpackImporter = true
+                } label: {
+                    Label(theme.tr("從「檔案」匯入錄音包 (.nvpack / .nvpak)", "Import Voice Pack (.nvpack / .nvpak)", "ファイルから録音パックを読込"), systemImage: "square.and.arrow.down")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(theme.routeGlowColor)
+                }
+
                 NavigationLink {
                     VoicePackStudioView(
                         audioManager: audio,
@@ -492,134 +598,36 @@ private struct VoiceSettingsContainerView: View {
                         embeddedInNavigationStack: true
                     )
                 } label: {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         Image(systemName: "slider.horizontal.below.square.and.square.filled")
-                            .font(.title3.bold())
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .font(.body.bold())
+                            .foregroundStyle(.indigo)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(theme.tr("自訂語音台詞與音檔工坊", "Voice Script & Audio Pack Studio", "音声台本・パックスタジオ"))
+                            Text(theme.tr("台詞編輯與單句錄音工坊", "Script & Audio Slot Studio", "台本編集・音声スタジオ"))
                                 .font(.subheadline.bold())
-                            Text(isVoicevoxActive
-                                 ? theme.tr(
-                                     "VOICEVOX \(audio.voicevox.activeCharacterName)台詞包（已改 \(customTextCnt) 句）• 音檔 \(customAudioCnt) 句",
-                                     "VOICEVOX \(audio.voicevox.activeCharacterName) (\(customTextCnt) edited) • \(customAudioCnt) clips",
-                                     "VOICEVOX \(audio.voicevox.activeCharacterName)台本（変更 \(customTextCnt)件）• 音声 \(customAudioCnt)件"
-                                 )
-                                 : theme.tr(
-                                     "系統 TTS（已改 \(customTextCnt) 句）• 匯入音檔 \(customAudioCnt) 句（共 \(NKVoiceSlotCatalog.allSlots.count) 句）",
-                                     "System TTS (\(customTextCnt) edited) • \(customAudioCnt) clips (\(NKVoiceSlotCatalog.allSlots.count) total)",
-                                     "標準TTS（変更 \(customTextCnt)件）• 音声 \(customAudioCnt)件（全 \(NKVoiceSlotCatalog.allSlots.count)件）"
-                                 ))
+                            Text(theme.tr(
+                                "已改台詞 \(customTextCnt) 句 • 錄音檔 \(customAudioCnt) / \(NKVoiceSlotCatalog.allSlots.count) 句",
+                                "\(customTextCnt) edited scripts • \(customAudioCnt) / \(NKVoiceSlotCatalog.allSlots.count) clips",
+                                "台本変更 \(customTextCnt)件 • 音声 \(customAudioCnt) / \(NKVoiceSlotCatalog.allSlots.count)件"
+                            ))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                Button {
-                    showingVoicevoxSheet = true
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: audio.voicevox.isActive ? "waveform.circle.fill" : "sparkles.rectangle.stack")
-                            .font(.title3.bold())
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .background((audio.voicevox.isActive ? Color.green : Color.orange).gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(audio.voicevox.isActive
-                                 ? "VOICEVOX：\(audio.voicevox.activeCharacterName)（\(audio.voicevox.activeStyleName)）"
-                                 : theme.tr("VOICEVOX (.vvm) 角色語音包", "VOICEVOX (.vvm) Character Packs", "VOICEVOX (.vvm) キャラ音声パック"))
-                                .font(.subheadline.bold())
-                                .foregroundStyle(.primary)
-                            Text(audio.voicevox.isActive
-                                 ? theme.tr("已啟用離線神經網路語音（點擊切換角色／口調／快取）", "Active on-device neural voice (tap to configure)", "オフライン音声有効（タップで設定・切替）")
-                                 : theme.tr("原生支援匯入 .vvm 或一鍵下載ずんだもん (0.vvm)", "Native .vvm import or 1-tap Zundamon (0.vvm)", "任意の.vvm読込・ずんだもん(0.vvm)取得"))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.bold())
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.vertical, 2)
-                }
-                .buttonStyle(.plain)
-
-                // Req #80 (v1.0.37): Direct 1-tap VOICEVOX `.vvm` character/style switcher right inside Voice Settings!
-                if !audio.voicevox.selectableStyleChoices.isEmpty {
-                    Picker(
-                        theme.tr("VOICEVOX 角色語音", "VOICEVOX Character Voice", "VOICEVOXキャラ音声"),
-                        selection: Binding(
-                            get: { audio.voicevox.activeSelectionKey },
-                            set: { newKey in
-                                audio.voicevox.selectStyleByKey(newKey)
-                                if !newKey.isEmpty {
-                                    audio.activePackID = nil
-                                    audio.voiceLanguage = .japanese
-                                }
-                            }
-                        )
-                    ) {
-                        Text(theme.tr("停用（改用系統 TTS）", "Off (System TTS)", "オフ（標準TTS）")).tag("")
-                        ForEach(audio.voicevox.selectableStyleChoices) { choice in
-                            Text(choice.displayName).tag(choice.id)
-                        }
-                    }
-                }
-
-                Picker(theme.tr("自訂音檔包 (.nvpack)", "Custom Audio Pack (.nvpack)", "音声ファイルパック (.nvpack)"), selection: $audio.activePackID) {
-                    Text(theme.tr("不使用音檔包（走文字／VOICEVOX）", "None (Use Text / VOICEVOX)", "未使用（テキスト／VOICEVOX）")).tag(UUID?.none)
-                    ForEach(audio.installedPacks) { pack in
-                        Text("\(pack.packName) (\(pack.slotFiles.count)/\(NKVoiceSlotCatalog.allSlots.count))").tag(UUID?.some(pack.id))
-                    }
-                }
-
-                Button {
-                    showingNvpackImporter = true
-                } label: {
-                    Label(theme.tr("從「檔案」匯入 .nvpack 語音包", "Import .nvpack Voice Pack from Files", "ファイルから .nvpack を読み込む"), systemImage: "square.and.arrow.down")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(theme.routeGlowColor)
-                }
-
-                if customTextCnt > 0 {
-                    Button(role: .destructive) {
-                        showingResetTextsConfirm = true
-                    } label: {
-                        Label(
-                            isVoicevoxActive
-                                ? theme.tr(
-                                    "重設「\(audio.voicevox.activeCharacterName)」自訂台詞（\(customTextCnt) 句）",
-                                    "Reset \(audio.voicevox.activeCharacterName) Custom Scripts (\(customTextCnt))",
-                                    "「\(audio.voicevox.activeCharacterName)」のカスタム台本をリセット（\(customTextCnt)件）"
-                                )
-                                : theme.tr(
-                                    "重設目前語系系統 TTS 自訂文字（\(customTextCnt) 句）",
-                                    "Reset System TTS Custom Texts for Current Language (\(customTextCnt))",
-                                    "現在の言語の標準TTSカスタム文字をリセット（\(customTextCnt)件）"
-                                ),
-                            systemImage: "arrow.uturn.backward.circle"
-                        )
-                        .font(.caption.bold())
                     }
                 }
 
                 if let note = importNotice {
                     Text(note)
                         .font(.caption.bold())
-                        .foregroundStyle(.green)
+                        .foregroundStyle(importIsError ? Color.red : Color.green)
                 }
             } header: {
-                Text(theme.tr("語音內容與語音包", "Voice Script & Packs", "音声内容・パック設定"))
+                Text(theme.tr("語音來源與語音包", "Voice Source & Packs", "音声ソース・パック"))
             } footer: {
                 Text(theme.tr(
-                    "系統 TTS、VOICEVOX 角色台詞包與 .nvpack 錄音包各自獨立儲存，切換語音來源不會混用口調。優先順序：匯入音檔 ＞ 啟用中引擎台詞。",
-                    "System TTS, VOICEVOX character script packs, and .nvpack audio packs are stored independently so switching voices never leaks character tone. Priority: Imported Audio > Active Engine Script.",
-                    "標準TTS・VOICEVOXキャラ台本・.nvpack録音パックは完全分離保存されるため、切替時に口調が混ざることはありません。"
+                    "也可將 .nvpack／.nvpak 直接放進「檔案 → 我的 iPhone → NKNav 導航 → VoicePacks」資料夾後一鍵匯入。系統 TTS 與 VOICEVOX 台詞各自獨立儲存，不會互相影響。",
+                    "You can also drop .nvpack/.nvpak files into Files → On My iPhone → NKNav → VoicePacks for 1-tap import. System TTS and VOICEVOX scripts are stored independently.",
+                    ".nvpack/.nvpak を「ファイル → このiPhone内 → NKNav → VoicePacks」に置くとワンタップで読み込めます。"
                 ))
             }
 
@@ -672,14 +680,14 @@ private struct VoiceSettingsContainerView: View {
                 Toggle(isOn: $audio.enableEasterEggVoices) {
                     VStack(alignment: .leading, spacing: 2) {
                         Label(
-                            theme.tr("彩蛋語音（自訂錄音包／VOICEVOX 專用）", "Easter Egg Voices (Audio Pack / VOICEVOX Only)", "おまけ音声（録音パック／VOICEVOX専用）"),
+                            theme.tr("彩蛋語音", "Easter Egg Voices", "おまけ音声"),
                             systemImage: "sparkles"
                         )
                         .font(.subheadline)
                         Text(theme.tr(
-                            "預設語音（系統 TTS）一律不播報彩蛋；僅於自訂語音包有匯入該彩蛋音檔或啟用 VOICEVOX 時播報。",
-                            "Never played on default System TTS; only plays when a custom audio clip is imported or VOICEVOX is active.",
-                            "標準TTSでは一切再生されず、録音パックに該当音声があるかVOICEVOX有効時のみ再生されます。"
+                            "僅於自訂語音包有匯入該彩蛋音檔，或啟用 VOICEVOX 角色語音時播報；預設系統 TTS 一律不播報。",
+                            "Plays only when a custom audio pack includes the clip or VOICEVOX is active; never played on default System TTS.",
+                            "録音パックに該当音声があるかVOICEVOX有効時のみ再生されます（標準TTSでは再生されません）。"
                         ))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -691,49 +699,45 @@ private struct VoiceSettingsContainerView: View {
                 }
             }
         }
-        .navigationTitle(theme.tr("語音設定與語音包", "Voice Settings & Packs", "音声設定・パック"))
+        .navigationTitle(theme.tr("語音設定", "Voice Settings", "音声設定"))
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            audio.reloadInstalledPacks()
+            audio.scanLocalVoicePackArchives()
             await audio.voicevox.reloadInstalledPacks(allowAutoSelect: audio.voiceLanguage == .japanese)
         }
         .sheet(isPresented: $showingVoicevoxSheet) {
             VoicevoxPackManagerView(audioManager: audio, theme: theme)
         }
-        .fileImporter(
-            isPresented: $showingNvpackImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                Task {
-                    do {
-                        let imported = try await audio.importVoicePack(from: url)
-                        importNotice = theme.tr(
-                            "已成功匯入「\(imported.packName)」（\(imported.slotFiles.count) 句音檔）！",
-                            "Imported \"\(imported.packName)\" (\(imported.slotFiles.count) clips)!",
-                            "「\(imported.packName)」を読み込みました（\(imported.slotFiles.count)件）！"
-                        )
-                    } catch {
-                        importNotice = theme.tr(
-                            "匯入失敗：\(error.localizedDescription)",
-                            "Import failed: \(error.localizedDescription)",
-                            "読み込み失敗：\(error.localizedDescription)"
-                        )
-                    }
-                }
+        .sheet(isPresented: $showingNvpackImporter) {
+            #if canImport(UIKit)
+            NKDocumentPickerSheet(contentTypes: [.item]) { url in
+                showingNvpackImporter = false
+                Task { await performVoicePackImport(from: url) }
+            } onCancel: {
+                showingNvpackImporter = false
             }
+            #endif
         }
-        .confirmationDialog(
-            isVoicevoxActive
-                ? theme.tr("確定要重設「\(audio.voicevox.activeCharacterName)」的全部自訂台詞？", "Reset all custom scripts for \(audio.voicevox.activeCharacterName)?", "「\(audio.voicevox.activeCharacterName)」のカスタム台本をすべて標準に戻しますか？")
-                : theme.tr("確定要重設目前語系的全部系統 TTS 自訂文字？", "Reset all custom System TTS texts for this language?", "現在の言語の標準TTSカスタム文字をすべて標準に戻しますか？"),
-            isPresented: $showingResetTextsConfirm,
-            titleVisibility: .visible
-        ) {
-            Button(theme.tr("重設全部自訂台詞", "Reset All Custom Scripts", "すべてリセット"), role: .destructive) {
-                audio.resetAllCustomScripts(for: activeTarget)
-            }
-            Button(theme.tr("取消", "Cancel"), role: .cancel) {}
+    }
+
+    private func performVoicePackImport(from url: URL) async {
+        do {
+            let imported = try await audio.importVoicePack(from: url)
+            audio.scanLocalVoicePackArchives()
+            importIsError = false
+            importNotice = theme.tr(
+                "已成功匯入「\(imported.packName)」（\(imported.slotFiles.count) 句音檔）！",
+                "Imported \"\(imported.packName)\" (\(imported.slotFiles.count) clips)!",
+                "「\(imported.packName)」を読み込みました（\(imported.slotFiles.count)件）！"
+            )
+        } catch {
+            importIsError = true
+            importNotice = theme.tr(
+                "匯入失敗：\(error.localizedDescription)",
+                "Import failed: \(error.localizedDescription)",
+                "読み込み失敗：\(error.localizedDescription)"
+            )
         }
     }
 }
@@ -900,7 +904,7 @@ private struct PerformanceSettingsSubView: View {
                                 .padding(.vertical, 8)
                         }
                         .buttonStyle(.bordered)
-                        .tint(theme.performanceSettings == preset.presetSettings ? theme.routeGlowColor : .secondary)
+                        .tint(theme.performanceSettings == preset.presetSettings ? theme.routeGlowColor : Color.secondary)
                     }
                 }
             } header: {
@@ -1015,21 +1019,20 @@ private struct MapAndBackupSubView: View {
         }
         .navigationTitle(theme.tr("離線圖資與備份", "Offline Map & Backup"))
         .navigationBarTitleDisplayMode(.inline)
-        .fileImporter(
-            isPresented: $showingMapZipImporter,
-            allowedContentTypes: [.zip, .archive, .data, .content, .item],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
+        .sheet(isPresented: $showingMapZipImporter) {
+            #if canImport(UIKit)
+            NKDocumentPickerSheet(contentTypes: [.item]) { url in
+                showingMapZipImporter = false
                 Task { await mapManager.importMapZip(from: url) }
+            } onCancel: {
+                showingMapZipImporter = false
             }
+            #endif
         }
-        .fileImporter(
-            isPresented: $showingBackupRestoreImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
+        .sheet(isPresented: $showingBackupRestoreImporter) {
+            #if canImport(UIKit)
+            NKDocumentPickerSheet(contentTypes: [.item]) { url in
+                showingBackupRestoreImporter = false
                 Task {
                     if (try? await backup.restoreBackupArchive(from: url)) != nil {
                         // Audit #12 (v1.0.25): Hot-reload restored preferences & voice packs immediately!
@@ -1038,7 +1041,10 @@ private struct MapAndBackupSubView: View {
                         nav.refreshIdleTimerAndPerformanceMode()
                     }
                 }
+            } onCancel: {
+                showingBackupRestoreImporter = false
             }
+            #endif
         }
     }
 }

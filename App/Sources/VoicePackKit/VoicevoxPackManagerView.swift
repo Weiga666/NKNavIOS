@@ -131,42 +131,9 @@ public struct VoicevoxPackManagerView: View {
                     Text("VOICEVOX Core \(vv.coreVersion) • \(theme.tr("所有 .vvm 皆於裝置本機離線合成，支援隨時加入任意 .vvm 角色。", "100% on-device offline synthesis. Import any .vvm file anytime.", "完全オフラインで端末内合成。任意の.vvmファイルをいつでも追加できます。"))")
                 }
 
-                // 2. Character Script Pack, Tone, Speed & Pre-Cache (when active)
+                // 2. Tone, Speed & Pre-Cache (when active)
                 if vv.isActive {
-                    Section(theme.tr("角色台詞包・口調・語速與零延遲快取", "Character Scripts, Tone, Speed & Cache", "キャラ台本・口調・話速・事前キャッシュ")) {
-                        NavigationLink {
-                            VoicePackStudioView(
-                                audioManager: audioManager,
-                                theme: theme,
-                                embeddedInNavigationStack: true,
-                                initialTarget: .voicevoxCharacter(vv.activeCharacterKey)
-                            )
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "text.badge.star")
-                                    .font(.title3.bold())
-                                    .foregroundStyle(.white)
-                                    .frame(width: 32, height: 32)
-                                    .background(Color.green.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(theme.tr(
-                                        "編輯「\(vv.activeCharacterName)」專屬台詞包",
-                                        "Edit \"\(vv.activeCharacterName)\" Script Pack",
-                                        "「\(vv.activeCharacterName)」専用台本パックを編集"
-                                    ))
-                                    .font(.subheadline.bold())
-                                    let editedCnt = vv.customizedScriptCount()
-                                    Text(theme.tr(
-                                        "與系統 TTS 完全分離儲存 • 已自訂 \(editedCnt) / \(NKVoiceSlotCatalog.allSlots.count) 句",
-                                        "Isolated from System TTS • \(editedCnt) / \(NKVoiceSlotCatalog.allSlots.count) edited",
-                                        "標準TTSと完全分離保存 • 編集済 \(editedCnt) / \(NKVoiceSlotCatalog.allSlots.count)件"
-                                    ))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-
+                    Section(theme.tr("口調・語速與零延遲快取", "Tone, Speed & Zero-Latency Cache", "口調・話速・事前キャッシュ")) {
                         Toggle(isOn: Binding(
                             get: { vv.zundamonToneEnabled },
                             set: { vv.zundamonToneEnabled = $0 }
@@ -397,14 +364,15 @@ public struct VoicevoxPackManagerView: View {
                     Button(theme.tr("完成", "Done")) { dismiss() }
                 }
             }
-            .fileImporter(
-                isPresented: $showingVvmImporter,
-                allowedContentTypes: [.item],
-                allowsMultipleSelection: false
-            ) { result in
-                if case .success(let urls) = result, let url = urls.first {
+            .sheet(isPresented: $showingVvmImporter) {
+                #if canImport(UIKit)
+                NKDocumentPickerSheet(contentTypes: [.item]) { url in
+                    showingVvmImporter = false
                     Task { await vv.importVvmFile(from: url) }
+                } onCancel: {
+                    showingVvmImporter = false
                 }
+                #endif
             }
             .task {
                 await vv.reloadInstalledPacks()

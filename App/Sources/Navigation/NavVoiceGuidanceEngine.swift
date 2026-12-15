@@ -954,16 +954,18 @@ public struct NavVoiceGuidanceEngine: Sendable {
         return tokens
     }
 
-    /// Section 5.3 Branch 3: Unified P4 post-maneuver & departure announcement
+    /// Section 5.3 Branch 3: Unified P4 post-maneuver & departure announcement.
+    /// Req #90 (v1.0.48): Binds distance token directly to customizable distance slots (`300050`–`320000`, 50m–20km)
+    /// so custom recorded `.nvpack` voice packs speak BOTH P3 and P4 distances using recorded audio clips!
     public static func buildPostDistanceAnnouncement(
         step: NKVoiceGuidanceStep,
         remainingMeters: Double,
         language: NKVoiceLanguage = .traditionalChinese
     ) -> [NKVoiceToken] {
-        let distStr = formatPostDistanceAfterText(forMeters: remainingMeters, language: language)
+        let distToken = distancePrefixToken(forMeters: remainingMeters, pauseAfter: true, language: language)
         var tokens: [NKVoiceToken] = [
             NKVoiceToken(slotID: 800117, text: localizedText(slotID: 800117, fallbackZh: "繼續行駛", language: language), pauseAfter: false),
-            NKVoiceToken(slotID: nil, text: distStr, pauseAfter: true)
+            distToken
         ]
         if language == .english {
             tokens.append(NKVoiceToken(slotID: 800116, text: "then", pauseAfter: false))
@@ -1029,69 +1031,26 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
     // MARK: - Formatting & Classification Helpers
 
+    /// Req #90 (v1.0.48): Maps `[0m, 20.5km]` to full customizable distance slots (`300050`–`320000`: 50m–900m, 1–20km).
     public static func distancePrefixToken(
         forMeters meters: Double,
         pauseAfter: Bool,
         language: NKVoiceLanguage = .traditionalChinese
     ) -> NKVoiceToken {
-        if meters >= 950.0 {
-            let km = (meters / 100.0).rounded() / 10.0
-            if Swift.abs(km - 1.0) < 0.05 {
-                let km1Text: String = {
-                    switch language {
-                    case .english: return "In 1 kilometer"
-                    case .japanese: return "1キロ先"
-                    case .traditionalChinese: return "1 公里後"
-                    }
-                }()
-                return NKVoiceToken(
-                    slotID: 301000,
-                    text: km1Text,
-                    pauseAfter: pauseAfter
-                )
-            }
-            let text: String
-            switch language {
-            case .english:
-                text = (km.truncatingRemainder(dividingBy: 1.0) == 0)
-                    ? "In \(Int(km)) kilometers"
-                    : String(format: "In %.1f kilometers", km)
-            case .japanese:
-                text = (km.truncatingRemainder(dividingBy: 1.0) == 0)
-                    ? "\(Int(km))キロ先"
-                    : String(format: "%.1fキロ先", km)
-            case .traditionalChinese:
-                text = (km.truncatingRemainder(dividingBy: 1.0) == 0)
-                    ? "\(Int(km)) 公里後"
-                    : String(format: "%.1f 公里後", km)
-            }
-            let kmSlotID: UInt32? = {
-                if Swift.abs(km - 1.5) < 0.05 { return 301500 }
-                if Swift.abs(km - 2.0) < 0.05 { return 302000 }
-                return nil
-            }()
-            return NKVoiceToken(slotID: kmSlotID, text: text, pauseAfter: pauseAfter)
+        if let slotID = NKVoiceSlotCatalog.distanceSlotID(forMeters: meters) {
+            let text = NKVoiceSlotCatalog.defaultText(for: slotID, language: language)
+            return NKVoiceToken(slotID: slotID, text: text, pauseAfter: pauseAfter)
         }
-        let rounded100 = max(100, Int((meters / 100.0).rounded()) * 100)
-        let chosen: String = {
+        // Ultra-long highway segment (> 20.5 km): dynamic integer kilometers
+        let roundedKm = max(21, Int((meters / 1000.0).rounded()))
+        let text: String = {
             switch language {
-            case .english: return "In \(rounded100) meters"
-            case .japanese: return "\(rounded100)メートル先"
-            case .traditionalChinese: return "\(rounded100) 公尺後"
+            case .english: return "In \(roundedKm) kilometers"
+            case .japanese: return "\(roundedKm)キロ先"
+            case .traditionalChinese: return "\(roundedKm) 公里後"
             }
         }()
-        switch rounded100 {
-        case 100: return NKVoiceToken(slotID: 300210, text: chosen, pauseAfter: pauseAfter)
-        case 200: return NKVoiceToken(slotID: 300220, text: chosen, pauseAfter: pauseAfter)
-        case 300: return NKVoiceToken(slotID: 300300, text: chosen, pauseAfter: pauseAfter)
-        case 400: return NKVoiceToken(slotID: 300400, text: chosen, pauseAfter: pauseAfter)
-        case 500: return NKVoiceToken(slotID: 300500, text: chosen, pauseAfter: pauseAfter)
-        case 600: return NKVoiceToken(slotID: 300600, text: chosen, pauseAfter: pauseAfter)
-        case 700: return NKVoiceToken(slotID: 300700, text: chosen, pauseAfter: pauseAfter)
-        case 800: return NKVoiceToken(slotID: 300800, text: chosen, pauseAfter: pauseAfter)
-        case 900: return NKVoiceToken(slotID: 300900, text: chosen, pauseAfter: pauseAfter)
-        default:  return NKVoiceToken(slotID: nil, text: chosen, pauseAfter: pauseAfter)
-        }
+        return NKVoiceToken(slotID: nil, text: text, pauseAfter: pauseAfter)
     }
 
     public static func formatPostDistanceAfterText(

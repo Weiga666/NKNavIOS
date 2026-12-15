@@ -61,12 +61,14 @@
         </dict>
     </array>
 
-    <!-- Custom Document Types (.nvpack custom voice pack & .nkbak full local backup) -->
+    <!-- Custom Document Types (.nvpack/.nvpak voice packs, .vvm VOICEVOX models, .nkbak backups, & ZIP/generic Share Sheet fallback) -->
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
             <key>CFBundleTypeName</key>
             <string>NKNav 自訂語音包 (.nvpack)</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
             <key>LSHandlerRank</key>
             <string>Owner</string>
             <key>LSItemContentTypes</key>
@@ -76,12 +78,41 @@
         </dict>
         <dict>
             <key>CFBundleTypeName</key>
+            <string>VOICEVOX 角色模型 (.vvm)</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.personal.nknav.vvm</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
             <string>NKNav 完整本機備份檔 (.nkbak)</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
             <key>LSHandlerRank</key>
             <string>Owner</string>
             <key>LSItemContentTypes</key>
             <array>
                 <string>com.personal.nknav.backup</string>
+            </array>
+        </dict>
+        <!-- Bug #119 (v1.0.48): Ensures iOS Files Share Sheet ALWAYS lists "NKNav 導航" even when iOS assigns a dynamic dyn.* UTI to .nvpak/.nvpack/.vvm/.zip -->
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>NKNav 語音包與圖資檔案</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.zip-archive</string>
+                <string>public.data</string>
+                <string>public.item</string>
             </array>
         </dict>
     </array>
@@ -93,6 +124,8 @@
             <array>
                 <string>public.zip-archive</string>
                 <string>public.data</string>
+                <string>public.content</string>
+                <string>public.item</string>
             </array>
             <key>UTTypeDescription</key>
             <string>NKNav Voice Pack</string>
@@ -112,6 +145,28 @@
             <array>
                 <string>public.zip-archive</string>
                 <string>public.data</string>
+                <string>public.content</string>
+                <string>public.item</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>VOICEVOX Voice Model</string>
+            <key>UTTypeIdentifier</key>
+            <string>com.personal.nknav.vvm</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>vvm</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.zip-archive</string>
+                <string>public.data</string>
+                <string>public.content</string>
+                <string>public.item</string>
             </array>
             <key>UTTypeDescription</key>
             <string>NKNav Full Backup</string>

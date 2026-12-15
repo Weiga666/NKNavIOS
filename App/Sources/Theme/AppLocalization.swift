@@ -747,19 +747,21 @@ public extension NKVoiceCategory {
         case .traditionalChinese: return rawValue
         case .english:
             switch self {
+            case .distance: return "Distances"
             case .turnAndLane: return "Turns & Lanes"
             case .rampAndTunnel: return "Ramps & Roundabouts"
             case .speedAndCamera: return "Cameras & Speed"
             case .sessionStatus: return "Route & Session"
-            case .easterEgg: return "Easter Eggs (Zundamon)"
+            case .easterEgg: return "Easter Eggs"
             }
         case .japanese:
             switch self {
+            case .distance: return "距離案内"
             case .turnAndLane: return "右左折・車線"
             case .rampAndTunnel: return "ランプ・高架"
             case .speedAndCamera: return "オービス・取締"
             case .sessionStatus: return "ルート・状態"
-            case .easterEgg: return "彩蛋（ずんだもん）"
+            case .easterEgg: return "おまけ音声"
             }
         }
     }

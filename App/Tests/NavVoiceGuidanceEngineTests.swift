@@ -191,7 +191,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             trafficLightsAheadCount: { _ in 1 }
         )
         XCTAssertEqual(tick1?.priority, .p4PostManeuver)
-        XCTAssertEqual(tick1?.renderedDefaultText, "繼續行駛 500 公尺後，左轉")
+        XCTAssertEqual(tick1?.renderedDefaultText, "繼續行駛500 公尺後，左轉")
         XCTAssertEqual(engine.state, .preview)
 
         // Accelerate to 90 km/h (D_pre = 175m) and arrive at 170m -> P3 must be skipped, P2 fires directly!
@@ -240,7 +240,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         )
         XCTAssertEqual(s15Pre.renderedDefaultText, "前方進入隧道")
         XCTAssertFalse(s15Pre.renderedDefaultText.contains("路口"))
-        XCTAssertEqual(s15Post.renderedDefaultText, "繼續行駛 2 公里後，進入隧道")
+        XCTAssertEqual(s15Post.renderedDefaultText, "繼續行駛2 公里後，進入隧道")
 
         // S16: Signalized right turn -> 70m -> enter expressway
         let turnRight = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: true, actionSlot: 900001, actionText: "右轉")
@@ -369,7 +369,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
 
         let postTokens = NavVoiceGuidanceEngine.buildPostDistanceAnnouncement(step: stepLeft, remainingMeters: 1000, language: .english)
         let postText = postTokens.map(\.text).joined(separator: " ")
-        XCTAssertTrue(postText.contains("Continue for"))
+        XCTAssertTrue(postText.contains("Continue straight"))
         XCTAssertTrue(postText.contains("1 kilometer"))
         XCTAssertTrue(postText.contains("turn left"))
 
@@ -633,7 +633,18 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let postToks = NavVoiceGuidanceEngine.buildPostDistanceAnnouncement(
             step: stepA, remainingMeters: 1000.0, language: .japanese
         )
-        XCTAssertEqual(postToks.map(\.text), ["このまま", "1キロ直進し", "左折です"])
+        XCTAssertEqual(postToks.map(\.text), ["このまま", "1キロ先", "左折です"])
+        XCTAssertEqual(postToks[1].slotID, 301000)
+
+        // Req #90 (v1.0.48): Full 50m–900m & 1–20km customizable distance slots
+        XCTAssertEqual(NKVoiceSlotCatalog.distanceSlotID(forMeters: 40), 300050)
+        XCTAssertEqual(NKVoiceSlotCatalog.distanceSlotID(forMeters: 150), 300215)
+        XCTAssertEqual(NKVoiceSlotCatalog.distanceSlotID(forMeters: 900), 300900)
+        XCTAssertEqual(NKVoiceSlotCatalog.distanceSlotID(forMeters: 1500), 301500)
+        XCTAssertEqual(NKVoiceSlotCatalog.distanceSlotID(forMeters: 3000), 303000)
+        XCTAssertEqual(NKVoiceSlotCatalog.distanceSlotID(forMeters: 12000), 312000)
+        XCTAssertEqual(NKVoiceSlotCatalog.distanceSlotID(forMeters: 20000), 320000)
+        XCTAssertNil(NKVoiceSlotCatalog.distanceSlotID(forMeters: 25000))
 
         let arrivalToks = NavVoiceGuidanceEngine.buildArrivalAnnouncement(side: .right, language: .japanese)
         XCTAssertEqual(arrivalToks.map(\.text), ["目的地に到着しました", "目的地は右側です"])

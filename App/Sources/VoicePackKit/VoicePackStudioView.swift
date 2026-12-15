@@ -28,7 +28,7 @@ public struct VoicePackStudioView: View {
     @State private var showingNewPackAlert: Bool = false
     @State private var newPackTitle: String = ""
     @State private var showingNvpackImporter: Bool = false
-    @State private var showingVoicevoxManager: Bool = false
+    @State private var showingResetScriptsConfirm: Bool = false
     @State private var exportedNvpackURL: URL?
     @State private var statusBanner: String?
 
@@ -104,7 +104,7 @@ public struct VoicePackStudioView: View {
             }
             slotList
         }
-        .navigationTitle(theme.tr("自訂語音文字與語音包", "Custom Text & Voice Packs", "音声テキスト・パック編集"))
+        .navigationTitle(theme.tr("台詞與錄音工坊", "Voice Script Studio", "台本・音声スタジオ"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !embeddedInNavigationStack {
@@ -112,17 +112,66 @@ public struct VoicePackStudioView: View {
                     Button(theme.tr("完成", "Done")) { dismiss() }
                 }
             }
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    showingNvpackImporter = true
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button {
+                        showingNvpackImporter = true
+                    } label: {
+                        Label(theme.tr("從檔案匯入錄音包 (.nvpack / .nvpak)", "Import Audio Pack", "ファイルから読込"), systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        audioManager.reloadInstalledPacks()
+                        audioManager.scanLocalVoicePackArchives()
+                        statusBanner = theme.tr(
+                            "已重新掃描 App 語音包資料夾（偵測到 \(audioManager.detectedLocalPackArchives.count) 個待匯入檔）",
+                            "Rescanned app folders (\(audioManager.detectedLocalPackArchives.count) archives found)",
+                            "フォルダを再スキャンしました（\(audioManager.detectedLocalPackArchives.count)件検出）"
+                        )
+                    } label: {
+                        Label(theme.tr("重新掃描本機語音包資料夾", "Rescan Local Folders", "ローカルフォルダ再スキャン"), systemImage: "arrow.clockwise")
+                    }
+                    Button {
+                        showingNewPackAlert = true
+                    } label: {
+                        Label(theme.tr("建立新錄音包", "New Audio Pack", "新規録音パック"), systemImage: "plus.circle")
+                    }
+                    if let pack = activePack {
+                        Divider()
+                        Button {
+                            Task {
+                                exportedNvpackURL = try? await audioManager.exportVoicePack(packID: pack.id)
+                            }
+                        } label: {
+                            Label(theme.tr("打包匯出「\(pack.packName)」.nvpack", "Export \"\(pack.packName)\" .nvpack", "「\(pack.packName)」を書出"), systemImage: "square.and.arrow.up")
+                        }
+                        Button(role: .destructive) {
+                            audioManager.deletePack(pack.id)
+                        } label: {
+                            Label(theme.tr("刪除此錄音包", "Delete Active Pack", "このパックを削除"), systemImage: "trash")
+                        }
+                    }
+                    if audioManager.customizedScriptCount(for: scriptTarget) > 0 {
+                        Divider()
+                        Button(role: .destructive) {
+                            showingResetScriptsConfirm = true
+                        } label: {
+                            Label(theme.tr("重設此台詞庫自訂文字", "Reset Custom Scripts", "カスタム台本をリセット"), systemImage: "arrow.uturn.backward")
+                        }
+                    }
                 } label: {
-                    Label(theme.tr("匯入語音包", "Import Pack"), systemImage: "square.and.arrow.down")
+                    Image(systemName: "ellipsis.circle")
                 }
-                Button {
-                    showingNewPackAlert = true
-                } label: {
-                    Label(theme.tr("新增語音包", "New Pack"), systemImage: "plus.circle.fill")
-                }
+            }
+        }
+        .onAppear {
+            if audioManager.voiceLanguage != .japanese, case .voicevoxCharacter = scriptTarget {
+                scriptTarget = .systemTTS(audioManager.voiceLanguage)
+            }
+            audioManager.scanLocalVoicePackArchives()
+        }
+        .onChange(of: audioManager.voiceLanguage) { _, newLang in
+            if newLang != .japanese, case .voicevoxCharacter = scriptTarget {
+                scriptTarget = .systemTTS(newLang)
             }
         }
         .alert(theme.tr("建立新自訂語音包", "Create Custom Voice Pack"), isPresented: $showingNewPackAlert) {
@@ -135,6 +184,17 @@ public struct VoicePackStudioView: View {
             }
             Button(theme.tr("取消", "Cancel"), role: .cancel) {}
         }
+        .confirmationDialog(
+            theme.tr("確定要重設「\(scriptTargetLabel)」的全部自訂台詞？", "Reset all custom scripts for \(scriptTargetLabel)?", "「\(scriptTargetLabel)」のカスタム台本をすべてリセットしますか？"),
+            isPresented: $showingResetScriptsConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(theme.tr("重設全部自訂台詞", "Reset All", "すべてリセット"), role: .destructive) {
+                audioManager.resetAllCustomScripts(for: scriptTarget)
+                statusBanner = theme.tr("已還原預設台詞。", "Restored default scripts.", "標準台本に戻しました。")
+            }
+            Button(theme.tr("取消", "Cancel"), role: .cancel) {}
+        }
         .sheet(item: $editingSlot) { slot in
             VoiceSlotEditorSheet(
                 slot: slot,
@@ -144,18 +204,14 @@ public struct VoicePackStudioView: View {
             )
             .presentationDetents([.large])
         }
-        .sheet(isPresented: $showingVoicevoxManager) {
-            VoicevoxPackManagerView(audioManager: audioManager, theme: theme)
-        }
-        .fileImporter(
-            isPresented: $showingNvpackImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
+        .sheet(isPresented: $showingNvpackImporter) {
+            #if canImport(UIKit)
+            NKDocumentPickerSheet(contentTypes: [.item]) { url in
+                showingNvpackImporter = false
                 Task {
                     do {
                         let imported = try await audioManager.importVoicePack(from: url)
+                        audioManager.scanLocalVoicePackArchives()
                         statusBanner = theme.tr(
                             "已成功匯入「\(imported.packName)」（\(imported.slotFiles.count) 句音檔）！",
                             "Imported \"\(imported.packName)\" (\(imported.slotFiles.count) clips)!",
@@ -169,16 +225,19 @@ public struct VoicePackStudioView: View {
                         )
                     }
                 }
+            } onCancel: {
+                showingNvpackImporter = false
             }
+            #endif
         }
     }
 
-    // MARK: - Top Script Target Selector (System TTS vs VOICEVOX Character Pack) + .nvpack Audio Bar
+    // MARK: - Compact Top Bar (Script Target + Active Pack, VOICEVOX strictly Japanese-only)
 
     private var topPackAndPriorityHeader: some View {
-        let vvChars = audioManager.voicevox.availableCharacterKeys
+        let isJapanese = (audioManager.voiceLanguage == .japanese)
+        let vvChars = isJapanese ? audioManager.voicevox.availableCharacterKeys : []
         return VStack(spacing: 8) {
-            // Row 1: Isolated Script Profile Picker (System TTS Languages vs Per-Character VOICEVOX Script Packs)
             HStack(spacing: 8) {
                 Menu {
                     Section(theme.tr("系統 TTS 台詞庫（標準口調・不播彩蛋）", "System TTS Scripts (Standard, No Easter Eggs)", "標準TTS台本（標準口調・おまけ無効）")) {
@@ -200,7 +259,7 @@ public struct VoicePackStudioView: View {
                     }
 
                     if !vvChars.isEmpty {
-                        Section(theme.tr("VOICEVOX 角色專屬台詞包（獨立儲存・含彩蛋）", "VOICEVOX Character Script Packs (Isolated)", "VOICEVOXキャラ専用台本パック（独立保存）")) {
+                        Section(theme.tr("VOICEVOX 角色台詞包（獨立儲存）", "VOICEVOX Character Script Packs", "VOICEVOXキャラ専用台本")) {
                             ForEach(vvChars, id: \.self) { charKey in
                                 let target = NKVoiceScriptTarget.voicevoxCharacter(charKey)
                                 let editedCnt = audioManager.customizedScriptCount(for: target)
@@ -218,7 +277,7 @@ public struct VoicePackStudioView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Image(systemName: isEditingVoicevox ? "sparkles" : "text.bubble.fill")
                             .foregroundStyle(isEditingVoicevox ? Color.green : theme.routeGlowColor)
                         Text(scriptTargetLabel)
@@ -229,45 +288,22 @@ public struct VoicePackStudioView: View {
                             .foregroundStyle(.secondary)
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(
-                        (isEditingVoicevox ? Color.green : theme.routeGlowColor).opacity(0.15),
-                        in: Capsule()
-                    )
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                Button {
-                    showingVoicevoxManager = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: audioManager.voicevox.isActive ? "waveform.circle.fill" : "sparkles.rectangle.stack")
-                            .font(.caption2.bold())
-                        Text(audioManager.voicevox.isActive ? audioManager.voicevox.activeCharacterName : "VOICEVOX")
-                            .font(.caption2.bold())
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 9)
                     .padding(.vertical, 6)
                     .background(
-                        (audioManager.voicevox.isActive ? Color.green : Color.secondary).opacity(0.16),
+                        (isEditingVoicevox ? Color.green : theme.routeGlowColor).opacity(0.14),
                         in: Capsule()
                     )
-                    .foregroundStyle(audioManager.voicevox.isActive ? Color.green : Color.primary)
                 }
                 .buttonStyle(.plain)
-            }
 
-            // Row 2: Active Custom Audio Pack (.nvpack) Selector + Export
-            HStack(spacing: 8) {
+                Spacer(minLength: 4)
+
                 Menu {
                     Button {
                         audioManager.activePackID = nil
                     } label: {
                         Label(
-                            theme.tr("不使用錄音包（僅使用台詞／VOICEVOX）", "No Audio Pack (Script / VOICEVOX Only)", "録音パック未使用（台本／VOICEVOX）"),
+                            theme.tr("不使用錄音包", "No Audio Pack", "録音パック未使用"),
                             systemImage: audioManager.activePackID == nil ? "checkmark" : "waveform.slash"
                         )
                     }
@@ -284,23 +320,12 @@ public struct VoicePackStudioView: View {
                             }
                         }
                     }
-                    Divider()
-                    Button {
-                        showingNvpackImporter = true
-                    } label: {
-                        Label(theme.tr("匯入 .nvpack 錄音包...", "Import .nvpack...", ".nvpack を読み込む..."), systemImage: "square.and.arrow.down")
-                    }
-                    Button {
-                        showingNewPackAlert = true
-                    } label: {
-                        Label(theme.tr("建立新錄音包...", "New Audio Pack...", "新規録音パック作成..."), systemImage: "plus.circle")
-                    }
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Image(systemName: activePack != nil ? "waveform.badge.mic" : "folder")
                             .foregroundStyle(activePack != nil ? Color.green : Color.secondary)
-                        Text(activePack.map { "\($0.packName) (\($0.slotFiles.count)/\(NKVoiceSlotCatalog.allSlots.count))" }
-                             ?? theme.tr("錄音包 (.nvpack)：未啟用", "Audio Pack: None", "録音パック：未使用"))
+                        Text(activePack.map { "\($0.packName) (\($0.slotFiles.count))" }
+                             ?? theme.tr("無錄音包", "No Pack", "パックなし"))
                             .font(.caption.bold())
                             .lineLimit(1)
                         Image(systemName: "chevron.up.chevron.down")
@@ -312,53 +337,17 @@ public struct VoicePackStudioView: View {
                     .background(Color.secondary.opacity(0.12), in: Capsule())
                 }
                 .buttonStyle(.plain)
+            }
 
-                Spacer()
-
-                if let pack = activePack {
-                    Button {
-                        Task {
-                            exportedNvpackURL = try? await audioManager.exportVoicePack(packID: pack.id)
-                        }
-                    } label: {
-                        Label(theme.tr("打包 .nvpack", "Export .nvpack"), systemImage: "square.and.arrow.up")
-                            .font(.caption2.bold())
-                    }
-                    .buttonStyle(.bordered)
-                }
-
-                if let shareURL = exportedNvpackURL {
+            if let shareURL = exportedNvpackURL {
+                HStack {
                     ShareLink(item: shareURL) {
-                        Text(theme.tr("分享", "Share"))
-                            .font(.caption2.bold())
+                        Label(theme.tr("分享剛打包的 .nvpack 語音包", "Share Exported .nvpack", "書き出した .nvpack を共有"), systemImage: "square.and.arrow.up")
+                            .font(.caption.bold())
                     }
+                    Spacer()
                 }
             }
-
-            // Context-Aware Isolation & Priority Banner
-            HStack(spacing: 6) {
-                Image(systemName: isEditingVoicevox ? "sparkles" : "arrow.triangle.branch")
-                    .font(.caption2.bold())
-                    .foregroundStyle(isEditingVoicevox ? Color.green : theme.routeGlowColor)
-                Text(isEditingVoicevox
-                     ? theme.tr(
-                         "VOICEVOX 角色台詞包與系統 TTS 完全分離儲存，編輯此處絕不影響系統 TTS。",
-                         "VOICEVOX character scripts are stored separately from System TTS — switching back never leaks character tone.",
-                         "VOICEVOXキャラ台本は標準TTSと完全分離保存されます。標準TTS切替時に口調が混ざることはありません。"
-                     )
-                     : theme.tr(
-                         "系統 TTS 採標準口調且不播報彩蛋；優先順序：匯入音檔 ＞ 系統 TTS 自訂文字 ＞ 預設文字。",
-                         "System TTS uses standard phrasing & never plays Easter Eggs. Priority: Audio Clip > Custom TTS > Default.",
-                         "標準TTSは標準口調でおまけ音声を再生しません。優先順位：音声ファイル ＞ カスタム文字 ＞ 標準文字。"
-                     ))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             if let msg = statusBanner {
                 Text(msg)
@@ -928,14 +917,15 @@ private struct VoiceSlotEditorSheet: View {
                     isRecordingMic = false
                 }
             }
-            .fileImporter(
-                isPresented: $showingAudioImporter,
-                allowedContentTypes: [.audio, .wav, .mp3, .mpeg4Audio, .item],
-                allowsMultipleSelection: false
-            ) { result in
-                if case .success(let urls) = result, let url = urls.first {
+            .sheet(isPresented: $showingAudioImporter) {
+                #if canImport(UIKit)
+                NKDocumentPickerSheet(contentTypes: [.item]) { url in
+                    showingAudioImporter = false
                     Task { await importExternalAudioClip(from: url) }
+                } onCancel: {
+                    showingAudioImporter = false
                 }
+                #endif
             }
         }
     }

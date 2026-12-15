@@ -112,6 +112,15 @@ public struct NKCustomVoicePackManifest: Identifiable, Codable, Sendable, Equata
     }
 }
 
+/// Req #91 (v1.0.48): For Japanese voice with an active `.nvpack` audio pack, chooses which engine voices slots
+/// that do NOT have a custom recorded audio clip in the pack.
+public enum NKJapaneseMissingSlotFallback: String, CaseIterable, Codable, Sendable, Identifiable {
+    case systemTTS = "systemTTS"
+    case voicevox = "voicevox"
+
+    public var id: String { rawValue }
+}
+
 /// Req #89 (v1.0.45): Cleanly separates System TTS text scripts from per-character VOICEVOX script packs.
 public enum NKVoiceScriptTarget: Hashable, Sendable {
     case systemTTS(NKVoiceLanguage)
@@ -190,11 +199,19 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Req #77 (v1.0.34): Native on-device VOICEVOX `.vvm` voice engine (ずんだもん & any `.vvm` character pack!).
     public let voicevox = VoicevoxEngineManager()
     public private(set) var installedPacks: [NKCustomVoicePackManifest] = []
+    /// Bug #118 (v1.0.48): `.nvpack` / `.nvpak` archive files discovered inside app Documents (`VoicePacks/`, root, `VoicevoxModels/`).
+    public private(set) var detectedLocalPackArchives: [URL] = []
+    @ObservationIgnored private var packFolderURLsByID: [UUID: URL] = [:]
     /// Req #78 (v1.0.35): Per-language user-edited TTS text overrides (`[NKVoiceLanguage.rawValue: [slotID: customText]]`),
     /// persisted under `"nknav.voice.customTtsTexts.v1"` so it is automatically included in `.nkbak` backups!
     public private(set) var customTtsTextsByLanguage: [String: [UInt32: String]] = [:]
     public var activePackID: UUID? {
         didSet { UserDefaults.standard.set(activePackID?.uuidString, forKey: "nknav.voice.activePackID") }
+    }
+    /// Req #91 (v1.0.48): When using a custom `.nvpack` under Japanese voice, chooses whether missing slots fall back
+    /// to standard Japanese System TTS or the active VOICEVOX `.vvm` character!
+    public var japanesePackFallbackMode: NKJapaneseMissingSlotFallback {
+        didSet { UserDefaults.standard.set(japanesePackFallbackMode.rawValue, forKey: "nknav.voice.jpPackFallbackMode") }
     }
     /// Configurable 0...500ms silent PCM wake-up buffer so Bluetooth HFP/A2DP intercoms never clip the first word!
     public var bluetoothLeadInSilenceMs: Int {
@@ -299,6 +316,16 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return dir
     }
 
+    /// Bug #118 (v1.0.48): Top-level visible `Documents/VoicePacks/` folder in iOS Files App (`我的 iPhone → NKNav 導航 → VoicePacks`)
+    /// so users can simply drop `.nvpack` / `.nvpak` files or unzipped folders directly into it!
+    public static var visibleVoicePacksDirectory: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? BackupManager.userDataDirectory
+        let dir = docs.appendingPathComponent("VoicePacks", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     public override init() {
         let savedMs = UserDefaults.standard.object(forKey: "nknav.voice.btLeadInMs") as? Int
         self.bluetoothLeadInSilenceMs = savedMs ?? 220
@@ -310,6 +337,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         self.voiceLanguage = UserDefaults.standard.string(forKey: "nknav.voice.language")
             .flatMap(NKVoiceLanguage.init(rawValue:)) ?? .traditionalChinese
         self.enableEasterEggVoices = UserDefaults.standard.object(forKey: "nknav.voice.easterEggs") as? Bool ?? true
+        self.japanesePackFallbackMode = UserDefaults.standard.string(forKey: "nknav.voice.jpPackFallbackMode")
+            .flatMap(NKJapaneseMissingSlotFallback.init(rawValue:)) ?? .systemTTS
         if let savedStr = UserDefaults.standard.string(forKey: "nknav.voice.activePackID") {
             self.activePackID = UUID(uuidString: savedStr)
         }
@@ -317,7 +346,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         super.init()
         speechSynthesizer.delegate = self
         installAudioSessionObservers()
+        _ = Self.visibleVoicePacksDirectory
         reloadInstalledPacks()
+        scanLocalVoicePackArchives()
     }
 
     private func installAudioSessionObservers() {
@@ -381,6 +412,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         self.voiceLanguage = UserDefaults.standard.string(forKey: "nknav.voice.language")
             .flatMap(NKVoiceLanguage.init(rawValue:)) ?? .traditionalChinese
         self.enableEasterEggVoices = UserDefaults.standard.object(forKey: "nknav.voice.easterEggs") as? Bool ?? true
+        self.japanesePackFallbackMode = UserDefaults.standard.string(forKey: "nknav.voice.jpPackFallbackMode")
+            .flatMap(NKJapaneseMissingSlotFallback.init(rawValue:)) ?? .systemTTS
         if let savedStr = UserDefaults.standard.string(forKey: "nknav.voice.activePackID") {
             self.activePackID = UUID(uuidString: savedStr)
         } else {
@@ -389,6 +422,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         self.lastAppliedMixMode = nil
         self.customTtsTextsByLanguage = Self.loadCustomTtsTextsFromDefaults()
         reloadInstalledPacks()
+        scanLocalVoicePackArchives()
         voicevox.reloadFromUserDefaults()
     }
 
@@ -420,9 +454,15 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return FileManager.default.fileExists(atPath: fileURL.path)
     }
 
-    /// Req #88 (v1.0.45): True when Japanese VOICEVOX `.vvm` neural character synthesis is actively governing playback.
+    /// Req #88 & #91 (v1.0.48): True when Japanese VOICEVOX `.vvm` neural character synthesis is actively governing speech:
+    /// - Strictly disabled for non-Japanese voice languages (`zh-TW` / `en-US`).
+    /// - When a custom `.nvpack` audio pack is active under Japanese, obeys `japanesePackFallbackMode` (`.voicevox` vs `.systemTTS`)!
     public var isVoicevoxSpeechActive: Bool {
-        voiceLanguage == .japanese && voicevox.isActive
+        guard voiceLanguage == .japanese && voicevox.isActive else { return false }
+        if activePackID != nil {
+            return japanesePackFallbackMode == .voicevox
+        }
+        return true
     }
 
     /// Req #89 (v1.0.45): The script target currently governing active playback (VOICEVOX character pack vs System TTS language).
@@ -623,20 +663,71 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
     public func reloadInstalledPacks() {
         var found: [NKCustomVoicePackManifest] = []
+        var folderMap: [UUID: URL] = [:]
         let fm = FileManager.default
-        if let folders = try? fm.contentsOfDirectory(at: Self.voicePacksRootDirectory, includingPropertiesForKeys: nil) {
-            for folder in folders {
-                let manifestURL = folder.appendingPathComponent("manifest.json")
-                if let data = try? Data(contentsOf: manifestURL),
-                   let m = try? JSONDecoder().decode(NKCustomVoicePackManifest.self, from: data) {
-                    found.append(m)
+        let searchRoots = [Self.voicePacksRootDirectory, Self.visibleVoicePacksDirectory]
+        for root in searchRoots {
+            if let entries = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+                for folder in entries {
+                    var isDir: ObjCBool = false
+                    guard fm.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else { continue }
+                    let manifestURL = folder.appendingPathComponent("manifest.json")
+                    if let data = try? Data(contentsOf: manifestURL),
+                       var m = try? JSONDecoder().decode(NKCustomVoicePackManifest.self, from: data) {
+                        if m.packName.isEmpty {
+                            m.packName = folder.lastPathComponent
+                        }
+                        if folderMap[m.id] == nil {
+                            folderMap[m.id] = folder
+                            found.append(m)
+                        }
+                    }
                 }
             }
         }
+        packFolderURLsByID = folderMap
         installedPacks = found.sorted { $0.createdAt > $1.createdAt }
-        if activePackID == nil, let first = installedPacks.first {
-            activePackID = first.id
+        if let activeID = activePackID, !installedPacks.contains(where: { $0.id == activeID }) {
+            activePackID = nil
         }
+    }
+
+    /// Bug #118 (v1.0.48): Scans visible app Documents folders (`VoicePacks/`, Documents root, and `VoicevoxModels/`)
+    /// for `.nvpack` / `.nvpak` archives so users can 1-tap import files dropped via Files App / Finder without fighting iOS's file picker!
+    public func scanLocalVoicePackArchives() {
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? BackupManager.userDataDirectory
+        let dirs = [
+            Self.visibleVoicePacksDirectory,
+            docs,
+            VoicevoxEngineManager.modelsDirectory
+        ]
+        var seen = Set<String>()
+        var archives: [URL] = []
+        for dir in dirs {
+            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { continue }
+            for url in items {
+                let ext = url.pathExtension.lowercased()
+                guard ext == "nvpack" || ext == "nvpak" else { continue }
+                if seen.insert(url.standardizedFileURL.path).inserted {
+                    archives.append(url)
+                }
+            }
+        }
+        detectedLocalPackArchives = archives.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        }
+    }
+
+    public func deletePack(_ packID: UUID) {
+        if let folder = packFolderURLsByID[packID] ?? Optional(Self.voicePacksRootDirectory.appendingPathComponent(packID.uuidString, isDirectory: true)) {
+            try? FileManager.default.removeItem(at: folder)
+        }
+        if activePackID == packID {
+            activePackID = nil
+        }
+        reloadInstalledPacks()
     }
 
     public func createNewPack(name: String, author: String = "自訂錄製") -> NKCustomVoicePackManifest {
@@ -648,6 +739,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     }
 
     public func folderURL(for packID: UUID) -> URL {
+        if let mapped = packFolderURLsByID[packID] {
+            return mapped
+        }
         let url = Self.voicePacksRootDirectory.appendingPathComponent(packID.uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

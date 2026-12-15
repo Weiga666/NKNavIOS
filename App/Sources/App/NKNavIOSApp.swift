@@ -891,7 +891,16 @@ public struct RootNavigationShellView: View {
             Task {
                 await audio.voicevox.importVvmFile(from: url)
                 hasCompletedWelcomeIntro = true
-                activeSheet = .voiceStudio
+                activeSheet = .settings
+            }
+            return
+        }
+        if ext == "zip" {
+            Task {
+                if (try? await audio.importVoicePack(from: url)) != nil {
+                    hasCompletedWelcomeIntro = true
+                    activeSheet = .voiceStudio
+                }
             }
             return
         }
