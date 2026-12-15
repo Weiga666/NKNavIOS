@@ -290,7 +290,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             trafficLightsAheadCount: { _ in 0 }
         )
         XCTAssertEqual(emArrive?.priority, .p1Arrival)
-        XCTAssertEqual(emArrive?.renderedDefaultText, "已抵達目的地，位於您的右側")
+        XCTAssertEqual(emArrive?.renderedDefaultText, "已抵達目的地，目的地就在您的右側")
+        XCTAssertEqual(emArrive?.tokens.map(\.slotID), [900016, 800303])
         XCTAssertEqual(engine.state, .arrived)
     }
 
@@ -375,7 +376,8 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
 
         let arrTokens = NavVoiceGuidanceEngine.buildArrivalAnnouncement(side: .right, language: .english)
         let arrText = arrTokens.map(\.text).joined(separator: ", ")
-        XCTAssertEqual(arrText, "you have arrived at your destination, on your right")
+        XCTAssertEqual(arrText, "you have arrived at your destination, your destination is on the right")
+        XCTAssertEqual(arrTokens.map(\.slotID), [900016, 800303])
     }
 
     /// Bug #69 & Req #22: Roundabout exit numbering + exit announcement & dual-signal spacing gating.
@@ -648,6 +650,7 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
 
         let arrivalToks = NavVoiceGuidanceEngine.buildArrivalAnnouncement(side: .right, language: .japanese)
         XCTAssertEqual(arrivalToks.map(\.text), ["目的地に到着しました", "目的地は右側です"])
+        XCTAssertEqual(arrivalToks.map(\.slotID), [900016, 800303])
 
         // Req #88 & #89 (v1.0.45): Neutral Japanese default catalog contains ZERO Zundamon 「なのだ」 phrasing,
         // while VOICEVOX Zundamon character presets carry dedicated 「〜なのだ！」 lines isolated from System TTS!

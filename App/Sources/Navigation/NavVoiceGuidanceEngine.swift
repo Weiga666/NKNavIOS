@@ -1056,7 +1056,9 @@ public struct NavVoiceGuidanceEngine: Sendable {
         }
     }
 
-    /// Section 5.4: Final arrival announcement (P1)
+    /// Section 5.4: Final arrival announcement (P1).
+    /// Bug #122 (v1.0.50): Binds left/right side tokens directly to customizable slots `800302` / `800303`
+    /// instead of `slotID: nil` so custom `.nvpack` voice packs NEVER fall back to System TTS upon arrival!
     public static func buildArrivalAnnouncement(
         side: NKDestinationSide,
         language: NKVoiceLanguage = .traditionalChinese
@@ -1064,28 +1066,14 @@ public struct NavVoiceGuidanceEngine: Sendable {
         let arrivedTxt = localizedText(slotID: 900016, fallbackZh: "已抵達目的地", language: language)
         switch side {
         case .left:
-            let sideTxt: String = {
-                switch language {
-                case .english: return "on your left"
-                case .japanese: return "目的地は左側です"
-                case .traditionalChinese: return "位於您的左側"
-                }
-            }()
             return [
                 NKVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: true),
-                NKVoiceToken(slotID: nil, text: sideTxt, pauseAfter: false)
+                NKVoiceToken(slotID: 800302, text: localizedText(slotID: 800302, fallbackZh: "目的地就在您的左側", language: language), pauseAfter: false)
             ]
         case .right:
-            let sideTxt: String = {
-                switch language {
-                case .english: return "on your right"
-                case .japanese: return "目的地は右側です"
-                case .traditionalChinese: return "位於您的右側"
-                }
-            }()
             return [
                 NKVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: true),
-                NKVoiceToken(slotID: nil, text: sideTxt, pauseAfter: false)
+                NKVoiceToken(slotID: 800303, text: localizedText(slotID: 800303, fallbackZh: "目的地就在您的右側", language: language), pauseAfter: false)
             ]
         case .ahead:
             return [NKVoiceToken(slotID: 900016, text: arrivedTxt, pauseAfter: false)]
