@@ -62,17 +62,17 @@ public enum LoudnessNormalizer {
         endIdx = min(frameLength - 1, endIdx + padFrames)
         let trimmedLen = max(1, endIdx - startIdx + 1)
 
-        // 2. Measure gated RMS power -> compute linear gain toward -16.0 LUFS (~ 0.1585 RMS)
+        // 2. Measure gated RMS power -> compute linear gain toward -13.0 LUFS (~ 0.224 RMS) for punchy Bluetooth clarity
         var sumSq: Double = 0.0
         for i in startIdx...endIdx {
             let s = Double(ch0[i])
             sumSq += s * s
         }
         let rms = sqrt(sumSq / Double(trimmedLen))
-        let targetRms = pow(10.0, -16.0 / 20.0) // ~0.1585
+        let targetRms = pow(10.0, -13.0 / 20.0) // ~0.2239
         let rawGain = (rms > 1e-5) ? (targetRms / rms) : 1.0
-        let clampedGain = Float(min(max(rawGain, 0.25), 8.0))
-        let ceiling: Float = 0.891 // -1.0 dBTP peak ceiling
+        let clampedGain = Float(min(max(rawGain, 0.25), 9.0))
+        let ceiling: Float = 0.94 // -0.5 dBTP peak ceiling
 
         guard let monoFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,

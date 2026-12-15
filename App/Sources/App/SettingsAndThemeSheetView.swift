@@ -175,8 +175,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.50"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "52"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.51"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "53"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -673,9 +673,26 @@ private struct VoiceSettingsContainerView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Toggle(isOn: $audio.voiceLoudnessBoost) {
-                    Label(theme.tr("語音響度增強（數位增益＋防破音）", "Loudness Boost (Digital Gain + Limiter)"), systemImage: "waveform.path.ecg")
-                        .font(.subheadline)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Label(theme.tr("語音響度增強", "Loudness Boost", "音量ブースト"), systemImage: "waveform.path.ecg")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker(theme.tr("語音響度增強", "Loudness Boost", "音量ブースト"), selection: $audio.voiceBoostLevel) {
+                            Text(theme.tr("原音", "Off", "オフ")).tag(NKVoiceBoostLevel.off)
+                            Text(theme.tr("標準", "Med", "標準")).tag(NKVoiceBoostLevel.standard)
+                            Text(theme.tr("超強", "Max", "最大")).tag(NKVoiceBoostLevel.ultra)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 185)
+                    }
+                    Text(theme.tr(
+                        "同步對自訂語音包（WAV/MP3/M4A）、VOICEVOX 與系統語音套用廣播級增益＋防破音，藍牙耳機與安全帽內一樣清晰宏亮。",
+                        "Applies broadcast gain + soft limiter to custom audio packs, VOICEVOX, and TTS for loud clarity on Bluetooth headsets.",
+                        "録音パック・VOICEVOX・標準TTSすべてに音量ブーストと音割れ防止を適用し、Bluetoothイヤホンでもはっきり聞こえます。"
+                    ))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 }
                 Toggle(isOn: $audio.enableEasterEggVoices) {
                     VStack(alignment: .leading, spacing: 2) {

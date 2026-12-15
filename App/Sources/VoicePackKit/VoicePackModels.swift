@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import CryptoKit
 #if canImport(AVFAudio)
 import AVFAudio
 #endif
@@ -110,6 +111,16 @@ public struct NKCustomVoicePackManifest: Identifiable, Codable, Sendable, Equata
             try c.encode(strTexts, forKey: .customTexts)
         }
     }
+}
+
+/// Bug #123 / Req #96 (v1.0.51): Unified broadcast loudness boost applied to custom `.nvpack` audio packs
+/// (WAV/MP3/M4A), VOICEVOX `.vvm`, and System TTS so Bluetooth headsets & helmet intercoms are genuinely loud!
+public enum NKVoiceBoostLevel: Int, CaseIterable, Codable, Sendable, Identifiable {
+    case off = 0       // 原音（不額外增益）
+    case standard = 1  // 標準增強（約 -10 dBFS RMS）
+    case ultra = 2     // 藍牙／安全帽超強（約 -6.9 dBFS RMS，最高 +19 dB 軟限幅，預設）
+
+    public var id: Int { rawValue }
 }
 
 /// Req #91 (v1.0.48): For Japanese voice with an active `.nvpack` audio pack, chooses which engine voices slots
@@ -224,15 +235,22 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             lastAppliedMixMode = nil
         }
     }
-    /// Bug #50 Fix: Wide voice volume scaling (0.1...1.0) + loud clarity boost mode (`voiceLoudnessBoost`).
+    /// Bug #50 & #123 Fix: Wide voice volume scaling (0.1...1.0) + 3-tier broadcast loudness boost (`voiceBoostLevel`),
+    /// applied uniformly to custom `.nvpack` audio files, VOICEVOX `.vvm`, AND System TTS!
     public var voiceVolume: Double {
         didSet { UserDefaults.standard.set(voiceVolume, forKey: "nknav.voice.volume") }
     }
-    public var voiceLoudnessBoost: Bool {
+    public var voiceBoostLevel: NKVoiceBoostLevel {
         didSet {
-            UserDefaults.standard.set(voiceLoudnessBoost, forKey: "nknav.voice.loudnessBoost")
+            UserDefaults.standard.set(voiceBoostLevel.rawValue, forKey: "nknav.voice.boostLevel")
+            UserDefaults.standard.set(voiceBoostLevel != .off, forKey: "nknav.voice.loudnessBoost")
+            boostedCustomClipCache.removeAll()
             lastAppliedMixMode = nil
         }
+    }
+    public var voiceLoudnessBoost: Bool {
+        get { voiceBoostLevel != .off }
+        set { voiceBoostLevel = newValue ? .ultra : .off }
     }
     /// Req #74 & #75 (v1.0.32–v1.0.33): Independent navigation voice language (`zh-TW` / `en-US` / `ja-JP`), decoupled from UI language!
     /// Bug #106 (v1.0.39): Switching voice language resets active voice-pack selections (`.nvpack` and Japanese-only VOICEVOX)
@@ -309,6 +327,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var sessionObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var isAudioSessionActive: Bool = false
     @ObservationIgnored private var lastEasterEggTimestamps: [UInt32: TimeInterval] = [:]
+    @ObservationIgnored private var boostedCustomClipCache: [String: Data] = [:]
 
     public static var voicePacksRootDirectory: URL {
         let dir = BackupManager.userDataDirectory.appendingPathComponent("VoicePacks", isDirectory: true)
@@ -333,7 +352,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             .flatMap(NKNavigationMusicMixMode.init(rawValue:)) ?? .duckMusic
         let savedVol = UserDefaults.standard.object(forKey: "nknav.voice.volume") as? Double
         self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.1, savedVol!)) : 1.0
-        self.voiceLoudnessBoost = UserDefaults.standard.object(forKey: "nknav.voice.loudnessBoost") as? Bool ?? true
+        if let savedLevel = UserDefaults.standard.object(forKey: "nknav.voice.boostLevel") as? Int,
+           let parsedLevel = NKVoiceBoostLevel(rawValue: savedLevel) {
+            self.voiceBoostLevel = parsedLevel
+        } else {
+            let legacyBoost = UserDefaults.standard.object(forKey: "nknav.voice.loudnessBoost") as? Bool ?? true
+            self.voiceBoostLevel = legacyBoost ? .ultra : .off
+        }
         self.voiceLanguage = UserDefaults.standard.string(forKey: "nknav.voice.language")
             .flatMap(NKVoiceLanguage.init(rawValue:)) ?? .traditionalChinese
         self.enableEasterEggVoices = UserDefaults.standard.object(forKey: "nknav.voice.easterEggs") as? Bool ?? true
@@ -408,7 +433,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             .flatMap(NKNavigationMusicMixMode.init(rawValue:)) ?? .duckMusic
         let savedVol = UserDefaults.standard.object(forKey: "nknav.voice.volume") as? Double
         self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.1, savedVol!)) : 1.0
-        self.voiceLoudnessBoost = UserDefaults.standard.object(forKey: "nknav.voice.loudnessBoost") as? Bool ?? true
+        if let savedLevel = UserDefaults.standard.object(forKey: "nknav.voice.boostLevel") as? Int,
+           let parsedLevel = NKVoiceBoostLevel(rawValue: savedLevel) {
+            self.voiceBoostLevel = parsedLevel
+        } else {
+            let legacyBoost = UserDefaults.standard.object(forKey: "nknav.voice.loudnessBoost") as? Bool ?? true
+            self.voiceBoostLevel = legacyBoost ? .ultra : .off
+        }
         self.voiceLanguage = UserDefaults.standard.string(forKey: "nknav.voice.language")
             .flatMap(NKVoiceLanguage.init(rawValue:)) ?? .traditionalChinese
         self.enableEasterEggVoices = UserDefaults.standard.object(forKey: "nknav.voice.easterEggs") as? Bool ?? true
@@ -1461,12 +1492,22 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         guard let pack = installedPacks.first(where: { $0.id == packID }),
               let rel = pack.slotFiles[slotID] else { return }
         let fileURL = folderURL(for: packID).appendingPathComponent(rel)
-        activateAudioSession()
-        if let player = try? AVAudioPlayer(contentsOf: fileURL) {
-            player.delegate = self
-            player.volume = Float(min(1.0, max(0.2, voiceVolume)))
-            activePlayer = player
-            player.play()
+        let level = voiceBoostLevel
+        let targetVol = Float(min(1.0, max(0.2, voiceVolume)))
+        let epoch = playbackEpoch
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let boostedData: Data? = (level != .off) ? await self.resolveBoostedCustomClipWav(url: fileURL, level: level) : nil
+            guard self.playbackEpoch == epoch, !self.isMuted else { return }
+            self.activateAudioSession()
+            let player: AVAudioPlayer? = boostedData.flatMap { try? AVAudioPlayer(data: $0) }
+                ?? (try? AVAudioPlayer(contentsOf: fileURL))
+            if let player {
+                player.delegate = self
+                player.volume = targetVol
+                self.activePlayer = player
+                player.play()
+            }
         }
     }
 
@@ -1635,14 +1676,28 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
         case .customFile(let customURL):
             currentSpeechPauseAfterSec = 0.0
-            if let player = try? AVAudioPlayer(contentsOf: customURL) {
+            // Bug #123 (v1.0.51): Apply unified broadcast loudness boost + silence trimming to `.nvpack` audio files
+            // (WAV / MP3 / M4A) so custom voice packs play at full Bluetooth/helmet loudness instead of quiet -18..-22 LUFS!
+            let level = voiceBoostLevel
+            let boostedWav: Data?
+            if level != .off {
+                isSynthesizingAudio = true
+                boostedWav = await resolveBoostedCustomClipWav(url: customURL, level: level)
+                isSynthesizingAudio = false
+                guard !Task.isCancelled, expectedEpoch == playbackEpoch, !isMuted else { return }
+            } else {
+                boostedWav = nil
+            }
+            let player: AVAudioPlayer? = boostedWav.flatMap { try? AVAudioPlayer(data: $0) }
+                ?? (try? AVAudioPlayer(contentsOf: customURL))
+            if let player {
                 player.delegate = self
                 player.volume = targetVol
                 currentItemStartedAt = Date().timeIntervalSince1970
-                currentItemEstimatedDuration = max(0.5, player.duration)
+                currentItemEstimatedDuration = max(0.35, player.duration)
                 activePlayer = player
                 if player.play() {
-                    prefetchNextVoicevoxClauseIfNeeded(expectedEpoch: expectedEpoch)
+                    prefetchNextQueueItemIfNeeded(expectedEpoch: expectedEpoch)
                     return
                 } else {
                     activePlayer = nil
@@ -1652,19 +1707,125 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
-    /// Bug #110 (v1.0.41): Speculatively pre-synthesizes the next queued Japanese VOICEVOX clause into disk cache
-    /// while the current clause is actively playing out of the speaker, eliminating inter-clause synthesis lag!
-    private func prefetchNextVoicevoxClauseIfNeeded(expectedEpoch: UInt64) {
-        guard isVoicevoxSpeechActive else { return }
-        guard let nextItem = promptQueue.first,
-              case .speech(let nextPhrase, _, let mode) = nextItem else { return }
-        if case .systemTtsOnly = mode { return }
-        let boost = voiceLoudnessBoost
-        prefetchTask?.cancel()
-        prefetchTask = Task { @MainActor [weak self] in
-            guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch else { return }
-            _ = await self.voicevox.synthesizeLoudnessBoostedWav(phrase: nextPhrase, highBoost: boost, applyTone: false)
+    /// Bug #110 + #123: Pre-synthesizes the next VOICEVOX clause OR pre-boosts the next custom `.nvpack` clip
+    /// in background while the current clip plays, eliminating inter-clip gaps on Bluetooth headsets!
+    private func prefetchNextQueueItemIfNeeded(expectedEpoch: UInt64) {
+        guard let nextItem = promptQueue.first else { return }
+        switch nextItem {
+        case .customFile(let nextURL):
+            let level = voiceBoostLevel
+            guard level != .off else { return }
+            prefetchTask?.cancel()
+            prefetchTask = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch else { return }
+                _ = await self.resolveBoostedCustomClipWav(url: nextURL, level: level)
+            }
+        case .speech(let nextPhrase, _, let mode):
+            guard isVoicevoxSpeechActive else { return }
+            if case .systemTtsOnly = mode { return }
+            let boost = voiceLoudnessBoost
+            prefetchTask?.cancel()
+            prefetchTask = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled, self.playbackEpoch == expectedEpoch else { return }
+                _ = await self.voicevox.synthesizeLoudnessBoostedWav(phrase: nextPhrase, highBoost: boost, applyTone: false)
+            }
         }
+    }
+
+    private func prefetchNextVoicevoxClauseIfNeeded(expectedEpoch: UInt64) {
+        prefetchNextQueueItemIfNeeded(expectedEpoch: expectedEpoch)
+    }
+
+    private static var customClipBoostCacheDir: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("CustomPackBoostCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Returns a cached loudness-boosted 16-bit mono WAV for any custom voice pack audio clip (WAV/MP3/M4A/CAF).
+    private func resolveBoostedCustomClipWav(url: URL, level: NKVoiceBoostLevel) async -> Data? {
+        guard level != .off else { return nil }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        let mtime = Int64(((attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0).rounded())
+        let cacheKey = "v3|\(level.rawValue)|\(url.path)|\(size)|\(mtime)"
+        if let mem = boostedCustomClipCache[cacheKey] {
+            return mem
+        }
+        let cacheDir = Self.customClipBoostCacheDir
+        let data: Data? = await Task.detached(priority: .userInitiated) {
+            let digest = SHA256.hash(data: Data(cacheKey.utf8))
+            let hex = digest.compactMap { String(format: "%02x", $0) }.joined()
+            let diskURL = cacheDir.appendingPathComponent("\(hex).wav")
+            if let cached = try? Data(contentsOf: diskURL), cached.count > 64 {
+                return cached
+            }
+            guard let boosted = Self.decodeAndBoostAudioFile(url: url, level: level) else {
+                return nil
+            }
+            try? boosted.write(to: diskURL, options: .atomic)
+            return boosted
+        }.value
+
+        if let data {
+            if boostedCustomClipCache.count >= 180 {
+                boostedCustomClipCache.removeAll(keepingCapacity: true)
+            }
+            boostedCustomClipCache[cacheKey] = data
+        }
+        return data
+    }
+
+    /// Decodes ANY iOS-supported audio file (WAV, MP3, M4A, AAC, CAF) via `AVAudioFile` in safe chunks
+    /// (handles VBR MP3/M4A where `inFile.length` can be approximate) and applies broadcast speech RMS
+    /// normalization + smooth `tanh` soft-clipping limiter for Bluetooth / helmet clarity!
+    nonisolated private static func decodeAndBoostAudioFile(url: URL, level: NKVoiceBoostLevel) -> Data? {
+        guard let inFile = try? AVAudioFile(forReading: url) else { return nil }
+        let format = inFile.processingFormat
+        let chCount = Int(format.channelCount)
+        let sampleRate = format.sampleRate
+        guard chCount >= 1, sampleRate >= 8_000 else { return nil }
+
+        let maxFrames = Int(sampleRate * 60.0) // 60s safety cap per navigation clip
+        let chunkFrames: AVAudioFrameCount = 8_192
+        guard let pcmBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunkFrames) else {
+            return nil
+        }
+
+        let estimated = max(0, min(maxFrames, Int(inFile.length)))
+        var mono: [Float] = []
+        mono.reserveCapacity(estimated)
+        let invCh = 1.0 / Float(chCount)
+
+        while mono.count < maxFrames {
+            pcmBuffer.frameLength = 0
+            do {
+                try inFile.read(into: pcmBuffer, frameCount: chunkFrames)
+            } catch {
+                break
+            }
+            let readCount = Int(pcmBuffer.frameLength)
+            if readCount <= 0 { break }
+            guard let chData = pcmBuffer.floatChannelData else { break }
+
+            if chCount == 1 {
+                let ptr = chData[0]
+                for i in 0..<readCount { mono.append(ptr[i]) }
+            } else {
+                let baseIdx = mono.count
+                mono.append(contentsOf: repeatElement(Float(0), count: readCount))
+                for c in 0..<chCount {
+                    let ptr = chData[c]
+                    for i in 0..<readCount { mono[baseIdx + i] += ptr[i] * invCh }
+                }
+            }
+            if readCount < Int(chunkFrames) { break }
+        }
+
+        guard mono.count > 64 else { return nil }
+        return encodeLoudnessBoostedWav(samples: mono, sampleRate: sampleRate, boostLevel: level)
     }
 
     /// Bug #100 + Req #74/#75 (v1.0.32–v1.0.33): Prefers the highest-quality installed voice for the active `voiceLanguage`
@@ -1703,7 +1864,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         utterance.pitchMultiplier = 1.0
         utterance.volume = 1.0
 
-        let boostEnabled = voiceLoudnessBoost
+        let level = voiceBoostLevel
         let pcmResult: (samples: [Float], sampleRate: Double)? = await withCheckedContinuation { continuation in
             final class CaptureBox: @unchecked Sendable {
                 let lock = NSLock()
@@ -1775,12 +1936,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         guard let (rawSamples, sr) = pcmResult, rawSamples.count > 128 else {
             return nil
         }
-        return Self.encodeLoudnessBoostedWav(samples: rawSamples, sampleRate: sr, highBoost: boostEnabled)
+        return Self.encodeLoudnessBoostedWav(samples: rawSamples, sampleRate: sr, boostLevel: level)
     }
 
-    /// Req #77: Parses a 16-bit mono/stereo PCM RIFF WAVE buffer (such as VOICEVOX Core output)
+    /// Req #77 & Bug #123: Parses a 16-bit mono/stereo PCM RIFF WAVE buffer (such as VOICEVOX Core output)
     /// and applies the same broadcast RMS loudness lift + smooth `tanh` soft-clipping limiter.
     nonisolated public static func boostWavLoudness(wavData: Data, highBoost: Bool) -> Data {
+        let level: NKVoiceBoostLevel = highBoost ? .ultra : .standard
         guard wavData.count > 44,
               String(data: wavData.prefix(4), encoding: .ascii) == "RIFF" else {
             return wavData
@@ -1834,10 +1996,10 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 samples.append(Float(s16) * inv)
             }
         }
-        return encodeLoudnessBoostedWav(samples: samples, sampleRate: sampleRate, highBoost: highBoost)
+        return encodeLoudnessBoostedWav(samples: samples, sampleRate: sampleRate, boostLevel: level)
     }
 
-    nonisolated private static func encodeLoudnessBoostedWav(samples rawSamples: [Float], sampleRate: Double, highBoost: Bool) -> Data {
+    nonisolated private static func encodeLoudnessBoostedWav(samples rawSamples: [Float], sampleRate: Double, boostLevel: NKVoiceBoostLevel) -> Data {
         // Bug #104 (v1.0.39): Trim excess leading/trailing dead silence (e.g. VOICEVOX pre/post phoneme padding)
         // down to crisp 20ms lead-in + 30ms tail so consecutive prompts feel snappy and natural!
         var firstActive = 0
@@ -1878,10 +2040,32 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             }
         }
         let rms = activeCount > 0 ? sqrt(sumSq / Double(activeCount)) : 0.08
-        // Target broadcast navigation speech loudness: -9 dBFS RMS (boost) vs -13 dBFS RMS (normal),
-        // giving a real +8 to +13 dB loudness lift over iOS default compact TTS (-22 LUFS)!
-        let targetRMS: Double = highBoost ? 0.34 : 0.22
-        let gain = Float(min(highBoost ? 5.5 : 3.2, max(1.2, targetRMS / max(0.018, rms))))
+        // Bug #100 & #123 (v1.0.51): Broadcast navigation loudness targets for Bluetooth headsets & helmet intercoms:
+        // - `.ultra` (default): -6.9 dBFS RMS (targetRMS 0.45, max +19 dB lift) with warm tanh soft-clipper
+        // - `.standard`:        -10.0 dBFS RMS (targetRMS 0.32, max +15 dB lift)
+        // - `.off`:             -13.2 dBFS RMS (targetRMS 0.22, gentle baseline)
+        let targetRMS: Double
+        let maxGain: Double
+        let limiterDrive: Float
+        let limiterCeiling: Float
+        switch boostLevel {
+        case .ultra:
+            targetRMS = 0.45
+            maxGain = 9.0
+            limiterDrive = 1.15
+            limiterCeiling = 0.98
+        case .standard:
+            targetRMS = 0.32
+            maxGain = 5.5
+            limiterDrive = 1.05
+            limiterCeiling = 0.96
+        case .off:
+            targetRMS = 0.22
+            maxGain = 3.0
+            limiterDrive = 1.0
+            limiterCeiling = 0.95
+        }
+        let gain = Float(min(maxGain, max(1.0, targetRMS / max(0.015, rms))))
 
         let sampleCount = samples.count
         let srU32 = UInt32(max(8_000, Int(sampleRate.rounded())))
@@ -1907,7 +2091,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         for s in samples {
             // Smooth tanh soft-clipping limiter keeps peaks warm & completely free of harsh digital crackle
             let driven = s * gain
-            let limited = tanh(driven * 1.05) * 0.96
+            let limited = tanh(driven * limiterDrive) * limiterCeiling
             pcm[outIdx] = Int16(max(-32767.0, min(32767.0, (limited * 32767.0).rounded())))
             outIdx += 1
         }
@@ -2065,24 +2249,32 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         deactivateSessionTask = nil
         let session = AVAudioSession.sharedInstance()
         if lastAppliedMixMode != musicMixMode {
-            // Bug #100 (v1.0.31): Avoid `.voicePrompt` mode which applies iOS's lower voice-prompt ceiling
-            // on speaker & Bluetooth headsets! Use `.default` (full 0 dBFS media headroom) with `.duckOthers`
-            // so boosted navigation audio plays at genuine full speaker/helmet loudness!
+            // Bug #100 & #123 (v1.0.51):
+            // 1. NEVER pass `.allowBluetoothA2DP` or `.allowAirPlay` with `.playback`! Apple only allows those
+            //    options on `.playAndRecord`/`.multiRoute`; passing them to `.playback` throws `paramErr (-50)`
+            //    and silently fails `setCategory`, leaving iOS in `.soloAmbient` without `.duckOthers`!
+            //    `.playback` automatically routes full-bandwidth stereo A2DP to Bluetooth headsets & AirPlay.
+            // 2. Avoid `.voicePrompt` mode which caps Bluetooth/speaker headroom; use `.default` for full 0 dBFS.
             let mode: AVAudioSession.Mode
             let options: AVAudioSession.CategoryOptions
             switch musicMixMode {
             case .duckMusic:
                 mode = .default
-                options = [.duckOthers, .allowBluetoothA2DP, .allowAirPlay]
+                options = [.mixWithOthers, .duckOthers]
             case .mixWithMusic:
                 mode = .default
-                options = [.mixWithOthers, .allowBluetoothA2DP, .allowAirPlay]
+                options = [.mixWithOthers]
             case .pauseSpokenAudio:
                 mode = .spokenAudio
-                options = [.interruptSpokenAudioAndMixWithOthers, .allowBluetoothA2DP, .allowAirPlay]
+                options = [.interruptSpokenAudioAndMixWithOthers]
             }
-            try? session.setCategory(.playback, mode: mode, options: options)
-            lastAppliedMixMode = musicMixMode
+            do {
+                try session.setCategory(.playback, mode: mode, options: options)
+                lastAppliedMixMode = musicMixMode
+            } catch {
+                // Safe fallback without extra options so playback still routes over Bluetooth A2DP
+                try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            }
         }
         if !isAudioSessionActive {
             try? session.setActive(true)
