@@ -187,6 +187,42 @@ public struct NKMapLibreView: View {
 }
 
 #if canImport(MapLibre)
+/// Req #103 (v1.0.54): Non-intrusive simultaneous touch observer that triggers temporary 120Hz ProMotion boost
+/// the instant the user touches, drags, or pinches the map, without blocking any MapLibre gesture recognizers.
+private final class NKTouchActivityGestureRecognizer: UIGestureRecognizer {
+    var onTouchBeganOrMoved: (() -> Void)?
+    var onTouchEnded: (() -> Void)?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        onTouchBeganOrMoved?()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        onTouchBeganOrMoved?()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        onTouchEnded?()
+        state = .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        onTouchEnded?()
+        state = .failed
+    }
+}
+
 private struct NKMapLibreRepresentable: UIViewRepresentable {
     let userCoordinate: CLLocationCoordinate2D
     let userHeading: Double
@@ -281,6 +317,18 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         tap.cancelsTouchesInView = false
         tap.require(toFail: lp)
         mapView.addGestureRecognizer(tap)
+        // Req #103 (v1.0.54): Instant 120Hz ProMotion boost during touch/pan/pinch/inertial deceleration
+        let touchBoostGR = NKTouchActivityGestureRecognizer(target: nil, action: nil)
+        touchBoostGR.delegate = context.coordinator
+        touchBoostGR.onTouchBeganOrMoved = { [weak coord = context.coordinator, weak mapView] in
+            guard let coord, let mapView else { return }
+            coord.beginInteractive120HzBoost(on: mapView)
+        }
+        touchBoostGR.onTouchEnded = { [weak coord = context.coordinator, weak mapView] in
+            guard let coord, let mapView else { return }
+            coord.endTouchHoldAndScheduleFpsRestore(on: mapView)
+        }
+        mapView.addGestureRecognizer(touchBoostGR)
         return mapView
     }
 
@@ -335,13 +383,17 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, MLNMapViewDelegate {
+    final class Coordinator: NSObject, MLNMapViewDelegate, UIGestureRecognizerDelegate {
         var parent: NKMapLibreRepresentable
         var lastDark: Bool?
         var lastGlowHex: String?
         var lastHC: Bool?
         var lastPerformanceSettings: NKPerformanceSettings?
         var isPausedForBackground: Bool = false
+        /// Req #103 (v1.0.54): Temporary 120Hz ProMotion boost while user touches, zooms, pans, or map decelerates.
+        private var isUserTouchingMap: Bool = false
+        private var isMapGestureDecelerating: Bool = false
+        private var touchBoostReleaseTask: Task<Void, Never>?
 
         private weak var mapViewRef: MLNMapView?
         private var displayLink: CADisplayLink?
@@ -404,10 +456,41 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             displayLink = nil
             recenterTask?.cancel()
             recenterTask = nil
+            touchBoostReleaseTask?.cancel()
+            touchBoostReleaseTask = nil
             for obs in observers {
                 NotificationCenter.default.removeObserver(obs)
             }
             observers.removeAll()
+        }
+
+        nonisolated func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            gestureRecognizer is NKTouchActivityGestureRecognizer || otherGestureRecognizer is NKTouchActivityGestureRecognizer
+        }
+
+        func beginInteractive120HzBoost(on mapView: MLNMapView) {
+            touchBoostReleaseTask?.cancel()
+            touchBoostReleaseTask = nil
+            let wasBoosted = isUserTouchingMap || isMapGestureDecelerating
+            isUserTouchingMap = true
+            if !wasBoosted {
+                applyThermalAwareFrameRate(to: mapView)
+            }
+        }
+
+        func endTouchHoldAndScheduleFpsRestore(on mapView: MLNMapView, delayMs: Int = 320) {
+            isUserTouchingMap = false
+            touchBoostReleaseTask?.cancel()
+            touchBoostReleaseTask = Task { @MainActor [weak self, weak mapView] in
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard !Task.isCancelled, let self, let mapView, !self.isPausedForBackground else { return }
+                if !self.isUserTouchingMap && !self.isMapGestureDecelerating {
+                    self.applyThermalAwareFrameRate(to: mapView)
+                }
+            }
         }
 
         func invalidateOverlayCache() {
@@ -477,6 +560,12 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
         private func effectiveTargetFps() -> Int {
             let perf = parent.performanceSettings
             let thermal = ProcessInfo.processInfo.thermalState
+            // Req #103 (v1.0.54): Always boost to silky 120Hz ProMotion during active touch, pinch/zoom, or
+            // inertial map glide (unless critically overheating), then drop cleanly back to Settings FPS when idle/navigating!
+            if (isUserTouchingMap || isMapGestureDecelerating) &&
+               !(perf.enableThermalFrameRateThrottle && thermal == .critical) {
+                return 120
+            }
             let isStationary = parent.speedKmh < 1.5
             var target = perf.mapFrameRateCap.rawValue
 
@@ -949,6 +1038,9 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 Task { @MainActor [weak self, weak mapView] in
                     guard let self, let mapView else { return }
                     self.isPausedForBackground = true
+                    self.isUserTouchingMap = false
+                    self.isMapGestureDecelerating = false
+                    self.touchBoostReleaseTask?.cancel()
                     self.displayLink?.isPaused = true
                     mapView.layer.removeAllAnimations()
                     mapView.preferredFramesPerSecond = .lowPower
@@ -1300,13 +1392,16 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             }
         }
 
-        // DEF-10a Fix: Detect genuine human touch gestures on MLNMapView -> pause auto-follow!
+        // DEF-10a + Req #103 (v1.0.54) Fix: Detect genuine human touch gestures on MLNMapView -> pause auto-follow & boost to 120Hz!
         nonisolated func mapView(_ mapView: MLNMapView, regionWillChangeAnimated animated: Bool) {
             MainActor.assumeIsolated {
                 let userTouched = mapView.gestureRecognizers?.contains(where: {
-                    $0.state == .began || $0.state == .changed
+                    !($0 is NKTouchActivityGestureRecognizer) && ($0.state == .began || $0.state == .changed)
                 }) ?? false
                 guard userTouched else { return }
+
+                isMapGestureDecelerating = true
+                beginInteractive120HzBoost(on: mapView)
 
                 if parent.isFollowingUser {
                     parent.isFollowingUser = false
@@ -1318,6 +1413,16 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                         guard !Task.isCancelled else { return }
                         self?.parent.isFollowingUser = true
                     }
+                }
+            }
+        }
+
+        // Req #103 (v1.0.54): Once pan/pinch/inertial deceleration finishes, restore configured Settings FPS!
+        nonisolated func mapView(_ mapView: MLNMapView, regionDidChangeAnimated animated: Bool) {
+            MainActor.assumeIsolated {
+                if isMapGestureDecelerating {
+                    isMapGestureDecelerating = false
+                    endTouchHoldAndScheduleFpsRestore(on: mapView, delayMs: 240)
                 }
             }
         }

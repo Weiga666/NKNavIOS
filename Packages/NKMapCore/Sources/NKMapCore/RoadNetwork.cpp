@@ -2304,19 +2304,35 @@ std::optional<RoadSnapResult> RoadNetwork::snapToRoad(
                     const double raw_score = dist + heading_penalty_m;
                     double effective_score = raw_score;
 
-                    // Bug #17, #25 & #112 (v1.0.42): ONLY grant HMM continuity & active-route affinity to heading-compatible links!
-                    // Tighten active-route affinity to <= 14m & heading <= 45 deg so turning off-route breaks free immediately!
+                    // Bug #17, #25, #112 & #126 (v1.0.54):
+                    // 1. ONLY grant HMM continuity & active-route affinity to heading-compatible links!
+                    // 2. NEVER let `active_route_links` pull a ground/surface vehicle vertically up onto a disconnected
+                    //    overhead viaduct/elevated deck (or vice versa) without traversing a connected ramp!
                     if (!is_opposite_wrong_way) {
-                        if (previous_link_id.has_value() && dist <= 24.0 && heading_err_deg <= 55.0) {
+                        bool topologically_connected_to_prev = false;
+                        bool disconnected_elevation_jump = false;
+                        if (previous_link_id.has_value() && *previous_link_id < links_.size()) {
+                            const auto& prev_cl = links_[*previous_link_id];
                             if (gl_id == *previous_link_id) {
-                                effective_score -= 5.5;
+                                topologically_connected_to_prev = true;
+                                if (dist <= 24.0 && heading_err_deg <= 55.0) {
+                                    effective_score -= 5.5;
+                                }
                             } else if (areLinksTopologicallyConnected(*previous_link_id, gl_id)) {
-                                effective_score -= 4.5;
+                                topologically_connected_to_prev = true;
+                                if (dist <= 24.0 && heading_err_deg <= 55.0) {
+                                    effective_score -= 4.5;
+                                }
+                            } else if (prev_cl.isElevated() != cl.isElevated()) {
+                                // Disconnected vertical layer jump (surface <-> elevated viaduct without a ramp!)
+                                disconnected_elevation_jump = true;
+                                effective_score += 12.0;
                             }
                         }
-                        if (active_route_links != nullptr && dist <= 14.0 && heading_err_deg <= 45.0 &&
+                        if (!disconnected_elevation_jump &&
+                            active_route_links != nullptr && dist <= 14.0 && heading_err_deg <= 45.0 &&
                             active_route_links->count(gl_id) > 0) {
-                            effective_score -= 3.0;
+                            effective_score -= topologically_connected_to_prev ? 3.0 : 1.5;
                         }
                     }
 

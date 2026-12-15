@@ -740,4 +740,63 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertEqual(eng.state, .waitComplete)
         }
     }
+
+    /// Req #99 (v1.0.54 — Option A): Dense unsignalized intersections must hold P2 ("前方路口左轉")
+    /// until clearing the intervening same-side turnable cross-street (with 22m safety floor)!
+    func testDenseUnsignalizedIntersectionsHoldP2UntilCleared() {
+        let target = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: false, actionSlot: 900002, actionText: "左轉")
+        var eng = NavVoiceGuidanceEngine(steps: [target])
+        eng.updateSmoothedSpeed(speedKmh: 40.0, timestamp: 1.0)
+        // Initial P4 at 500m
+        _ = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 500 }, currentRouteStepIndex: 1) { _ in
+            NKSignalAheadContext(countAhead: 0, interveningSameSideUnsigIntersectionCount: 1)
+        }
+        // P3 at 300m
+        let p3 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 300 }, currentRouteStepIndex: 1) { _ in
+            NKSignalAheadContext(countAhead: 0, interveningSameSideUnsigIntersectionCount: 1)
+        }
+        XCTAssertEqual(p3?.priority, .p3Preview)
+        XCTAssertEqual(p3?.renderedDefaultText, "300 公尺後，左轉")
+
+        // At 68m (inside D_pre ~78m, BEFORE passing the first unsignalized intersection 35m ahead): MUST HOLD P2!
+        let held = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 68 }, currentRouteStepIndex: 1) { _ in
+            NKSignalAheadContext(countAhead: 0, interveningSameSideUnsigIntersectionCount: 1)
+        }
+        XCTAssertNil(held)
+        XCTAssertEqual(eng.state, .preManeuver)
+
+        // At 32m (just cleared the intervening unsignalized intersection): immediately emits P2!
+        let p2 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 32 }, currentRouteStepIndex: 1) { _ in
+            NKSignalAheadContext(countAhead: 0, interveningSameSideUnsigIntersectionCount: 0)
+        }
+        XCTAssertEqual(p2?.priority, .p2PreManeuver)
+        XCTAssertEqual(p2?.renderedDefaultText, "前方路口左轉")
+        XCTAssertEqual(eng.state, .waitComplete)
+    }
+
+    /// Req #100 (v1.0.54): Same-road fast <-> slow lane switches announce "進入慢車道" / "進入快車道" as full P4->P3->P2 actions!
+    func testFastSlowLaneSwitchAnnouncedAsAction() {
+        let enterSlow = makeStep(
+            routeIdx: 1,
+            distFromPrev: 500,
+            category: .rampOrHighway,
+            atSignal: false,
+            actionSlot: 500505,
+            actionText: "進入慢車道"
+        )
+        var eng = NavVoiceGuidanceEngine(steps: [enterSlow])
+        eng.updateSmoothedSpeed(speedKmh: 40.0, timestamp: 1.0)
+
+        let p4 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 500 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 0 })
+        XCTAssertEqual(p4?.priority, .p4PostManeuver)
+        XCTAssertEqual(p4?.renderedDefaultText, "繼續行駛，500 公尺後，進入慢車道")
+
+        let p3 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 300 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 0 })
+        XCTAssertEqual(p3?.priority, .p3Preview)
+        XCTAssertEqual(p3?.renderedDefaultText, "300 公尺後，進入慢車道")
+
+        let p2 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 75 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 0 })
+        XCTAssertEqual(p2?.priority, .p2PreManeuver)
+        XCTAssertEqual(p2?.renderedDefaultText, "前方進入慢車道")
+    }
 }

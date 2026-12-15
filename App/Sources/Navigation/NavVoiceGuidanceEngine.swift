@@ -47,22 +47,27 @@ public struct NKVoiceGuidanceEmission: Sendable, Equatable {
     }
 }
 
-/// Req #22: Traffic-light geometry ahead of the active turning step.
+/// Req #22 + Req #99: Traffic-light & unsignalized cross-street geometry ahead of the active turning step.
 public struct NKSignalAheadContext: Sendable, Equatable {
     public let countAhead: Int
     /// Distance (meters) from vehicle to the FIRST upcoming traffic light before the turn.
     public let distToFirstLightMeters: Double
     /// Spacing (meters) between the second-to-last and final (turn) traffic light.
     public let spacingBetweenLastTwoLightsMeters: Double
+    /// Req #99 (v1.0.54 — Option A): Count of legally turnable same-side unsignalized cross-streets strictly
+    /// between the vehicle and an unsignalized target turn intersection.
+    public let interveningSameSideUnsigIntersectionCount: Int
 
     public init(
         countAhead: Int,
         distToFirstLightMeters: Double = 9999.0,
-        spacingBetweenLastTwoLightsMeters: Double = 9999.0
+        spacingBetweenLastTwoLightsMeters: Double = 9999.0,
+        interveningSameSideUnsigIntersectionCount: Int = 0
     ) {
         self.countAhead = countAhead
         self.distToFirstLightMeters = distToFirstLightMeters
         self.spacingBetweenLastTwoLightsMeters = spacingBetweenLastTwoLightsMeters
+        self.interveningSameSideUnsigIntersectionCount = interveningSameSideUnsigIntersectionCount
     }
 }
 
@@ -477,6 +482,16 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     : dPreVal
                 if rem <= effectivePreTrigger {
                     if step.isDestination {
+                        // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
+                        // When an unsignalized turn lies behind another close turnable unsignalized cross-street on the
+                        // same side, hold P2 ("前方路口左轉／右轉") until clearing the intervening cross-street (with 22m safety floor)!
+                        if !step.atSignal && step.category == .intersectionTurn && rem > 22.0 {
+                            let sigCtx = signalContextForStep(step)
+                            if sigCtx.interveningSameSideUnsigIntersectionCount > 0 {
+                                return nil
+                            }
+                        }
+
                         steps[activeIndex].previewAnnounced = true
                         steps[activeIndex].preAnnounced = true
                         state = .waitComplete
@@ -492,6 +507,16 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         let prio: NKVoicePriority = (rem < dCloseVal) ? .p1Arrival : .p2PreManeuver
                         return NKVoiceGuidanceEmission(priority: prio, tokens: tokens)
                     } else if step.isStraightLaneKeep {
+                        // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
+                        // When an unsignalized turn lies behind another close turnable unsignalized cross-street on the
+                        // same side, hold P2 ("前方路口左轉／右轉") until clearing the intervening cross-street (with 22m safety floor)!
+                        if !step.atSignal && step.category == .intersectionTurn && rem > 22.0 {
+                            let sigCtx = signalContextForStep(step)
+                            if sigCtx.interveningSameSideUnsigIntersectionCount > 0 {
+                                return nil
+                            }
+                        }
+
                         steps[activeIndex].previewAnnounced = true
                         steps[activeIndex].preAnnounced = true
                         state = .waitComplete
@@ -515,7 +540,17 @@ public struct NavVoiceGuidanceEngine: Sendable {
                                    sigCtx.distToFirstLightMeters >= 20.0 {
                                     // P3 didn't use dual-signal wording (e.g. 3 lights were ahead at 300m) ->
                                     // emit clear "過下個紅綠燈後，在第二個紅綠燈..." at P2 and finish!
-                                    steps[activeIndex].previewAnnounced = true
+                                    // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
+                        // When an unsignalized turn lies behind another close turnable unsignalized cross-street on the
+                        // same side, hold P2 ("前方路口左轉／右轉") until clearing the intervening cross-street (with 22m safety floor)!
+                        if !step.atSignal && step.category == .intersectionTurn && rem > 22.0 {
+                            let sigCtx = signalContextForStep(step)
+                            if sigCtx.interveningSameSideUnsigIntersectionCount > 0 {
+                                return nil
+                            }
+                        }
+
+                        steps[activeIndex].previewAnnounced = true
                                     steps[activeIndex].dualSignalPreAnnounced = true
                                     steps[activeIndex].preAnnounced = true
                                     state = .waitComplete
@@ -532,6 +567,16 @@ public struct NavVoiceGuidanceEngine: Sendable {
                                 }
                                 // Otherwise (P3 already announced dual-signal, or < 20m to intervening light, or >= 3 lights):
                                 // hold P2 until the vehicle passes the intervening light (`countAhead <= 1`)!
+                                return nil
+                            }
+                        }
+
+                        // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
+                        // When an unsignalized turn lies behind another close turnable unsignalized cross-street on the
+                        // same side, hold P2 ("前方路口左轉／右轉") until clearing the intervening cross-street (with 22m safety floor)!
+                        if !step.atSignal && step.category == .intersectionTurn && rem > 22.0 {
+                            let sigCtx = signalContextForStep(step)
+                            if sigCtx.interveningSameSideUnsigIntersectionCount > 0 {
                                 return nil
                             }
                         }
@@ -567,6 +612,16 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     if rem >= dPreviewVal + Self.defaultBufferMeters {
                         state = .preview
                     } else {
+                        // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
+                        // When an unsignalized turn lies behind another close turnable unsignalized cross-street on the
+                        // same side, hold P2 ("前方路口左轉／右轉") until clearing the intervening cross-street (with 22m safety floor)!
+                        if !step.atSignal && step.category == .intersectionTurn && rem > 22.0 {
+                            let sigCtx = signalContextForStep(step)
+                            if sigCtx.interveningSameSideUnsigIntersectionCount > 0 {
+                                return nil
+                            }
+                        }
+
                         steps[activeIndex].previewAnnounced = true
                         state = .preManeuver
                     }
@@ -1164,9 +1219,10 @@ public struct NavVoiceGuidanceEngine: Sendable {
 
     public static func actionTokenInfo(for step: NKRouteStep) -> (UInt32, String) {
         let code = step.voiceSemanticCode
-        // Item #6 (v1.0.20): Standalone fast/slow parallel lane shift speaks "靠左進入快車道" / "靠右進入慢車道"
-        if code == 500504 { return (500504, "靠左進入快車道") }
-        if code == 500505 { return (500505, "靠右進入慢車道") }
+        // Req #100 (v1.0.54): Standalone same-road fast <-> slow lane shift speaks "進入快車道" / "進入慢車道"
+        // as a first-class maneuver action through the full P4 -> P3 -> P2 pipeline!
+        if code == 500504 { return (500504, "進入快車道") }
+        if code == 500505 { return (500505, "進入慢車道") }
         let fromCatalog = NKVoiceSlotCatalog.defaultText(for: code)
         if !fromCatalog.isEmpty {
             return (code, fromCatalog)

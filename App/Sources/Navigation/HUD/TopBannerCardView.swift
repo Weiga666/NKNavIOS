@@ -441,33 +441,50 @@ private struct TopLeftTurnGuidanceView: View {
 
     @ViewBuilder
     private func laneArrowGuidanceBar(masks: [UInt16], recommendedMask: UInt8, hint: String?) -> some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 3) {
-                ForEach(Array(masks.enumerated()), id: \.offset) { idx, mask in
-                    let isRec = (recommendedMask & UInt8(1 << min(idx, 7))) != 0
-                    let tint: Color = isRec ? theme.routeGlowColor : Color.white.opacity(0.38)
-                    laneArrowSymbolView(for: mask, tint: tint)
-                        .frame(minWidth: 20, minHeight: 20)
-                        .padding(.horizontal, 2)
-                        .background(
-                            isRec ? theme.routeGlowColor.opacity(0.22) : Color.white.opacity(0.08),
-                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(isRec ? theme.routeGlowColor.opacity(0.80) : Color.white.opacity(0.12), lineWidth: 0.9)
-                        )
-                }
-            }
-            if let hint {
-                Text(hint)
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(theme.routeGlowColor)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+        let stackHintBelow = masks.count >= 5
+        let boxMinSize: CGFloat = masks.count >= 6 ? 18 : 20
+        let laneRow = HStack(spacing: masks.count >= 6 ? 2.5 : 3) {
+            ForEach(Array(masks.enumerated()), id: \.offset) { idx, mask in
+                let isRec = (recommendedMask & UInt8(1 << min(idx, 7))) != 0
+                let tint: Color = isRec ? theme.routeGlowColor : Color.white.opacity(0.38)
+                laneArrowSymbolView(for: mask, tint: tint)
+                    .frame(minWidth: boxMinSize, minHeight: boxMinSize)
+                    .padding(.horizontal, masks.count >= 6 ? 1.5 : 2)
+                    .background(
+                        isRec ? theme.routeGlowColor.opacity(0.22) : Color.white.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(isRec ? theme.routeGlowColor.opacity(0.80) : Color.white.opacity(0.12), lineWidth: 0.9)
+                    )
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        if stackHintBelow {
+            VStack(alignment: .leading, spacing: 3) {
+                laneRow
+                if let hint {
+                    Text(hint)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(theme.routeGlowColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(spacing: 6) {
+                laneRow
+                if let hint {
+                    Text(hint)
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(theme.routeGlowColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     @ViewBuilder

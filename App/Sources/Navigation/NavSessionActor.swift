@@ -872,10 +872,19 @@ public final class NavSessionController {
                     effectiveSnap = candidate
                 }
             } else {
-                // Bug #17, #33 & #112 (v1.0.42): Require 3 consistent samples for parallel-road jitter in cruise,
-                // BUT in active navigation break free in 1–2 ticks when the vehicle genuinely turned onto a closer non-route street!
+                // Bug #17, #33, #112 & #126 (v1.0.54):
+                // - In active navigation, break free in 1–2 ticks when turning onto a closer non-route street on the SAME layer.
+                // - NEVER teleport vertically between disconnected surface <-> elevated viaduct layers in 1–2 seconds!
+                //   When a driver stays on a ground surface road underneath an elevated route ramp/viaduct, hold ground lock
+                //   unless barometric layer lock confirms elevation change OR 5 sustained samples clearly favor the other deck.
                 let connected = await routingClient.areLinksConnected(prevID, candidate.globalLinkID)
+                let disconnectedElevationJump = !connected && (prevSnap.isElevated != candidate.isElevated)
+                let barometerMatchesCandidateLayer: Bool = {
+                    if candidate.isElevated { return sample.inferredLayerLock == .elevatedOnly }
+                    return sample.inferredLayerLock == .surfaceOnly
+                }()
                 let clearlyOffActiveRouteCand: Bool = {
+                    guard !disconnectedElevationJump else { return false }
                     guard driveMode == .activeNavigation, let r = activeRoute, !r.linkIDs.isEmpty else { return false }
                     let candOff = !r.linkIDs.contains(candidate.globalLinkID)
                     let headingDivergedFromPrev = effectiveHeadingHint.map {
@@ -884,10 +893,18 @@ public final class NavSessionController {
                     return candOff && candidate.distanceMeters <= 12.0 &&
                         (headingDivergedFromPrev || candidate.distanceMeters + 6.0 < prevSnap.distanceMeters)
                 }()
-                if connected || clearlyOffActiveRouteCand || (candidate.distanceMeters < 3.0 && prevSnap.distanceMeters > 14.0) {
+                if connected || clearlyOffActiveRouteCand ||
+                   (!disconnectedElevationJump && candidate.distanceMeters < 3.0 && prevSnap.distanceMeters > 14.0) {
                     pendingSwitchLinkID = nil
                     pendingSwitchCount = 0
                     effectiveSnap = candidate
+                } else if disconnectedElevationJump && !barometerMatchesCandidateLayer &&
+                          prevSnap.distanceMeters <= 16.0 &&
+                          candidate.distanceMeters + 5.0 >= prevSnap.distanceMeters {
+                    // Reject spurious vertical jump (surface <-> elevated) while still tightly aligned with current layer!
+                    pendingSwitchLinkID = nil
+                    pendingSwitchCount = 0
+                    effectiveSnap = prevSnap
                 } else if driveMode != .activeNavigation &&
                           candidate.distanceMeters > 32.0 &&
                           prevSnap.distanceMeters < 18.0 {
@@ -910,7 +927,9 @@ public final class NavSessionController {
                         pendingSwitchLinkID = candidate.globalLinkID
                         pendingSwitchCount = 1
                     }
-                    let switchThreshold = (driveMode == .activeNavigation) ? 2 : 3
+                    let switchThreshold: Int = disconnectedElevationJump
+                        ? (barometerMatchesCandidateLayer ? 2 : 5)
+                        : ((driveMode == .activeNavigation) ? 2 : 3)
                     if pendingSwitchCount >= switchThreshold {
                         pendingSwitchLinkID = nil
                         pendingSwitchCount = 0
@@ -1675,19 +1694,46 @@ public final class NavSessionController {
 
     // Section Speed Zone monitor extracted to `NavSession+SectionSpeed.swift` (Audit #5, #8, #9, v1.0.25)
 
-    /// Req #22 Helper: Computes exact count, distance to 1st upcoming traffic light, and spacing between last two lights.
+    /// Req #22 + Req #99 (v1.0.54 — Option A): Computes traffic-light geometry AND intervening same-side unsignalized
+    /// turnable cross-streets ahead of the active turning step.
     private func computeSignalAheadContext(
         for vStep: NKVoiceGuidanceStep,
         in route: NKCalculatedRoute,
         currentSegIndex: Int
     ) -> NKSignalAheadContext {
+        let maxIdx = max(0, cumulativeRemainingMeters.count - 1)
+        let targetVtx = min(vStep.polylineVertexIndex, maxIdx)
+        let targetCumRem = (targetVtx < cumulativeRemainingMeters.count) ? cumulativeRemainingMeters[targetVtx] : 0.0
+
+        // Req #99 (Option A): For an unsignalized intersection turn, count turnable same-side unsignalized
+        // cross-streets strictly between the vehicle and at least 12m before the target turn intersection!
+        var interveningUnsigCount = 0
+        if !vStep.atSignal && vStep.category == .intersectionTurn {
+            let isLeftTurn = [UInt32(900002), 900007, 900009, 400300, 900050].contains(vStep.actionSlotID)
+            let isRightTurn = [UInt32(900001), 900004, 900006].contains(vStep.actionSlotID)
+            let candidates: [Int] = isLeftTurn
+                ? route.unsignalizedLeftTurnVertexIndices
+                : (isRightTurn ? route.unsignalizedRightTurnVertexIndices : [])
+            for uVtx in candidates where uVtx > currentSegIndex && uVtx < vStep.polylineVertexIndex {
+                let clamped = min(uVtx, maxIdx)
+                let distBeforeTarget = (clamped < cumulativeRemainingMeters.count)
+                    ? max(0.0, cumulativeRemainingMeters[clamped] - targetCumRem)
+                    : 0.0
+                if distBeforeTarget >= 12.0 {
+                    interveningUnsigCount += 1
+                }
+            }
+        }
+
         let lights = route.trafficLightVertexIndices.filter { vIdx in
             vIdx > currentSegIndex && vIdx <= vStep.polylineVertexIndex + 1
         }
         guard !lights.isEmpty else {
-            return NKSignalAheadContext(countAhead: 0)
+            return NKSignalAheadContext(
+                countAhead: 0,
+                interveningSameSideUnsigIntersectionCount: interveningUnsigCount
+            )
         }
-        let maxIdx = max(0, cumulativeRemainingMeters.count - 1)
         let firstVtx = min(lights.first!, maxIdx)
         let distToFirst: Double = (firstVtx < cumulativeRemainingMeters.count)
             ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[firstVtx])
@@ -1703,7 +1749,8 @@ public final class NavSessionController {
         return NKSignalAheadContext(
             countAhead: lights.count,
             distToFirstLightMeters: distToFirst,
-            spacingBetweenLastTwoLightsMeters: spacingLastTwo
+            spacingBetweenLastTwoLightsMeters: spacingLastTwo,
+            interveningSameSideUnsigIntersectionCount: interveningUnsigCount
         )
     }
 

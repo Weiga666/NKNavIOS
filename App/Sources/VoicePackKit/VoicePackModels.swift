@@ -218,6 +218,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public private(set) var detectedLocalPackArchives: [URL] = []
     /// Bug #124 (v1.0.52): Live Bluetooth/audio-session diagnostics shown in Voice Settings so volume/route issues are immediately visible.
     public private(set) var lastAudioDiagnosticsSummary: String = ""
+    /// Req #101 (v1.0.54): True while continuous looping test playback is active so the user can tune both
+    /// the in-app volume slider and iPhone's independent VoicePrompt hardware volume simultaneously!
+    public private(set) var isContinuousVolumeTestPlaying: Bool = false
     @ObservationIgnored private var packFolderURLsByID: [UUID: URL] = [:]
     /// Req #78 (v1.0.35): Per-language user-edited TTS text overrides (`[NKVoiceLanguage.rawValue: [slotID: customText]]`),
     /// persisted under `"nknav.voice.customTtsTexts.v1"` so it is automatically included in `.nkbak` backups!
@@ -251,10 +254,24 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             lastAppliedMixMode = nil
         }
     }
-    /// Bug #50 & #123 Fix: Wide voice volume scaling (0.1...1.0) + 3-tier broadcast loudness boost (`voiceBoostLevel`),
-    /// applied uniformly to custom `.nvpack` audio files, VOICEVOX `.vvm`, AND System TTS!
+    /// Bug #50, #123 & #127 (v1.0.54): True perceptual logarithmic audio taper (0.05...1.0 -> pow 2.2) so dragging
+    /// the slider produces clear, immediate loudness changes (and updates any currently playing audio in real time!).
     public var voiceVolume: Double {
-        didSet { UserDefaults.standard.set(voiceVolume, forKey: "nknav.voice.volume") }
+        didSet {
+            UserDefaults.standard.set(voiceVolume, forKey: "nknav.voice.volume")
+            let liveVol = effectivePlayerVolume
+            activePlayer?.volume = liveVol
+            volumeTestLoopPlayer?.volume = liveVol
+            chimePlayer?.volume = liveVol
+            overspeedAlarmPlayer?.volume = Float(min(1.0, Double(liveVol) * 0.92))
+        }
+    }
+
+    private var effectivePlayerVolume: Float {
+        let clamped = min(1.0, max(0.0, voiceVolume))
+        if clamped <= 0.01 { return 0.0 }
+        // True perceptual taper: 100% -> 1.0 (0 dB), 50% -> 0.22 (-13 dB), 25% -> 0.047 (-26 dB), 10% -> 0.006 (-44 dB)
+        return Float(pow(clamped, 2.2))
     }
     public var voiceBoostLevel: NKVoiceBoostLevel {
         didSet {
@@ -329,6 +346,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var activeUtteranceDidStart: Bool = false
     @ObservationIgnored private var lastAppliedMixMode: NKNavigationMusicMixMode?
     @ObservationIgnored private var activePlayer: AVAudioPlayer?
+    @ObservationIgnored private var volumeTestLoopPlayer: AVAudioPlayer?
+    @ObservationIgnored private var volumeTestPrepTask: Task<Void, Never>?
     @ObservationIgnored private var leadInPlayer: AVAudioPlayer?
     @ObservationIgnored private var chimePlayer: AVAudioPlayer?
     @ObservationIgnored private var overspeedAlarmPlayer: AVAudioPlayer?
@@ -368,7 +387,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         self.musicMixMode = UserDefaults.standard.string(forKey: "nknav.voice.musicMixMode")
             .flatMap(NKNavigationMusicMixMode.init(rawValue:)) ?? .duckMusic
         let savedVol = UserDefaults.standard.object(forKey: "nknav.voice.volume") as? Double
-        self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.1, savedVol!)) : 1.0
+        self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.0, savedVol!)) : 1.0
         if let savedLevel = UserDefaults.standard.object(forKey: "nknav.voice.boostLevel") as? Int,
            let parsedLevel = NKVoiceBoostLevel(rawValue: savedLevel) {
             self.voiceBoostLevel = parsedLevel
@@ -498,6 +517,154 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         }
     }
 
+    /// Req #101 (v1.0.54): Toggles continuous looping voice playback through the active navigation audio channel
+    /// (`VoicePrompt` or `Media`) so the user can adjust BOTH iPhone's independent navigation volume buttons AND
+    /// the in-app voice slider in real time while listening!
+    public func toggleContinuousVolumeTest() {
+        if isContinuousVolumeTestPlaying {
+            stopContinuousVolumeTest()
+        } else {
+            startContinuousVolumeTest()
+        }
+    }
+
+    public func stopContinuousVolumeTest() {
+        volumeTestPrepTask?.cancel()
+        volumeTestPrepTask = nil
+        volumeTestLoopPlayer?.stop()
+        volumeTestLoopPlayer = nil
+        if isContinuousVolumeTestPlaying {
+            isContinuousVolumeTestPlaying = false
+            scheduleDeactivateAudioSessionIfIdle()
+        }
+    }
+
+    public func startContinuousVolumeTest() {
+        stopAllPlayback()
+        isContinuousVolumeTestPlaying = true
+        let level = voiceBoostLevel
+        let lang = voiceLanguage
+        let packID = activePackID
+        let useVv = isVoicevoxSpeechActive
+        volumeTestPrepTask?.cancel()
+        volumeTestPrepTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var baseWav: Data? = nil
+            var sourceLabel = "基準測試音"
+
+            if let packID,
+               let pack = self.installedPacks.first(where: { $0.id == packID }) {
+                let preferredSlots: [UInt32] = [900001, 200002, 200001, 700001, 900016]
+                if let slotID = preferredSlots.first(where: { pack.slotFiles[$0] != nil }) ?? pack.slotFiles.keys.sorted().first,
+                   let rel = pack.slotFiles[slotID] {
+                    let fileURL = self.folderURL(for: packID).appendingPathComponent(rel)
+                    if level != .off, let res = await self.resolveBoostedCustomClipWav(url: fileURL, level: level) {
+                        baseWav = res.data
+                        sourceLabel = "語音包循環"
+                    } else if let raw = Self.decodeRawClipToStereoWav(url: fileURL) {
+                        baseWav = raw
+                        sourceLabel = "語音包原音循環"
+                    }
+                }
+            }
+            if baseWav == nil && useVv {
+                let phrase = self.voicevox.effectiveScript(for: 700007)
+                if let vvmWav = await self.voicevox.synthesizeLoudnessBoostedWav(phrase: phrase, highBoost: self.voiceLoudnessBoost, applyTone: false) {
+                    baseWav = vvmWav
+                    sourceLabel = "VOICEVOX 循環"
+                }
+            }
+            if baseWav == nil {
+                let phrase = NKVoiceSlotCatalog.defaultText(for: 700007, language: lang)
+                if let ttsWav = await self.synthesizeBoostedSpeechWav(phrase: phrase, language: lang) {
+                    baseWav = ttsWav
+                    sourceLabel = "系統語音循環"
+                }
+            }
+            guard !Task.isCancelled, self.isContinuousVolumeTestPlaying else { return }
+
+            let loopWav = Self.appendSilenceTailToPcmWav(baseWav ?? Self.cachedReferenceLoudnessTestWav, silenceSeconds: 0.45)
+            self.activateAudioSession()
+            if let player = try? AVAudioPlayer(data: loopWav, fileTypeHint: AVFileType.wav.rawValue) {
+                player.numberOfLoops = -1
+                player.volume = self.effectivePlayerVolume
+                player.prepareToPlay()
+                self.volumeTestLoopPlayer = player
+                if player.play() {
+                    self.refreshAudioDiagnostics(note: "\(sourceLabel)中（可同步按手機音量鍵調整）")
+                    return
+                }
+            }
+            self.isContinuousVolumeTestPlaying = false
+            self.refreshAudioDiagnostics(note: "持續測試音啟動失敗")
+        }
+    }
+
+    /// Decodes a custom clip without extra boost into 16-bit stereo PCM WAV so we can append loop silence cleanly.
+    nonisolated private static func decodeRawClipToStereoWav(url: URL) -> Data? {
+        guard let (mono, sr) = decodeMonoFloatSamplesViaAVAudioFile(url: url)
+            ?? decodeMonoFloatSamplesViaAssetReader(url: url) else {
+            return nil
+        }
+        let n = mono.count
+        let srU32 = UInt32(max(8_000, Int(sr.rounded())))
+        let bytesPerFrame: UInt16 = 4
+        let dataBytes = UInt32(n) * UInt32(bytesPerFrame)
+        let riffSize = 36 + dataBytes
+        var header = Data(capacity: 44 + Int(dataBytes))
+        header.append("RIFF".data(using: .ascii)!)
+        withUnsafeBytes(of: riffSize.littleEndian) { header.append(contentsOf: $0) }
+        header.append("WAVEfmt ".data(using: .ascii)!)
+        withUnsafeBytes(of: UInt32(16).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(1).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(2).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: srU32.littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: (srU32 * 4).littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: bytesPerFrame.littleEndian) { header.append(contentsOf: $0) }
+        withUnsafeBytes(of: UInt16(16).littleEndian) { header.append(contentsOf: $0) }
+        header.append("data".data(using: .ascii)!)
+        withUnsafeBytes(of: dataBytes.littleEndian) { header.append(contentsOf: $0) }
+        var pcm = [Int16](repeating: 0, count: n * 2)
+        for i in 0..<n {
+            let s = Int16(max(-32767.0, min(32767.0, (mono[i] * 32767.0).rounded())))
+            pcm[i * 2] = s
+            pcm[i * 2 + 1] = s
+        }
+        pcm.withUnsafeBufferPointer { buf in
+            header.append(UnsafeBufferPointer(
+                start: UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: UInt8.self),
+                count: Int(dataBytes)
+            ))
+        }
+        return header
+    }
+
+    /// Appends silent PCM frames to the end of a standard 44-byte PCM WAV so infinite looping has a natural pause.
+    nonisolated private static func appendSilenceTailToPcmWav(_ wav: Data, silenceSeconds: Double) -> Data {
+        guard wav.count > 44,
+              String(data: wav.prefix(4), encoding: .ascii) == "RIFF",
+              String(data: wav[36..<40], encoding: .ascii) == "data" else {
+            return wav
+        }
+        let channels = Int(wav[22]) | (Int(wav[23]) << 8)
+        let sr = Int(wav[24]) | (Int(wav[25]) << 8) | (Int(wav[26]) << 16) | (Int(wav[27]) << 24)
+        let blockAlign = max(2, Int(wav[32]) | (Int(wav[33]) << 8))
+        guard channels >= 1, sr >= 8_000 else { return wav }
+
+        let extraFrames = max(0, Int(Double(sr) * silenceSeconds))
+        let extraBytes = extraFrames * blockAlign
+        guard extraBytes > 0 else { return wav }
+
+        var out = wav
+        out.append(Data(count: extraBytes))
+        let oldDataBytes = UInt32(wav[40]) | (UInt32(wav[41]) << 8) | (UInt32(wav[42]) << 16) | (UInt32(wav[43]) << 24)
+        let newDataBytes = oldDataBytes &+ UInt32(extraBytes)
+        let newRiffSize = 36 &+ newDataBytes
+        out.replaceSubrange(4..<8, with: withUnsafeBytes(of: newRiffSize.littleEndian) { Data($0) })
+        out.replaceSubrange(40..<44, with: withUnsafeBytes(of: newDataBytes.littleEndian) { Data($0) })
+        return out
+    }
+
     /// Plays one real sample from the currently selected voice source (active `.nvpack` clip if present, else VOICEVOX/TTS)
     /// and prints exact input→output dBFS boost telemetry.
     public func previewActiveVoiceSample() {
@@ -523,7 +690,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         self.musicMixMode = UserDefaults.standard.string(forKey: "nknav.voice.musicMixMode")
             .flatMap(NKNavigationMusicMixMode.init(rawValue:)) ?? .duckMusic
         let savedVol = UserDefaults.standard.object(forKey: "nknav.voice.volume") as? Double
-        self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.1, savedVol!)) : 1.0
+        self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.0, savedVol!)) : 1.0
         if let savedLevel = UserDefaults.standard.object(forKey: "nknav.voice.boostLevel") as? Int,
            let parsedLevel = NKVoiceBoostLevel(rawValue: savedLevel) {
             self.voiceBoostLevel = parsedLevel
@@ -1360,8 +1527,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 overspeedAlarmPlayer = try? AVAudioPlayer(data: Self.cachedOverspeedBeepLoopWav)
                 overspeedAlarmPlayer?.numberOfLoops = -1
             }
-            let clampedVol = min(1.0, max(0.25, voiceVolume))
-            overspeedAlarmPlayer?.volume = Float(min(1.0, clampedVol * 0.92))
+            let clampedVol = Double(effectivePlayerVolume)
+            overspeedAlarmPlayer?.volume = Float(min(1.0, max(0.08, clampedVol * 0.92)))
             overspeedAlarmPlayer?.currentTime = 0
             overspeedAlarmPlayer?.play()
         } else {
@@ -1459,13 +1626,14 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         activateAudioSession()
         if let player = try? AVAudioPlayer(data: chimeData) {
             player.delegate = self
-            player.volume = Float(min(1.0, max(0.2, voiceVolume)))
+            player.volume = effectivePlayerVolume
             chimePlayer = player
             player.play()
         }
     }
 
     public func stopAllPlayback() {
+        stopContinuousVolumeTest()
         pendingNavFollowUp = nil
         pendingSafetyFollowUp = nil
         setContinuousOverspeedAlarm(active: false)
@@ -1584,7 +1752,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
               let rel = pack.slotFiles[slotID] else { return }
         let fileURL = folderURL(for: packID).appendingPathComponent(rel)
         let level = voiceBoostLevel
-        let targetVol = Float(min(1.0, max(0.2, voiceVolume)))
+        let targetVol = effectivePlayerVolume
         let epoch = playbackEpoch
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1681,9 +1849,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             }
         }
 
-        // Bug #50 Fix: Wide perceptual volume curve (pow 0.65 so mid-to-high stays punchy, low truly quiets)
-        let clampedVol = min(1.0, max(0.1, voiceVolume))
-        let targetVol = Float(voiceLoudnessBoost ? max(clampedVol, pow(clampedVol, 0.55)) : clampedVol)
+        // Bug #50 & #127 (v1.0.54): True perceptual audio taper so dragging the volume slider genuinely scales loudness!
+        let targetVol = effectivePlayerVolume
         switch nextItem {
         case .speech(let phrase, let pauseAfterSec, let engineMode):
             let shouldTryVoicevox: Bool = {
@@ -2573,9 +2740,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         guard isAudioSessionActive,
               !isPlayingQueue,
               !isOverspeedAlarmActive,
+              !isContinuousVolumeTestPlaying,
               promptQueue.isEmpty,
               chimePlayer == nil,
               overspeedAlarmPlayer == nil,
+              volumeTestLoopPlayer == nil,
               activePlayer == nil,
               !speechSynthesizer.isSpeaking else {
             return

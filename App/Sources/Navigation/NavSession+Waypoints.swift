@@ -230,6 +230,8 @@ extension NavSessionController {
         var mergedCoords: [CLLocationCoordinate2D] = []
         var mergedSteps: [NKRouteStep] = []
         var mergedTLIndices: [Int] = []
+        var mergedUnsigLeftIndices: [Int] = []
+        var mergedUnsigRightIndices: [Int] = []
 
         for (legIdx, stopCoord) in stopCoords.enumerated() {
             var curPrefs = legPrefs
@@ -260,6 +262,12 @@ extension NavSessionController {
             mergedLinks.append(contentsOf: leg.linkIDs)
             for tlIdx in leg.trafficLightVertexIndices {
                 mergedTLIndices.append(tlIdx + vtxOffset)
+            }
+            for uIdx in leg.unsignalizedLeftTurnVertexIndices {
+                mergedUnsigLeftIndices.append(uIdx + vtxOffset)
+            }
+            for uIdx in leg.unsignalizedRightTurnVertexIndices {
+                mergedUnsigRightIndices.append(uIdx + vtxOffset)
             }
 
             let isIntermediateLeg = (legIdx < wps.count)
@@ -337,7 +345,9 @@ extension NavSessionController {
             coordinates: mergedCoords,
             steps: mergedSteps,
             computeTimeMs: totalMs,
-            trafficLightVertexIndices: mergedTLIndices
+            trafficLightVertexIndices: mergedTLIndices,
+            unsignalizedLeftTurnVertexIndices: mergedUnsigLeftIndices,
+            unsignalizedRightTurnVertexIndices: mergedUnsigRightIndices
         )
     }
 }

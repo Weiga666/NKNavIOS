@@ -450,6 +450,20 @@ inline float turnTransitionPenaltySec(const RoadNetwork& net,
         routing_extra = opts.is_reroute
             ? std::max(115.0f, rc.reroute_uturn_cost_add_sec * 1.45f)
             : std::max(60.0f, rc.uturn_cost_sec * 0.85f);
+
+        // Bug #125 (v1.0.54): Strictly forbid acute V-hairpin gore reversals (e.g. driving past an intersection on an
+        // off-ramp / fast lane at 台64 板橋交流道 and doing an impossible ~175° needle reversal back down the adjacent
+        // slip/slow lane!). True median-cutout U-turns go through a perpendicular ~90°+90° cutout, NOT a single 150°+ gore spike!
+        const bool is_ramp_gore_hairpin = (in_cl.isRamp() || out_cl.isRamp()) && abs_d >= 145.0;
+        const bool is_layer_gore_hairpin = (in_cl.isElevated() != out_cl.isElevated()) && abs_d >= 135.0;
+        const bool is_parallel_lane_gore_hairpin = abs_d >= 150.0 && (
+            (in_cl.isFastLane() && out_cl.isSlowLane()) ||
+            (in_cl.isSlowLane() && out_cl.isFastLane()) ||
+            ((in_cl.isFastLane() || in_cl.isSlowLane() || out_cl.isFastLane() || out_cl.isSlowLane()) &&
+             in_cl.rname_idx != 0u && in_cl.rname_idx == out_cl.rname_idx));
+        if (is_ramp_gore_hairpin || is_layer_gore_hairpin || is_parallel_lane_gore_hairpin) {
+            routing_extra += 600.0f;
+        }
     } else if (delta <= -55.0) {
         real_turn = 8.0f;  // Left turn across oncoming traffic
         routing_extra = (opts.vehicle == VehicleType::Scooter) ? 8.0f : 5.0f;
@@ -992,6 +1006,12 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     if (!(ed.forward_se ? out_cl.allowSE() : out_cl.allowES())) continue;
                     if (!out_cl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) continue;
                     if (net_.isTurnProhibited(in_gl, out_gl, head_node)) continue;
+                    // Bug #125 (v1.0.54): Hard-block impossible >=150° acute hairpin V-reversals at ramp gores
+                    if ((in_cl.isRamp() || out_cl.isRamp()) && (nd.adj_end - nd.adj_begin) >= 3u) {
+                        const double b_in_h = linkChordBearingDeg(net_, in_cl, in_se);
+                        const double b_out_h = linkChordBearingDeg(net_, out_cl, ed.forward_se);
+                        if (angleDiffDeg(b_in_h, b_out_h) >= 150.0) continue;
+                    }
 
                     const uint32_t st_next = (out_gl << 1) | (ed.forward_se ? 0u : 1u);
                     if (net_.isForwardSequenceProhibited(
@@ -1055,6 +1075,12 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     if (!(real_in_se ? in_cl.allowSE() : in_cl.allowES())) continue;
                     if (!in_cl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) continue;
                     if (net_.isTurnProhibited(in_gl, out_gl, tail_node)) continue;
+                    // Bug #125 (v1.0.54): Hard-block impossible >=150° acute hairpin V-reversals at ramp gores
+                    if ((in_cl.isRamp() || out_cl.isRamp()) && (nd.adj_end - nd.adj_begin) >= 3u) {
+                        const double b_in_h = linkChordBearingDeg(net_, in_cl, real_in_se);
+                        const double b_out_h = linkChordBearingDeg(net_, out_cl, out_se);
+                        if (angleDiffDeg(b_in_h, b_out_h) >= 150.0) continue;
+                    }
 
                     const uint32_t st_prev = (in_gl << 1) | (real_in_se ? 0u : 1u);
                     if (net_.isBackwardSequenceProhibited(
@@ -1163,6 +1189,12 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                         if (!(ed.forward_se ? out_cl.allowSE() : out_cl.allowES())) continue;
                         if (!out_cl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) continue;
                         if (net_.isTurnProhibited(in_gl, out_gl, head_node)) continue;
+                    // Bug #125 (v1.0.54): Hard-block impossible >=150° acute hairpin V-reversals at ramp gores
+                    if ((in_cl.isRamp() || out_cl.isRamp()) && (nd.adj_end - nd.adj_begin) >= 3u) {
+                        const double b_in_h = linkChordBearingDeg(net_, in_cl, in_se);
+                        const double b_out_h = linkChordBearingDeg(net_, out_cl, ed.forward_se);
+                        if (angleDiffDeg(b_in_h, b_out_h) >= 150.0) continue;
+                    }
                         const uint32_t st_next = (out_gl << 1) | (ed.forward_se ? 0u : 1u);
                         if (net_.isForwardSequenceProhibited(
                                 st_next, rev_prev, prev_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
@@ -1204,6 +1236,12 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                         if (!(real_in_se ? in_cl.allowSE() : in_cl.allowES())) continue;
                         if (!in_cl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) continue;
                         if (net_.isTurnProhibited(in_gl, out_gl, tail_node)) continue;
+                    // Bug #125 (v1.0.54): Hard-block impossible >=150° acute hairpin V-reversals at ramp gores
+                    if ((in_cl.isRamp() || out_cl.isRamp()) && (nd.adj_end - nd.adj_begin) >= 3u) {
+                        const double b_in_h = linkChordBearingDeg(net_, in_cl, real_in_se);
+                        const double b_out_h = linkChordBearingDeg(net_, out_cl, out_se);
+                        if (angleDiffDeg(b_in_h, b_out_h) >= 150.0) continue;
+                    }
                         const uint32_t st_prev = (in_gl << 1) | (real_in_se ? 0u : 1u);
                         if (net_.isBackwardSequenceProhibited(
                                 st_prev, fwd_next, next_cnt, opts.vehicle, eval_mmdd, eval_hhmm, eval_wday_bit)) {
@@ -1363,6 +1401,9 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
     double dist_since_last_tl = 1e9;
     int unsig_intersections_since_tl = 0;
     double last_counted_unsig_dist = -1e9;
+    // Req #99 (v1.0.54 — Option A): Deduplicated distances for turnable unsignalized left/right side streets
+    double last_unsig_left_dist = -1e9;
+    double last_unsig_right_dist = -1e9;
     // Bug #94 (v1.0.30): Cumulative distance & anti-spam cooldown for straight-road turn-only trap lanes
     double route_cum_dist = 0.0;
     double last_straight_trap_dist = -1e9;
@@ -1533,10 +1574,34 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         const bool exited_freeway = (prev_cl.frc == 0 && (cl.frc != 0 || (cl.isRamp() && !prev_cl.isRamp())));
         const bool entered_expressway = (cl.frc == 1 && prev_cl.frc > 1);
         const bool exited_expressway = (prev_cl.frc == 1 && (cl.frc > 1 || (cl.isRamp() && !prev_cl.isRamp())));
+        // Req #100 (v1.0.54): Also detect same-road split from an undivided surface segment directly into a
+        // dedicated Fast Lane or Slow Lane when a competing parallel lane of the opposite class exists at the split!
+        bool same_road_split_into_fast_slow = false;
+        if (prev_exists && !skip_dup_turn && !base_name_changed && !cl.isRamp() && !prev_cl.isRamp() &&
+            !cl.isRoundabout() && !prev_cl.isRoundabout() && cl.frc > 1u && std::abs(delta) < 45.0 &&
+            transition_node < net_.nodeCount()) {
+            const bool newly_fast = (cl.isFastLane() && !prev_cl.isFastLane());
+            const bool newly_slow = (cl.isSlowLane() && !prev_cl.isSlowLane());
+            if (newly_fast || newly_slow) {
+                const auto& tnd = net_.node(transition_node);
+                const auto& tedges = net_.adjEdges();
+                for (uint32_t ei = tnd.adj_begin; ei < tnd.adj_end; ++ei) {
+                    const auto& te = tedges[ei];
+                    if (te.global_link_id == prev_gl || te.global_link_id == gl_id) continue;
+                    const auto& acl = net_.link(te.global_link_id);
+                    if (!(te.forward_se ? acl.allowSE() : acl.allowES())) continue;
+                    if ((newly_fast && acl.isSlowLane()) || (newly_slow && acl.isFastLane())) {
+                        same_road_split_into_fast_slow = true;
+                        break;
+                    }
+                }
+            }
+        }
         const bool switched_fast_slow = !skip_dup_turn &&
                                         ((parallel_lane_switch_dir != 0) ||
                                          (cl.isFastLane() && prev_cl.isSlowLane()) ||
-                                         (cl.isSlowLane() && prev_cl.isFastLane()));
+                                         (cl.isSlowLane() && prev_cl.isFastLane()) ||
+                                         same_road_split_into_fast_slow);
         const bool name_changed = !skip_dup_turn && base_name_changed &&
                                   (std::abs(delta) > 30.0 ||
                                    (cl.frc != prev_cl.frc && (cl.frc <= 1 || prev_cl.frc <= 1)));
@@ -1598,19 +1663,46 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
             }
         }
 
-        // Voice Spec S3: Determine if this non-signalized intersection is the FIRST real intersection after a traffic light
+        // Voice Spec S3 + Req #99 (v1.0.54 — Option A):
+        // Inspect non-signalized surface nodes for both S3 counting AND same-side turnable unsignalized cross-streets!
         bool is_real_unsig_intersection_node = false;
         if (prev_exists && !approach_has_tl && transition_node < net_.nodeCount()) {
             const auto& tnd = net_.node(transition_node);
             const auto& tedges = net_.adjEdges();
+            bool has_unsig_left = false;
+            bool has_unsig_right = false;
+            const bool check_turnable_side_streets = (!prev_cl.isElevated() && prev_cl.frc >= 2u && prev_bearing >= 0.0);
             for (uint32_t ei = tnd.adj_begin; ei < tnd.adj_end; ++ei) {
-                const uint32_t egl = tedges[ei].global_link_id;
+                const auto& te = tedges[ei];
+                const uint32_t egl = te.global_link_id;
                 if (egl == prev_gl || egl == gl_id) continue;
                 const auto& ecl = net_.link(egl);
-                if (ecl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) {
-                    is_real_unsig_intersection_node = true;
-                    break;
+                if (!ecl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) continue;
+                is_real_unsig_intersection_node = true;
+                if (check_turnable_side_streets &&
+                    (te.forward_se ? ecl.allowSE() : ecl.allowES()) &&
+                    !ecl.isRamp() && !ecl.isRoundabout() && !ecl.isElevated() &&
+                    !net_.isTurnProhibited(prev_gl, egl, transition_node)) {
+                    auto alt_poly = net_.linkPolyline(egl);
+                    if (!te.forward_se) std::reverse(alt_poly.begin(), alt_poly.end());
+                    const double alt_brg = polylineChordBearing(alt_poly, true, 18.0);
+                    if (alt_brg >= 0.0) {
+                        const double alt_d = signedAngleDeltaDeg(prev_bearing, alt_brg);
+                        if (alt_d <= -35.0 && alt_d >= -135.0) {
+                            has_unsig_left = true;
+                        } else if (alt_d >= 35.0 && alt_d <= 135.0) {
+                            has_unsig_right = true;
+                        }
+                    }
                 }
+            }
+            if (has_unsig_left && (cur_link_start_dist - last_unsig_left_dist) >= 18.0) {
+                res.unsignalized_left_turn_vertex_indices.push_back(step_vtx_idx);
+                last_unsig_left_dist = cur_link_start_dist;
+            }
+            if (has_unsig_right && (cur_link_start_dist - last_unsig_right_dist) >= 18.0) {
+                res.unsignalized_right_turn_vertex_indices.push_back(step_vtx_idx);
+                last_unsig_right_dist = cur_link_start_dist;
             }
         }
         const bool step_is_first_after_signal = prev_exists && !approach_has_tl &&

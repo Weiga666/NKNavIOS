@@ -86,6 +86,10 @@ struct RouteResult {
     std::vector<RouteStep> steps;
     double compute_time_ms = 0.0;
     std::vector<uint32_t> traffic_light_vertex_indices; // New Req #10: Sorted deduplicated traffic-light vertices along route
+    // Req #99 (v1.0.54 — Option A): Deduplicated vertices of unsignalized intersections having a legally turnable
+    // left or right cross-street, so P2 holds until clearing an intervening same-side unsignalized intersection!
+    std::vector<uint32_t> unsignalized_left_turn_vertex_indices;
+    std::vector<uint32_t> unsignalized_right_turn_vertex_indices;
     // v1.0.29 (Req #67): Offline Traffic DB route summary
     double traffic_delay_sec = 0.0;
     double traffic_moderate_m = 0.0;

@@ -7,7 +7,7 @@ import UIKit
 #endif
 import NKMapCoreSwift
 
-/// Req #78 & #89 (v1.0.45): Redesigned 112-Slot Voice Script & Audio Pack Studio (`VoicePackKit`).
+/// Req #78 & #89: Redesigned 137-Slot Voice Script & Audio Pack Studio (`VoicePackKit`).
 /// Cleanly separates System TTS text scripts (`zh-TW` / `en-US` / neutral `ja-JP`) from per-character VOICEVOX
 /// script packs (`ずんだもん`, `四国めたん`, etc.) and `.nvpack` custom audio packs!
 /// Strict Playback Rules:
@@ -314,7 +314,7 @@ public struct VoicePackStudioView: View {
                                 audioManager.activePackID = pack.id
                             } label: {
                                 Label(
-                                    "\(pack.packName) (\(pack.slotFiles.count)/\(NKVoiceSlotCatalog.allSlots.count))",
+                                    "\(pack.packName)（\(pack.slotFiles.count) 句）",
                                     systemImage: audioManager.activePackID == pack.id ? "checkmark" : "waveform"
                                 )
                             }
@@ -443,7 +443,7 @@ public struct VoicePackStudioView: View {
         }
     }
 
-    // MARK: - 112-Slot Clean Scannable List
+    // MARK: - Voice Slot List
 
     private var slotList: some View {
         List {

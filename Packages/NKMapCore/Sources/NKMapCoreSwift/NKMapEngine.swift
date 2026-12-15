@@ -272,6 +272,8 @@ public struct NKCalculatedRoute: Identifiable, Sendable {
     public let steps: [NKRouteStep]
     public let computeTimeMs: Double
     public let trafficLightVertexIndices: [Int]
+    public let unsignalizedLeftTurnVertexIndices: [Int]
+    public let unsignalizedRightTurnVertexIndices: [Int]
     /// v1.0.29 (Req #67): Offline Traffic DB route summary
     public let trafficDelaySeconds: Double
     public let trafficModerateMeters: Double
@@ -290,6 +292,8 @@ public struct NKCalculatedRoute: Identifiable, Sendable {
         steps: [NKRouteStep],
         computeTimeMs: Double,
         trafficLightVertexIndices: [Int] = [],
+        unsignalizedLeftTurnVertexIndices: [Int] = [],
+        unsignalizedRightTurnVertexIndices: [Int] = [],
         trafficDelaySeconds: Double = 0.0,
         trafficModerateMeters: Double = 0.0,
         trafficCongestedMeters: Double = 0.0,
@@ -306,6 +310,8 @@ public struct NKCalculatedRoute: Identifiable, Sendable {
         self.steps = steps
         self.computeTimeMs = computeTimeMs
         self.trafficLightVertexIndices = trafficLightVertexIndices
+        self.unsignalizedLeftTurnVertexIndices = unsignalizedLeftTurnVertexIndices
+        self.unsignalizedRightTurnVertexIndices = unsignalizedRightTurnVertexIndices
         self.trafficDelaySeconds = trafficDelaySeconds
         self.trafficModerateMeters = trafficModerateMeters
         self.trafficCongestedMeters = trafficCongestedMeters
@@ -1346,6 +1352,18 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
             tlVertexIndices.append(Int(res.traffic_light_vertex_indices[i]))
         }
 
+        var unsigLeftIndices: [Int] = []
+        unsigLeftIndices.reserveCapacity(res.unsignalized_left_turn_vertex_indices.size())
+        for i in 0..<res.unsignalized_left_turn_vertex_indices.size() {
+            unsigLeftIndices.append(Int(res.unsignalized_left_turn_vertex_indices[i]))
+        }
+
+        var unsigRightIndices: [Int] = []
+        unsigRightIndices.reserveCapacity(res.unsignalized_right_turn_vertex_indices.size())
+        for i in 0..<res.unsignalized_right_turn_vertex_indices.size() {
+            unsigRightIndices.append(Int(res.unsignalized_right_turn_vertex_indices[i]))
+        }
+
         return NKCalculatedRoute(
             strategyLabel: strategyLabel,
             vehicle: preferences.vehicle,
@@ -1358,6 +1376,8 @@ public final class NKMapEngine: NKMapRoutingClient, @unchecked Sendable {
             steps: steps,
             computeTimeMs: res.compute_time_ms,
             trafficLightVertexIndices: tlVertexIndices,
+            unsignalizedLeftTurnVertexIndices: unsigLeftIndices,
+            unsignalizedRightTurnVertexIndices: unsigRightIndices,
             trafficDelaySeconds: res.traffic_delay_sec,
             trafficModerateMeters: res.traffic_moderate_m,
             trafficCongestedMeters: res.traffic_congested_m,

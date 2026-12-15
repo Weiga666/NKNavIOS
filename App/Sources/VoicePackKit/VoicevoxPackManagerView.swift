@@ -5,7 +5,7 @@ import NKMapCoreSwift
 /// Req #77 (v1.0.34): Native VOICEVOX `.vvm` Model Pack Manager & Character/Style Selector.
 /// Supports importing ANY `.vvm` file from Files App OR 1-tap downloading official VOICEVOX 0.17.1 models
 /// (such as `0.vvm` with ずんだもん・四国めたん・春日部つむぎ・雨晴はう), with automatic metadata discovery,
-/// Zundamon 「〜なのだ！」 tone conversion, and 1-tap 83-slot zero-latency pre-caching!
+/// Zundamon 「〜なのだ！」 tone conversion, and 1-tap full-catalog zero-latency pre-caching!
 public struct VoicevoxPackManagerView: View {
     @Bindable public var audioManager: AudioPromptManager
     public let theme: ThemeManager
@@ -78,15 +78,8 @@ public struct VoicevoxPackManagerView: View {
                                 .font(.title2)
                                 .foregroundStyle(theme.routeGlowColor)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(theme.tr("尚未啟用 VOICEVOX 角色語音包", "No VOICEVOX Character Active", "VOICEVOXキャラクター未選択"))
+                                Text(theme.tr("尚未啟用 VOICEVOX", "VOICEVOX Inactive", "VOICEVOX未選択"))
                                     .font(.subheadline.bold())
-                                Text(theme.tr(
-                                    "匯入或下載 .vvm 模型檔後，點選角色即可啟用原生離線神經網路語音。",
-                                    "Import or download a .vvm model pack below, then tap any character style to activate.",
-                                    ".vvmファイルを読み込みまたはダウンロードし、キャラクターを選択するとオフライン音声が有効になります。"
-                                ))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -126,29 +119,18 @@ public struct VoicevoxPackManagerView: View {
                             .foregroundStyle(.red)
                     }
                 } header: {
-                    Text(theme.tr("目前使用中的 VOICEVOX 語音包", "Active VOICEVOX Voice Pack", "使用中の VOICEVOX 音声パック"))
-                } footer: {
-                    Text("VOICEVOX Core \(vv.coreVersion) • \(theme.tr("所有 .vvm 皆於裝置本機離線合成，支援隨時加入任意 .vvm 角色。", "100% on-device offline synthesis. Import any .vvm file anytime.", "完全オフラインで端末内合成。任意の.vvmファイルをいつでも追加できます。"))")
+                    Text(theme.tr("目前使用中", "Active", "使用中"))
                 }
 
                 // 2. Tone, Speed & Pre-Cache (when active)
                 if vv.isActive {
-                    Section(theme.tr("口調・語速與零延遲快取", "Tone, Speed & Zero-Latency Cache", "口調・話速・事前キャッシュ")) {
+                    Section(theme.tr("語音調整與快取", "Speech & Cache", "音声調整・キャッシュ")) {
                         Toggle(isOn: Binding(
                             get: { vv.zundamonToneEnabled },
                             set: { vv.zundamonToneEnabled = $0 }
                         )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(theme.tr("ずんだもん「〜なのだ！」導航口調", "Zundamon \"-nanoda!\" Tone", "ずんだもん「〜なのだ！」ナビ口調"))
-                                    .font(.subheadline.bold())
-                                Text(theme.tr(
-                                    "僅套用於此 VOICEVOX 角色台詞包，切回系統 TTS 絕不會帶有此口調。",
-                                    "Applies only to this VOICEVOX character pack; never affects System TTS.",
-                                    "このVOICEVOXキャラ台本のみに適用され、標準TTSには影響しません。"
-                                ))
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
+                            Text(theme.tr("ずんだもん「〜なのだ！」口調", "Zundamon \"-nanoda!\" Tone", "ずんだもん「〜なのだ！」口調"))
+                                .font(.subheadline)
                         }
 
                         HStack(spacing: 10) {
