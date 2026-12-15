@@ -205,13 +205,15 @@ public enum NKNavigationMusicMixMode: String, CaseIterable, Codable, Sendable, I
     }
 }
 
-/// Req #98 & #105 (v1.0.55): Audio output channel mode for navigation voice prompts.
-/// - `voicePrompt`: `.playback` + `.voicePrompt` (CarPlay independent volume + hi-fi A2DP stereo; iOS shares Media bar on regular A2DP headphones)
-/// - `bluetoothHFP`: `.playAndRecord` + `.voicePrompt` + `[.allowBluetooth, .defaultToSpeaker]` (forces Bluetooth HFP call bus so regular Bluetooth headphones get a genuinely independent hardware volume bar!)
-/// - `mediaChannel`: `.playback` + `.default` (standard Media channel for car head units that mute `.voicePrompt`)
+/// Req #98, #105 & #106 (v1.0.56): Audio output channel mode for navigation voice prompts.
+/// - `independentVoice` (default, matches NaviKing): `.playAndRecord` + `.voiceChat` + `[.defaultToSpeaker, .allowBluetooth]`
+///   -> maps to iOS's separate persistent Voice/Call hardware volume bucket on BOTH iPhone built-in speaker AND Bluetooth,
+///   so Media Volume can remain 0% muted while navigation keeps its own independent system volume!
+/// - `voicePrompt`: `.playback` + `.voicePrompt` (CarPlay independent volume + hi-fi A2DP stereo; shares Media bar on speaker/A2DP)
+/// - `mediaChannel`: `.playback` + `.default` (standard Media channel for car head units that mute voice channels)
 public enum NKVoiceOutputChannel: String, CaseIterable, Codable, Sendable, Identifiable {
+    case independentVoice = "independentVoice"
     case voicePrompt = "voicePrompt"
-    case bluetoothHFP = "bluetoothHFP"
     case mediaChannel = "mediaChannel"
 
     public var id: String { rawValue }
@@ -249,13 +251,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public var bluetoothLeadInSilenceMs: Int {
         didSet { UserDefaults.standard.set(bluetoothLeadInSilenceMs, forKey: "nknav.voice.btLeadInMs") }
     }
-    /// Req #98 & #105 (v1.0.55): 3-mode audio output channel:
-    /// - `.voicePrompt` (default): `.playback` + `.voicePrompt` (CarPlay independent volume + hi-fi stereo A2DP)
-    /// - `.bluetoothHFP`: `.playAndRecord` + `.voicePrompt` + `[.allowBluetooth, .defaultToSpeaker]` (Bluetooth HFP call bus with truly independent iOS hardware volume bar on regular Bluetooth headphones!)
-    /// - `.mediaChannel`: `.playback` + `.default` (standard Media channel for head units that mute `.voicePrompt`)
+    /// Req #98, #105 & #106 (v1.0.56): 3-mode audio output channel (default `.independentVoice` matching NaviKing):
+    /// - `.independentVoice` (default): `.playAndRecord` + `.voiceChat` + `.defaultToSpeaker` (truly independent iOS hardware volume bucket on built-in speaker & Bluetooth even when Media Volume is 0%!)
+    /// - `.voicePrompt`: `.playback` + `.voicePrompt` (CarPlay independent volume + hi-fi stereo A2DP)
+    /// - `.mediaChannel`: `.playback` + `.default` (standard Media channel for car head units that mute voice channels)
     public var voiceOutputChannel: NKVoiceOutputChannel {
         didSet {
-            UserDefaults.standard.set(voiceOutputChannel.rawValue, forKey: "nknav.voice.outputChannel")
+            UserDefaults.standard.set(voiceOutputChannel.rawValue, forKey: "nknav.voice.outputChannel.v2")
             UserDefaults.standard.set(voiceOutputChannel == .mediaChannel, forKey: "nknav.voice.useMediaVolumeChannel")
             lastAppliedMixMode = nil
             lastAppliedOutputChannel = nil
@@ -381,6 +383,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var utteranceWatchdogTask: Task<Void, Never>?
     @ObservationIgnored private var deactivateSessionTask: Task<Void, Never>?
     @ObservationIgnored private var sessionObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var outputVolumeObserver: NSKeyValueObservation?
     @ObservationIgnored private var isAudioSessionActive: Bool = false
     @ObservationIgnored private var lastEasterEggTimestamps: [UInt32: TimeInterval] = [:]
     @ObservationIgnored private var boostedCustomClipCache: [String: Data] = [:]
@@ -404,12 +407,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public override init() {
         let savedMs = UserDefaults.standard.object(forKey: "nknav.voice.btLeadInMs") as? Int
         self.bluetoothLeadInSilenceMs = savedMs ?? 220
-        if let savedCh = UserDefaults.standard.string(forKey: "nknav.voice.outputChannel"),
+        if let savedCh = UserDefaults.standard.string(forKey: "nknav.voice.outputChannel.v2"),
            let parsedCh = NKVoiceOutputChannel(rawValue: savedCh) {
             self.voiceOutputChannel = parsedCh
         } else {
             let legacyMedia = UserDefaults.standard.object(forKey: "nknav.voice.useMediaVolumeChannel") as? Bool ?? false
-            self.voiceOutputChannel = legacyMedia ? .mediaChannel : .voicePrompt
+            self.voiceOutputChannel = legacyMedia ? .mediaChannel : .independentVoice
         }
         self.musicMixMode = UserDefaults.standard.string(forKey: "nknav.voice.musicMixMode")
             .flatMap(NKNavigationMusicMixMode.init(rawValue:)) ?? .duckMusic
@@ -479,6 +482,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 self.recreateSpeechSynthesizer()
             }
         })
+        outputVolumeObserver = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isContinuousVolumeTestPlaying else { return }
+                self.refreshAudioDiagnostics()
+            }
+        }
     }
 
     private func recreateSpeechSynthesizer() {
@@ -563,7 +572,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         volumeTestLoopPlayer = nil
         if isContinuousVolumeTestPlaying {
             isContinuousVolumeTestPlaying = false
-            scheduleDeactivateAudioSessionIfIdle()
+            // Req #106 (v1.0.56): Immediately release VoiceChat/independent session on test stop so iOS Control Center
+            // snaps right back to the untouched Media Volume (e.g. 0% muted), matching NaviKing's "設定完成"!
+            deactivateSessionTask?.cancel()
+            deactivateSessionTask = nil
+            deactivateAudioSessionIfIdle()
         }
     }
 
@@ -714,12 +727,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public func reloadFromUserDefaults() {
         let savedMs = UserDefaults.standard.object(forKey: "nknav.voice.btLeadInMs") as? Int
         self.bluetoothLeadInSilenceMs = savedMs ?? 220
-        if let savedCh = UserDefaults.standard.string(forKey: "nknav.voice.outputChannel"),
+        if let savedCh = UserDefaults.standard.string(forKey: "nknav.voice.outputChannel.v2"),
            let parsedCh = NKVoiceOutputChannel(rawValue: savedCh) {
             self.voiceOutputChannel = parsedCh
         } else {
             let legacyMedia = UserDefaults.standard.object(forKey: "nknav.voice.useMediaVolumeChannel") as? Bool ?? false
-            self.voiceOutputChannel = legacyMedia ? .mediaChannel : .voicePrompt
+            self.voiceOutputChannel = legacyMedia ? .mediaChannel : .independentVoice
         }
         self.musicMixMode = UserDefaults.standard.string(forKey: "nknav.voice.musicMixMode")
             .flatMap(NKNavigationMusicMixMode.init(rawValue:)) ?? .duckMusic
@@ -2723,21 +2736,32 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         deactivateSessionTask?.cancel()
         deactivateSessionTask = nil
         let session = AVAudioSession.sharedInstance()
-        // Bug #100, #123, #124, Req #98 & Req #105 (v1.0.55):
-        // 1. `.voicePrompt` (default): `.playback` + `.voicePrompt` -> CarPlay independent volume + hi-fi A2DP stereo.
-        //    (Note: On iPhone + regular A2DP headphones, iOS maps ALL `.playback` modes to the single Media volume bar.)
-        // 2. `.bluetoothHFP`: `.playAndRecord` + `.voicePrompt` + `[.allowBluetooth, .defaultToSpeaker, .duckOthers]`
-        //    -> routes prompts over Bluetooth HFP call bus so regular Bluetooth headsets/intercoms get a genuinely
-        //    separate iOS hardware volume bar independent of Music/Media volume!
-        // 3. `.mediaChannel`: `.playback` + `.default` -> standard Media bus for car stereos that mute `.voicePrompt`.
+        // Bug #100, #123, #124, Req #98, #105 & #106 (v1.0.56):
+        // 1. `.independentVoice` (default, matches NaviKing): `.playAndRecord` + `.voiceChat` + `.defaultToSpeaker` + `.allowBluetooth`
+        //    -> iOS MediaExperience maps `.voiceChat` to its own persistent Voice/Call hardware volume bucket on BOTH built-in speaker
+        //    AND Bluetooth headsets (Media Volume can stay 0% muted while navigation keeps its own remembered system volume!).
+        //    Also explicitly overrides output port to `.speaker` whenever iOS defaults `.voiceChat` to `.builtInReceiver`!
+        // 2. `.voicePrompt`: `.playback` + `.voicePrompt` -> CarPlay independent volume + hi-fi A2DP stereo.
+        // 3. `.mediaChannel`: `.playback` + `.default` -> standard Media bus for car stereos that mute voice channels.
         let targetCategory: AVAudioSession.Category
         let targetMode: AVAudioSession.Mode
-        let targetOptions: AVAudioSession.CategoryOptions
+        var targetOptions: AVAudioSession.CategoryOptions
         switch voiceOutputChannel {
-        case .bluetoothHFP:
+        case .independentVoice:
             targetCategory = .playAndRecord
-            targetMode = .voicePrompt
-            targetOptions = [.allowBluetooth, .defaultToSpeaker, .duckOthers]
+            targetMode = .voiceChat
+            targetOptions = [.defaultToSpeaker, .allowBluetooth]
+            switch musicMixMode {
+            case .duckMusic:
+                targetOptions.insert(.duckOthers)
+            case .mixWithMusic:
+                targetOptions.insert(.mixWithOthers)
+            case .pauseSpokenAudio:
+                targetOptions.insert(.interruptSpokenAudioAndMixWithOthers)
+                targetOptions.insert(.duckOthers)
+            case .exclusiveLoud:
+                break
+            }
         case .voicePrompt, .mediaChannel:
             targetCategory = .playback
             targetMode = (voiceOutputChannel == .mediaChannel) ? .default : .voicePrompt
@@ -2758,7 +2782,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             || (session.mode != targetMode)
             || (session.categoryOptions != targetOptions)
         if needsCategoryUpdate {
-            if isAudioSessionActive && session.category != targetCategory {
+            if isAudioSessionActive && (session.category != targetCategory || session.mode != targetMode) {
                 try? session.setActive(false, options: [.notifyOthersOnDeactivation])
                 isAudioSessionActive = false
             }
@@ -2767,23 +2791,42 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 lastAppliedMixMode = musicMixMode
                 lastAppliedOutputChannel = voiceOutputChannel
             } catch {
-                try? session.setCategory(.playback, mode: .default, options: [.duckOthers])
-                lastAppliedMixMode = nil
-                lastAppliedOutputChannel = nil
+                if targetCategory == .playAndRecord {
+                    do {
+                        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
+                        lastAppliedMixMode = musicMixMode
+                        lastAppliedOutputChannel = voiceOutputChannel
+                    } catch {
+                        try? session.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers])
+                        lastAppliedMixMode = nil
+                        lastAppliedOutputChannel = nil
+                    }
+                } else {
+                    try? session.setCategory(.playback, mode: .default, options: [.duckOthers])
+                    lastAppliedMixMode = nil
+                    lastAppliedOutputChannel = nil
+                }
             }
         }
         if !isAudioSessionActive {
             try? session.setActive(true)
             isAudioSessionActive = true
         }
+        // Req #106 Critical Guard: `.playAndRecord` + `.voiceChat` can route to the quiet top earpiece (`.builtInReceiver`)
+        // on some iOS builds even with `.defaultToSpeaker`. Force bottom main speaker ONLY when currently on earpiece!
+        if voiceOutputChannel == .independentVoice &&
+           session.currentRoute.outputs.contains(where: { $0.portType == .builtInReceiver }) {
+            try? session.overrideOutputAudioPort(.speaker)
+        }
     }
 
-    /// v1.0.21 Fix: Debounce AVAudioSession deactivation by 1.2s so back-to-back stop->start prompts
-    /// (e.g. ending/starting simulation) never yank CoreAudio mid-utterance and wedge AVSpeechSynthesizer!
+    /// v1.0.21 + Req #106 Fix: Debounce AVAudioSession deactivation so back-to-back prompts never wedge CoreAudio,
+    /// while releasing `.independentVoice` promptly (450ms) so Control Center & background music restore briskly!
     private func scheduleDeactivateAudioSessionIfIdle() {
         deactivateSessionTask?.cancel()
+        let delayMs = (voiceOutputChannel == .independentVoice) ? 450 : 1200
         deactivateSessionTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(1200))
+            try? await Task.sleep(for: .milliseconds(delayMs))
             guard let self, !Task.isCancelled else { return }
             self.deactivateAudioSessionIfIdle()
         }

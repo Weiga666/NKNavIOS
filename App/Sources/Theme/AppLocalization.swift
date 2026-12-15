@@ -702,20 +702,20 @@ public extension NKVoiceOutputChannel {
         switch lang {
         case .traditionalChinese:
             switch self {
-            case .voicePrompt: return "導航提示（CarPlay／高音質）"
-            case .bluetoothHFP: return "藍牙通話（耳機獨立音量）"
+            case .independentVoice: return "獨立語音（獨立系統音量）"
+            case .voicePrompt: return "導航提示（高音質／CarPlay）"
             case .mediaChannel: return "媒體通道"
             }
         case .english:
             switch self {
-            case .voicePrompt: return "Nav Prompt (CarPlay / Hi-Fi)"
-            case .bluetoothHFP: return "Bluetooth HFP (Separate Vol)"
+            case .independentVoice: return "Independent Voice (Separate Vol)"
+            case .voicePrompt: return "Nav Prompt (Hi-Fi / CarPlay)"
             case .mediaChannel: return "Media Channel"
             }
         case .japanese:
             switch self {
-            case .voicePrompt: return "ナビ案内（CarPlay／高音質）"
-            case .bluetoothHFP: return "Bluetooth通話（独立音量）"
+            case .independentVoice: return "独立音声（独立システム音量）"
+            case .voicePrompt: return "ナビ案内（高音質／CarPlay）"
             case .mediaChannel: return "メディア音量"
             }
         }
