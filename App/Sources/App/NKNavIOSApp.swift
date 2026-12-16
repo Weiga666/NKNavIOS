@@ -194,6 +194,14 @@ public struct RootNavigationShellView: View {
         }
     }
 
+    private enum ActiveGlassDrawer: String, Identifiable {
+        case search
+        case cctvNearMe
+        case settings
+
+        var id: String { rawValue }
+    }
+
     private struct PendingLongPressPin: Identifiable {
         let id = UUID()
         let coordinate: CLLocationCoordinate2D
@@ -202,6 +210,7 @@ public struct RootNavigationShellView: View {
     }
 
     @State private var activeSheet: ActiveSheet?
+    @State private var activeGlassDrawer: ActiveGlassDrawer?
     @State private var isEditingRouteStops: Bool = false
     @State private var pendingLongPressPin: PendingLongPressPin?
     @State private var isFollowingMapCamera: Bool = true
@@ -261,6 +270,56 @@ public struct RootNavigationShellView: View {
                 )
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
+
+            // Req #117 (v1.0.63): Apple Maps iOS 26 Interactive Progressive Liquid Glass Drawers for Search, CCTV & Settings!
+            if let drawer = activeGlassDrawer, hasCompletedWelcomeIntro {
+                NKAppleMapsGlassDrawerContainer(
+                    theme: theme,
+                    initialDetent: .large,
+                    onDismissCompleted: {
+                        if activeGlassDrawer == drawer {
+                            activeGlassDrawer = nil
+                        }
+                    }
+                ) { requestDismiss in
+                    Group {
+                        switch drawer {
+                        case .search:
+                            DualSearchSheetView(
+                                nav: nav,
+                                theme: theme,
+                                backup: backup,
+                                onOpenLiveStopEditor: {
+                                    openLiveRouteStopsEditor()
+                                },
+                                onRequestDismiss: requestDismiss
+                            )
+                        case .cctvNearMe:
+                            CctvPlayerSheet(
+                                centerCoordinate: nav.currentCoordinate,
+                                theme: theme,
+                                onRequestDismiss: requestDismiss
+                            )
+                        case .settings:
+                            SettingsAndThemeSheetView(
+                                theme: theme,
+                                mapManager: mapManager,
+                                backup: backup,
+                                audio: audio,
+                                recorder: recorder,
+                                nav: nav,
+                                onOpenEasterEggGuide: {
+                                    activeSheet = .easterEggGuide
+                                },
+                                onRequestDismiss: requestDismiss
+                            )
+                        }
+                    }
+                    .modelContainer(modelContainer)
+                }
+                .id(drawer.id)
+                .zIndex(40)
+            }
         }
         .task {
             nav.setSceneActive(scenePhase == .active)
@@ -296,6 +355,13 @@ public struct RootNavigationShellView: View {
         }
         .onChange(of: activeSheet?.id) { _, newSheet in
             if newSheet != nil {
+                hudAutoHideTask?.cancel()
+            } else {
+                scheduleHudAutoHide()
+            }
+        }
+        .onChange(of: activeGlassDrawer?.id) { _, newDrawer in
+            if newDrawer != nil {
                 hudAutoHideTask?.cancel()
             } else {
                 scheduleHudAutoHide()
@@ -559,9 +625,9 @@ public struct RootNavigationShellView: View {
                     onHudInteraction: {
                         wakeHudControls()
                     },
-                    onOpenSearch: { activeSheet = .search },
-                    onOpenCctvNearMe: { activeSheet = .cctvNearMe },
-                    onOpenSettings: { activeSheet = .settings },
+                    onOpenSearch: { activeGlassDrawer = .search },
+                    onOpenCctvNearMe: { activeGlassDrawer = .cctvNearMe },
+                    onOpenSettings: { activeGlassDrawer = .settings },
                     onLongPressSettings: {
                         if nav.isDeveloperDebugMode {
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -670,6 +736,7 @@ public struct RootNavigationShellView: View {
         hudAutoHideTask?.cancel()
         guard theme.autoHideHudControls,
               activeSheet == nil,
+              activeGlassDrawer == nil,
               !showWindshieldHud,
               !isEditingRouteStops,
               nav.driveMode != .routePreview else {
@@ -680,6 +747,7 @@ public struct RootNavigationShellView: View {
             guard !Task.isCancelled,
                   theme.autoHideHudControls,
                   activeSheet == nil,
+                  activeGlassDrawer == nil,
                   !showWindshieldHud,
                   !isEditingRouteStops,
                   nav.driveMode != .routePreview else { return }
@@ -750,7 +818,7 @@ public struct RootNavigationShellView: View {
                         Text(theme.tr("尚未載入離線圖資", "Offline map not installed"))
                             .font(.caption.bold())
                         Button(theme.tr("前往設定", "Settings")) {
-                            activeSheet = .settings
+                            activeGlassDrawer = .settings
                         }
                         .font(.caption.bold())
                         .padding(.horizontal, 10)

@@ -65,6 +65,7 @@ public struct DualSearchSheetView: View {
     public let theme: ThemeManager
     public let backup: BackupManager
     public var onOpenLiveStopEditor: (() -> Void)?
+    public var onRequestDismiss: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -131,12 +132,22 @@ public struct DualSearchSheetView: View {
         nav: NavSessionController,
         theme: ThemeManager,
         backup: BackupManager,
-        onOpenLiveStopEditor: (() -> Void)? = nil
+        onOpenLiveStopEditor: (() -> Void)? = nil,
+        onRequestDismiss: (() -> Void)? = nil
     ) {
         self.nav = nav
         self.theme = theme
         self.backup = backup
         self.onOpenLiveStopEditor = onOpenLiveStopEditor
+        self.onRequestDismiss = onRequestDismiss
+    }
+
+    private func closeSheet() {
+        if let onRequestDismiss {
+            onRequestDismiss()
+        } else {
+            dismiss()
+        }
     }
 
     private var currentQueryTrigger: OfflineQueryTrigger {
@@ -227,13 +238,14 @@ public struct DualSearchSheetView: View {
                     }
                 }
             }
+            .containerBackground(Color.clear, for: .navigation)
             .navigationTitle(selectedCoord == nil
                 ? theme.tr("搜尋", "Search", "検索")
                 : theme.tr("規劃路線", "Directions", "ルート"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    if selectedCoord != nil {
+                if selectedCoord != nil {
+                    ToolbarItem(placement: .cancellationAction) {
                         Button(theme.tr("返回", "Back", "戻る")) {
                             selectedCoord = nil
                             selectedTitle = nil
@@ -241,8 +253,6 @@ public struct DualSearchSheetView: View {
                             draftWaypoints = []
                             routeAlternatives = []
                         }
-                    } else {
-                        Button(theme.tr("關閉", "Close")) { dismiss() }
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
@@ -355,6 +365,7 @@ public struct DualSearchSheetView: View {
                     .presentationDetents([.height(380)])
             }
         }
+        .background(Color.clear)
     }
 
     // MARK: - Unified Apple Maps Offline Search (Address + Places Together) + Quick Favorites + Crossroad
@@ -537,6 +548,7 @@ public struct DualSearchSheetView: View {
                                     .padding(.vertical, 4)
                                 }
                                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                                .listRowBackground(Color.clear)
                             }
                         }
                         recentSearchHistorySection
@@ -567,6 +579,7 @@ public struct DualSearchSheetView: View {
                                             }
                                         }
                                     }
+                                    .listRowBackground(Color.clear)
                                 }
                             }
                         }
@@ -574,6 +587,7 @@ public struct DualSearchSheetView: View {
                             Section(theme.tr("地標與店家", "Places", "スポット")) {
                                 ForEach(poiResults) { poi in
                                     poiRow(poi)
+                                        .listRowBackground(Color.clear)
                                 }
                             }
                         }
@@ -597,6 +611,7 @@ public struct DualSearchSheetView: View {
                                     .font(.subheadline.weight(.semibold))
                             }
                         }
+                        .listRowBackground(Color.clear)
                     }
 
                 case .favorites:
@@ -666,6 +681,7 @@ public struct DualSearchSheetView: View {
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(theme.tr("重新命名 \(fav.title)", "Rename \(fav.title)", "\(fav.title) の名前を変更"))
                             }
+                            .listRowBackground(Color.clear)
                             .swipeActions(edge: .leading, allowsFullSwipe: false) {
                                 Button {
                                     renameDraftTitle = fav.title
@@ -714,6 +730,7 @@ public struct DualSearchSheetView: View {
                 }
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
         }
     }
 
@@ -833,6 +850,7 @@ public struct DualSearchSheetView: View {
                             }
                         }
                     }
+                    .listRowBackground(Color.clear)
                 }
                 .onDelete { idxSet in
                     let items = Array(recentSearches.prefix(20))
@@ -1003,7 +1021,7 @@ public struct DualSearchSheetView: View {
                                 weather: previewWeather,
                                 initialWaypoints: draftWaypoints
                             )
-                            dismiss()
+                            closeSheet()
                             openLive()
                         } else {
                             showingDraftStopsSheet = true
@@ -1166,7 +1184,7 @@ public struct DualSearchSheetView: View {
                                                 precomputedRoute: route,
                                                 initialWaypoints: draftWaypoints
                                             )
-                                            dismiss()
+                                            closeSheet()
                                         }
                                     } label: {
                                         Text(theme.tr("開始導航", "Start"))
@@ -1189,7 +1207,7 @@ public struct DualSearchSheetView: View {
                                             weather: previewWeather,
                                             initialWaypoints: draftWaypoints
                                         )
-                                        dismiss()
+                                        closeSheet()
                                     } label: {
                                         Text(theme.tr("預覽路線", "Preview"))
                                             .font(.subheadline.bold())

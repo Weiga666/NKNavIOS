@@ -13,6 +13,7 @@ public struct SettingsAndThemeSheetView: View {
     public let recorder: TripRecorder
     @Bindable public var nav: NavSessionController
     public var onOpenEasterEggGuide: (() -> Void)?
+    public var onRequestDismiss: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var versionTapCount: Int = 0
 
@@ -23,7 +24,8 @@ public struct SettingsAndThemeSheetView: View {
         audio: AudioPromptManager,
         recorder: TripRecorder,
         nav: NavSessionController,
-        onOpenEasterEggGuide: (() -> Void)? = nil
+        onOpenEasterEggGuide: (() -> Void)? = nil,
+        onRequestDismiss: (() -> Void)? = nil
     ) {
         self.theme = theme
         self.mapManager = mapManager
@@ -32,6 +34,15 @@ public struct SettingsAndThemeSheetView: View {
         self.recorder = recorder
         self.nav = nav
         self.onOpenEasterEggGuide = onOpenEasterEggGuide
+        self.onRequestDismiss = onRequestDismiss
+    }
+
+    private func closeSheet() {
+        if let onRequestDismiss {
+            onRequestDismiss()
+        } else {
+            dismiss()
+        }
     }
 
     public var body: some View {
@@ -80,6 +91,8 @@ public struct SettingsAndThemeSheetView: View {
                 Section(theme.tr("行程與外觀", "Trips & Appearance")) {
                     NavigationLink {
                         TripHistoryView(recorder: recorder, theme: theme, embeddedInNavigationStack: true)
+                            .scrollContentBackground(.hidden)
+                            .containerBackground(Color.clear, for: .navigation)
                     } label: {
                         settingsCategoryRow(
                             icon: "gauge.with.dots.needle.67percent",
@@ -146,9 +159,9 @@ public struct SettingsAndThemeSheetView: View {
                 Section(theme.tr("其他", "Other")) {
                     if let onOpenEasterEggGuide {
                         Button {
-                            dismiss()
+                            closeSheet()
                             Task { @MainActor in
-                                try? await Task.sleep(for: .milliseconds(160))
+                                try? await Task.sleep(for: .milliseconds(220))
                                 onOpenEasterEggGuide()
                             }
                         } label: {
@@ -166,9 +179,9 @@ public struct SettingsAndThemeSheetView: View {
                         versionTapCount += 1
                         if versionTapCount >= 5 {
                             versionTapCount = 0
-                            dismiss()
+                            closeSheet()
                             Task { @MainActor in
-                                try? await Task.sleep(for: .milliseconds(160))
+                                try? await Task.sleep(for: .milliseconds(220))
                                 onOpenEasterEggGuide?()
                             }
                         }
@@ -195,14 +208,12 @@ public struct SettingsAndThemeSheetView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .containerBackground(Color.clear, for: .navigation)
             .navigationTitle(theme.tr("設定中心", "Settings"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(theme.tr("完成", "Done")) { dismiss() }
-                }
-            }
         }
+        .background(Color.clear)
     }
 
     private var mapStatusSubtitle: String {
@@ -312,6 +323,8 @@ private struct LanguageSettingsSubView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
         .navigationTitle(theme.tr("語言設定", "Language", "言語設定"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -361,6 +374,8 @@ private struct NavAlertSettingsSubView: View {
                 Toggle(theme.tr("大型重機國道實驗解鎖", "Big Bike Freeway Unlock"), isOn: $nav.preferences.unlockBigBikeFreeway)
             }
         }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
         .navigationTitle(theme.tr("測速與導航提示", "Cameras & Route Preferences"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -578,6 +593,8 @@ private struct VoiceSettingsContainerView: View {
                         theme: theme,
                         embeddedInNavigationStack: true
                     )
+                    .scrollContentBackground(.hidden)
+                    .containerBackground(Color.clear, for: .navigation)
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "slider.horizontal.below.square.and.square.filled")
@@ -740,6 +757,8 @@ private struct VoiceSettingsContainerView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
         .navigationTitle(theme.tr("語音設定", "Voice Settings", "音声設定"))
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear {
@@ -864,6 +883,8 @@ private struct SavedAudioDeviceProfilesSubView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
         .navigationTitle(theme.tr("已記憶的音訊裝置", "Audio Devices", "記憶済みの機器"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -959,6 +980,8 @@ private struct ThemeAppearanceSubView: View {
                 Toggle(theme.tr("自動偵測剪貼簿地圖連結", "Detect Clipboard Map Links"), isOn: $theme.autoDetectClipboardLinks)
             }
         }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
         .navigationTitle(theme.tr("地圖外觀與主題", "Map Style & Theme"))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1023,6 +1046,8 @@ private struct PerformanceSettingsSubView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
         .navigationTitle(theme.tr("效能與省電設定", "Performance & Power"))
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: theme.performanceSettings) { _, _ in
@@ -1120,6 +1145,8 @@ private struct MapAndBackupSubView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .containerBackground(Color.clear, for: .navigation)
         .navigationTitle(theme.tr("離線圖資與備份", "Offline Map & Backup"))
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingMapZipImporter) {

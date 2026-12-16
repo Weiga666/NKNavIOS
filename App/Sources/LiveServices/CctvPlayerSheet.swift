@@ -13,6 +13,7 @@ import NKMapCoreSwift
 public struct CctvPlayerSheet: View {
     public let centerCoordinate: CLLocationCoordinate2D
     public let theme: ThemeManager
+    public var onRequestDismiss: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     @State private var stations: [NKLiveCctvStation] = []
@@ -22,9 +23,14 @@ public struct CctvPlayerSheet: View {
     @State private var searchFilter: String = ""
     @State private var streamController = LiveMjpegStreamController()
 
-    public init(centerCoordinate: CLLocationCoordinate2D, theme: ThemeManager) {
+    public init(
+        centerCoordinate: CLLocationCoordinate2D,
+        theme: ThemeManager,
+        onRequestDismiss: (() -> Void)? = nil
+    ) {
         self.centerCoordinate = centerCoordinate
         self.theme = theme
+        self.onRequestDismiss = onRequestDismiss
     }
 
     private var filteredStations: [NKLiveCctvStation] {
@@ -198,19 +204,16 @@ public struct CctvPlayerSheet: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
                     }
                     .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
             }
+            .containerBackground(Color.clear, for: .navigation)
             .navigationTitle(theme.tr("周邊國道／快速即時 CCTV", "Nearby Live Highway CCTV"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(theme.tr("關閉", "Close")) {
-                        streamController.stop()
-                        dismiss()
-                    }
-                }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         Task { await loadNearbyStations(forceRefresh: true) }
@@ -227,6 +230,7 @@ public struct CctvPlayerSheet: View {
                 streamController.stop()
             }
         }
+        .background(Color.clear)
     }
 
     private func loadNearbyStations(forceRefresh: Bool) async {

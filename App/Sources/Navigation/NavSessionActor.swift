@@ -578,8 +578,11 @@ public final class NavSessionController {
         if driveMode == .activeNavigation {
             routeWeatherSamples = samples
         }
-        if let weather = samples.last?.summary(at: etaDate)
-            ?? (await liveClient.fetchEtaWeather(at: destination, arrivalTime: etaDate)) {
+        var resolvedWeather = samples.last?.summary(at: etaDate)
+        if resolvedWeather == nil {
+            resolvedWeather = await liveClient.fetchEtaWeather(at: destination, arrivalTime: etaDate)
+        }
+        if let weather = resolvedWeather {
             if driveMode == .activeNavigation {
                 destinationEtaWeather = weather
             }
