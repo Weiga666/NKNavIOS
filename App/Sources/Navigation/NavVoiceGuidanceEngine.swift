@@ -482,16 +482,6 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     : dPreVal
                 if rem <= effectivePreTrigger {
                     if step.isDestination {
-                        // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
-                        // When an unsignalized turn lies behind another close turnable unsignalized cross-street on the
-                        // same side, hold P2 ("前方路口左轉／右轉") until clearing the intervening cross-street (with 22m safety floor)!
-                        if !step.atSignal && step.category == .intersectionTurn && rem > 22.0 {
-                            let sigCtx = signalContextForStep(step)
-                            if sigCtx.interveningSameSideUnsigIntersectionCount > 0 {
-                                return nil
-                            }
-                        }
-
                         steps[activeIndex].previewAnnounced = true
                         steps[activeIndex].preAnnounced = true
                         state = .waitComplete
@@ -540,17 +530,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
                                    sigCtx.distToFirstLightMeters >= 20.0 {
                                     // P3 didn't use dual-signal wording (e.g. 3 lights were ahead at 300m) ->
                                     // emit clear "過下個紅綠燈後，在第二個紅綠燈..." at P2 and finish!
-                                    // Req #99 (v1.0.54 — Option A): Dense unsignalized intersection anti-early-turn guard!
-                        // When an unsignalized turn lies behind another close turnable unsignalized cross-street on the
-                        // same side, hold P2 ("前方路口左轉／右轉") until clearing the intervening cross-street (with 22m safety floor)!
-                        if !step.atSignal && step.category == .intersectionTurn && rem > 22.0 {
-                            let sigCtx = signalContextForStep(step)
-                            if sigCtx.interveningSameSideUnsigIntersectionCount > 0 {
-                                return nil
-                            }
-                        }
-
-                        steps[activeIndex].previewAnnounced = true
+                                    steps[activeIndex].previewAnnounced = true
                                     steps[activeIndex].dualSignalPreAnnounced = true
                                     steps[activeIndex].preAnnounced = true
                                     state = .waitComplete

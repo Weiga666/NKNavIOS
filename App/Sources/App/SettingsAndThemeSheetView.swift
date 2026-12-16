@@ -168,8 +168,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.57"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "59"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.58"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "60"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",

@@ -293,6 +293,14 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(emArrive?.renderedDefaultText, "已抵達目的地，目的地就在您的右側")
         XCTAssertEqual(emArrive?.tokens.map(\.slotID), [900016, 800303])
         XCTAssertEqual(engine.state, .arrived)
+
+        // Bug #130: Subsequent ticks after reaching ARRIVED must NEVER repeat the arrival announcement
+        let emRepeat = engine.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { _ in 8.0 },
+            currentRouteStepIndex: 2,
+            trafficLightsAheadCount: { _ in 0 }
+        )
+        XCTAssertNil(emRepeat)
     }
 
     /// Bug #94 (v1.0.30): Straight-road turn-only trap lane step emits ONE crisp lane-keep prompt

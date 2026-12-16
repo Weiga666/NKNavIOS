@@ -76,13 +76,15 @@ extension NavSessionController {
         }
     }
 
-    public func stopSimulation(restoreRealLocation: Bool = true, playEndPrompt: Bool = true) {
+    public func stopSimulation(restoreRealLocation: Bool = true, playEndPrompt: Bool = true, stopAudio: Bool = true) {
         let wasSimulating = isSimulating
         isSimulating = false
         simTask?.cancel()
         simTask = nil
         if wasSimulating {
-            audioManager.stopAllPlayback()
+            if stopAudio {
+                audioManager.stopAllPlayback()
+            }
             if playEndPrompt && themeManager.enableVoiceGuidance {
                 audioManager.enqueuePrompt(slotID: 900071) // 「導航模擬結束」
             }
@@ -120,13 +122,8 @@ extension NavSessionController {
         }
 
         if simDistanceAlongRouteMeters >= simTotalPolylineLengthMeters {
-            if themeManager.enableVoiceGuidance && voiceGuidanceEngine.state != .arrived {
-                audioManager.enqueueNavigationTokens(
-                    NavVoiceGuidanceEngine.buildArrivalAnnouncement(side: .ahead),
-                    priority: .p1Arrival
-                )
-            }
-            stopSimulation(restoreRealLocation: true, playEndPrompt: false)
+            // Bug #130 (v1.0.58): End navigation cleanly on arrival WITHOUT cutting off the arrival voice!
+            completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: voiceGuidanceEngine.state != .arrived)
             return
         }
 

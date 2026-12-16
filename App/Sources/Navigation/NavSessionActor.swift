@@ -537,6 +537,14 @@ public final class NavSessionController {
             }
             lastVoiceDebugSummary = "[\(pTag) 啟程] \(initialEmission.renderedDefaultText)"
             audioManager.enqueueNavigationTokens(initialEmission.tokens, priority: initialEmission.priority)
+            if voiceGuidanceEngine.state == .arrived {
+                audioManager.enqueueEasterEggPrompt(slotID: 990002, cooldownSeconds: 60.0, allowQueueIfBusy: true)
+                completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
+                return
+            }
+        } else if voiceGuidanceEngine.state == .arrived {
+            completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
+            return
         }
         // Req #76 (v1.0.33): Playful Depart Cheer Easter Egg (slot 990001 — Zundamon TTS / VOICEVOX clip)
         if themeManager.enableVoiceGuidance {
@@ -596,6 +604,52 @@ public final class NavSessionController {
     }
 
     // Waypoints management & multi-leg chaining extracted to `NavSession+Waypoints.swift` (Audit #9, v1.0.25)
+
+    /// Bug #130 (v1.0.58): Immediately ends active navigation upon arriving at the final destination
+    /// while preserving the queued P1 arrival speech (and optional celebration Easter egg) so it plays ONCE and never loops!
+    func completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: Bool = false) {
+        guard driveMode == .activeNavigation else { return }
+        let destSide: NKDestinationSide = voiceGuidanceEngine.steps.last(where: \.isDestination)?.destinationSide ?? .ahead
+        let wasSimulating = isSimulating
+        if emitFallbackVoiceIfNotSpoken && themeManager.enableVoiceGuidance {
+            let arrivalTokens = NavVoiceGuidanceEngine.buildArrivalAnnouncement(
+                side: destSide,
+                language: audioManager.voiceLanguage
+            )
+            audioManager.enqueueNavigationTokens(
+                arrivalTokens,
+                priority: .p1Arrival,
+                allowSoftYield: false
+            )
+            audioManager.enqueueEasterEggPrompt(slotID: 990002, cooldownSeconds: 60.0, allowQueueIfBusy: true)
+        }
+        // Stop simulation WITHOUT killing audio so "已抵達目的地" finishes cleanly!
+        stopSimulation(restoreRealLocation: wasSimulating, playEndPrompt: false, stopAudio: false)
+        sensorFusion.clearManualLayerLock()
+        tripRecorder.finishActiveTrip()
+        NavLiveActivityController.shared.end()
+        driveMode = .cruiseRadar
+        refreshIdleTimerAndPerformanceMode()
+        activeRoute = nil
+        waypoints = []
+        destinationCoordinate = nil
+        destinationName = ""
+        activePolylineSegmentIndex = 0
+        activePolylineSegmentFraction = 0.0
+        cumulativeRemainingMeters = []
+        remainingDistanceMeters = 0
+        remainingDurationSeconds = 0
+        distanceToNextManeuverMeters = 0
+        consecutiveOffRouteSamples = 0
+        voiceGuidanceEngine.reset(steps: [])
+        lastSpokenRouteStepIndex = nil
+        loadedJunctionImageName = nil
+        dismissedJunctionImageName = nil
+        activeJunctionImage = nil
+        destinationEtaWeather = nil
+        showParallelLayerSwitchButton = false
+        preferences.startLayer = .automatic
+    }
 
     public func stopSession() {
         stopSimulation(restoreRealLocation: false, playEndPrompt: false)
@@ -1416,7 +1470,17 @@ public final class NavSessionController {
             ? 1
             : ((proj.perpendicularDistanceMeters <= 14.0 && snappedOffRouteLink) ? 3 : 2)
 
-        if !isSimulating && !isInTunnel && sample.speedKmh > 3.5 && isClearlyOffRoute {
+        // Bug #130 (v1.0.58): Suppress off-route rerouting once within final destination arrival zone (~38m)
+        // so pulling into a driveway/parking lot never resets `voiceGuidanceEngine` and replays arrival announcements!
+        let directDistToFinalDest: Double = destinationCoordinate.map {
+            Self.planarApproxDistanceMeters(currentCoordinate, $0)
+        } ?? .greatestFiniteMagnitude
+        let nearFinalDestination = waypoints.isEmpty && (
+            (directDistToFinalDest <= 38.0 && remainingDistanceMeters <= 80.0) ||
+            remainingDistanceMeters <= NavVoiceGuidanceEngine.arrivalTriggerRadiusMeters + 8.0
+        )
+
+        if !isSimulating && !isInTunnel && !nearFinalDestination && sample.speedKmh > 3.5 && isClearlyOffRoute {
             consecutiveOffRouteSamples += 1
             if consecutiveOffRouteSamples >= requiredOffRouteSamples &&
                !isRerouting &&
@@ -1602,6 +1666,20 @@ public final class NavSessionController {
                     audioManager.enqueueEasterEggPrompt(slotID: 990002, cooldownSeconds: 60.0, allowQueueIfBusy: true)
                 }
             }
+        }
+
+        // Bug #130 (v1.0.58): Immediately terminate active navigation on arrival (whether via voice state machine
+        // or direct proximity when pin is offset from road), preserving the queued arrival speech so it NEVER repeats!
+        let reachedDirectDestination = waypoints.isEmpty &&
+            directDistToFinalDest <= 26.0 &&
+            remainingDistanceMeters <= 70.0 &&
+            currentStepIndex >= max(0, route.steps.count - 1)
+        if voiceGuidanceEngine.state == .arrived {
+            completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
+            return
+        } else if reachedDirectDestination {
+            completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: true)
+            return
         }
 
         // Req #76: 1-Hour Continuous Drive Fatigue Break Reminder Easter Egg (slot 990005)
