@@ -291,6 +291,211 @@ public enum NKNaviKingAudioSessionPolicy {
     }
 }
 
+// MARK: - Req #111 (v1.0.62): Per-Audio-Output-Device Voice Profile Auto-Memory
+
+public enum NKAudioOutputDeviceCategory: String, Codable, Sendable, CaseIterable {
+    case builtInSpeaker
+    case bluetooth
+    case wired
+    case carPlay
+    case airPlay
+
+    public var sfSymbolName: String {
+        switch self {
+        case .builtInSpeaker: return "iphone.gen3.radiowaves.left.and.right"
+        case .bluetooth:      return "headphones"
+        case .wired:          return "cable.connector"
+        case .carPlay:        return "car.fill"
+        case .airPlay:        return "airplayaudio"
+        }
+    }
+
+    public var defaultZhTitle: String {
+        switch self {
+        case .builtInSpeaker: return "手機喇叭"
+        case .bluetooth:      return "藍牙耳機"
+        case .wired:          return "有線耳機"
+        case .carPlay:        return "CarPlay 車機"
+        case .airPlay:        return "AirPlay 音訊"
+        }
+    }
+
+    public var defaultEnTitle: String {
+        switch self {
+        case .builtInSpeaker: return "iPhone Speaker"
+        case .bluetooth:      return "Bluetooth Audio"
+        case .wired:          return "Wired Headphones"
+        case .carPlay:        return "CarPlay"
+        case .airPlay:        return "AirPlay Audio"
+        }
+    }
+
+    public var defaultJaTitle: String {
+        switch self {
+        case .builtInSpeaker: return "iPhone スピーカー"
+        case .bluetooth:      return "Bluetooth オーディオ"
+        case .wired:          return "有線イヤホン"
+        case .carPlay:        return "CarPlay"
+        case .airPlay:        return "AirPlay オーディオ"
+        }
+    }
+}
+
+public struct NKAudioRouteIdentity: Equatable, Sendable {
+    public let profileKey: String
+    public let displayName: String
+    public let category: NKAudioOutputDeviceCategory
+
+    public init(profileKey: String, displayName: String, category: NKAudioOutputDeviceCategory) {
+        self.profileKey = profileKey
+        self.displayName = displayName
+        self.category = category
+    }
+}
+
+/// Pure, deterministic resolver mapping `AVAudioSession.currentRoute.outputs` to a stable per-device profile key.
+/// Crucially, Bluetooth A2DP / HFP / LE on the same named headset share the same `"bt:<normalizedName>"` key
+/// so toggling Bluetooth Phone-Call (HFP) mode never splits a single headset into two separate profiles!
+public enum NKAudioRouteResolver {
+    public static let builtInSpeakerProfileKey = "builtin_speaker"
+
+    private static func normalizedPortSlug(_ rawName: String) -> String {
+        let collapsed = rawName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        return collapsed
+    }
+
+    public static func resolve(outputs: [(portType: AVAudioSession.Port, portName: String)]) -> NKAudioRouteIdentity {
+        if let car = outputs.first(where: { $0.portType == .carAudio }) {
+            let trimmed = car.portName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let slug = normalizedPortSlug(trimmed)
+            let key = slug.isEmpty ? "carplay" : "carplay:\(slug)"
+            return NKAudioRouteIdentity(profileKey: key, displayName: trimmed, category: .carPlay)
+        }
+        if let bt = outputs.first(where: {
+            $0.portType == .bluetoothA2DP || $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE
+        }) {
+            let trimmed = bt.portName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let slug = normalizedPortSlug(trimmed)
+            let key = slug.isEmpty ? "bluetooth" : "bt:\(slug)"
+            return NKAudioRouteIdentity(profileKey: key, displayName: trimmed, category: .bluetooth)
+        }
+        if let air = outputs.first(where: { $0.portType == .airPlay }) {
+            let trimmed = air.portName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let slug = normalizedPortSlug(trimmed)
+            let key = slug.isEmpty ? "airplay" : "airplay:\(slug)"
+            return NKAudioRouteIdentity(profileKey: key, displayName: trimmed, category: .airPlay)
+        }
+        if let wired = outputs.first(where: {
+            $0.portType == .headphones || $0.portType == .usbAudio || $0.portType == .lineOut || $0.portType == .HDMI
+        }) {
+            let trimmed = wired.portName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let slug = normalizedPortSlug(trimmed)
+            let key = (slug.isEmpty || slug == "headphones" || slug == "耳機") ? "wired_headphones" : "wired:\(slug)"
+            return NKAudioRouteIdentity(profileKey: key, displayName: trimmed, category: .wired)
+        }
+        return NKAudioRouteIdentity(
+            profileKey: builtInSpeakerProfileKey,
+            displayName: "",
+            category: .builtInSpeaker
+        )
+    }
+
+    public static func currentSystemRouteIdentity() -> NKAudioRouteIdentity {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map {
+            (portType: $0.portType, portName: $0.portName)
+        }
+        return resolve(outputs: outputs)
+    }
+}
+
+/// Complete snapshot of all user-configurable voice & audio parameters remembered automatically per output device.
+public struct NKAudioDeviceVoiceProfile: Codable, Equatable, Sendable, Identifiable {
+    public var profileKey: String
+    public var displayName: String
+    public var category: NKAudioOutputDeviceCategory
+    public var voiceVolume: Double
+    public var voiceBoostLevel: NKVoiceBoostLevel
+    public var bluetoothLeadInSilenceMs: Int
+    public var duckOtherAppsDuringSpeech: Bool
+    public var interruptSpokenAudioDuringSpeech: Bool
+    public var playVoiceDuringPhoneCall: Bool
+    public var promptPlayAsPhoneCallOnBluetooth: Bool
+    public var useMediaSessionForPrompts: Bool
+    public var useMediaSessionOnlyOnFreeDrive: Bool
+    public var voiceLanguage: NKVoiceLanguage
+    public var activePackID: UUID?
+    public var japanesePackFallbackMode: NKJapaneseMissingSlotFallback
+    public var enableEasterEggVoices: Bool
+    public var voicevoxSelectionKey: String
+    public var voicevoxCharacterName: String
+    public var voicevoxStyleName: String
+    public var updatedAt: Date
+
+    public var id: String { profileKey }
+
+    public init(
+        profileKey: String,
+        displayName: String,
+        category: NKAudioOutputDeviceCategory,
+        voiceVolume: Double,
+        voiceBoostLevel: NKVoiceBoostLevel,
+        bluetoothLeadInSilenceMs: Int,
+        duckOtherAppsDuringSpeech: Bool,
+        interruptSpokenAudioDuringSpeech: Bool,
+        playVoiceDuringPhoneCall: Bool,
+        promptPlayAsPhoneCallOnBluetooth: Bool,
+        useMediaSessionForPrompts: Bool,
+        useMediaSessionOnlyOnFreeDrive: Bool,
+        voiceLanguage: NKVoiceLanguage,
+        activePackID: UUID?,
+        japanesePackFallbackMode: NKJapaneseMissingSlotFallback,
+        enableEasterEggVoices: Bool,
+        voicevoxSelectionKey: String = "",
+        voicevoxCharacterName: String = "",
+        voicevoxStyleName: String = "",
+        updatedAt: Date = Date()
+    ) {
+        self.profileKey = profileKey
+        self.displayName = displayName
+        self.category = category
+        self.voiceVolume = voiceVolume
+        self.voiceBoostLevel = voiceBoostLevel
+        self.bluetoothLeadInSilenceMs = bluetoothLeadInSilenceMs
+        self.duckOtherAppsDuringSpeech = duckOtherAppsDuringSpeech
+        self.interruptSpokenAudioDuringSpeech = interruptSpokenAudioDuringSpeech
+        self.playVoiceDuringPhoneCall = playVoiceDuringPhoneCall
+        self.promptPlayAsPhoneCallOnBluetooth = promptPlayAsPhoneCallOnBluetooth
+        self.useMediaSessionForPrompts = useMediaSessionForPrompts
+        self.useMediaSessionOnlyOnFreeDrive = useMediaSessionOnlyOnFreeDrive
+        self.voiceLanguage = voiceLanguage
+        self.activePackID = activePackID
+        self.japanesePackFallbackMode = japanesePackFallbackMode
+        self.enableEasterEggVoices = enableEasterEggVoices
+        self.voicevoxSelectionKey = voicevoxSelectionKey
+        self.voicevoxCharacterName = voicevoxCharacterName
+        self.voicevoxStyleName = voicevoxStyleName
+        self.updatedAt = updatedAt
+    }
+
+    public static func encodeMapToJSONString(_ map: [String: NKAudioDeviceVoiceProfile]) -> String? {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(map) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public static func decodeMapFromJSONString(_ jsonString: String) -> [String: NKAudioDeviceVoiceProfile] {
+        guard let data = jsonString.data(using: .utf8) else { return [:] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode([String: NKAudioDeviceVoiceProfile].self, from: data)) ?? [:]
+    }
+}
+
 /// Manages custom `.nvpack` voice packs, automatic per-slot fallback to `MAP/SND/SOUND.GSD`,
 /// native `zh-TW` TTS for signalized traffic-light turn guidance (`800111`), urgent turn preemption,
 /// background music ducking (`.duckOthers`), and helmet Bluetooth intercom anti-clipping lead-in silence (`0~500ms`).
@@ -307,26 +512,43 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Req #101 (v1.0.54): True while continuous looping test playback is active so the user can tune both
     /// the in-app volume slider and iPhone's independent VoicePrompt hardware volume simultaneously!
     public private(set) var isContinuousVolumeTestPlaying: Bool = false
+    /// Req #111 (v1.0.62): Active audio output device route & per-device auto-saved voice profiles
+    /// (persisted as a JSON String under `"nknav.voice.deviceProfiles.v1"` so `.nkbak` backups preserve all devices!).
+    public private(set) var currentAudioDeviceProfileKey: String = NKAudioRouteResolver.builtInSpeakerProfileKey
+    public private(set) var currentAudioDeviceDisplayName: String = ""
+    public private(set) var currentAudioDeviceCategory: NKAudioOutputDeviceCategory = .builtInSpeaker
+    public private(set) var savedAudioDeviceProfiles: [String: NKAudioDeviceVoiceProfile] = [:]
+    @ObservationIgnored private var isApplyingDeviceProfile: Bool = false
     @ObservationIgnored private var packFolderURLsByID: [UUID: URL] = [:]
     /// Req #78 (v1.0.35): Per-language user-edited TTS text overrides (`[NKVoiceLanguage.rawValue: [slotID: customText]]`),
     /// persisted under `"nknav.voice.customTtsTexts.v1"` so it is automatically included in `.nkbak` backups!
     public private(set) var customTtsTextsByLanguage: [String: [UInt32: String]] = [:]
     public var activePackID: UUID? {
-        didSet { UserDefaults.standard.set(activePackID?.uuidString, forKey: "nknav.voice.activePackID") }
+        didSet {
+            UserDefaults.standard.set(activePackID?.uuidString, forKey: "nknav.voice.activePackID")
+            saveCurrentSettingsToActiveDeviceProfile()
+        }
     }
     /// Req #91 (v1.0.48): When using a custom `.nvpack` under Japanese voice, chooses whether missing slots fall back
     /// to standard Japanese System TTS or the active VOICEVOX `.vvm` character!
     public var japanesePackFallbackMode: NKJapaneseMissingSlotFallback {
-        didSet { UserDefaults.standard.set(japanesePackFallbackMode.rawValue, forKey: "nknav.voice.jpPackFallbackMode") }
+        didSet {
+            UserDefaults.standard.set(japanesePackFallbackMode.rawValue, forKey: "nknav.voice.jpPackFallbackMode")
+            saveCurrentSettingsToActiveDeviceProfile()
+        }
     }
     /// Configurable 0...500ms silent PCM wake-up buffer so Bluetooth HFP/A2DP intercoms never clip the first word!
     public var bluetoothLeadInSilenceMs: Int {
-        didSet { UserDefaults.standard.set(bluetoothLeadInSilenceMs, forKey: "nknav.voice.btLeadInMs") }
+        didSet {
+            UserDefaults.standard.set(bluetoothLeadInSilenceMs, forKey: "nknav.voice.btLeadInMs")
+            saveCurrentSettingsToActiveDeviceProfile()
+        }
     }
     /// Req #108 (v1.0.59) — NaviKingTM `iOSMediaPlayerType == 1` (default `true`): Duck other apps while speaking.
     public var duckOtherAppsDuringSpeech: Bool {
         didSet {
             UserDefaults.standard.set(duckOtherAppsDuringSpeech, forKey: "nknav.voice.nk.duckOtherApps")
+            saveCurrentSettingsToActiveDeviceProfile()
             if oldValue != duckOtherAppsDuringSpeech && isContinuousVolumeTestPlaying {
                 startContinuousVolumeTest()
             }
@@ -336,6 +558,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public var interruptSpokenAudioDuringSpeech: Bool {
         didSet {
             UserDefaults.standard.set(interruptSpokenAudioDuringSpeech, forKey: "nknav.voice.nk.interruptSpokenAudio")
+            saveCurrentSettingsToActiveDeviceProfile()
             if oldValue != interruptSpokenAudioDuringSpeech && isContinuousVolumeTestPlaying {
                 startContinuousVolumeTest()
             }
@@ -344,13 +567,17 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Req #108 (v1.0.59) — NaviKingTM `SYS_GetPlayVoiceOnThePhone == 1` (default `true`): Allow prompts during active phone calls
     /// (automatically falling back to `AVAudioSession.Mode.default` so it never conflicts with cellular/VoIP audio).
     public var playVoiceDuringPhoneCall: Bool {
-        didSet { UserDefaults.standard.set(playVoiceDuringPhoneCall, forKey: "nknav.voice.nk.playVoiceDuringCall") }
+        didSet {
+            UserDefaults.standard.set(playVoiceDuringPhoneCall, forKey: "nknav.voice.nk.playVoiceDuringCall")
+            saveCurrentSettingsToActiveDeviceProfile()
+        }
     }
     /// Req #108 (v1.0.59) — NaviKingTM `promptPlayAsPhoneCall` (default `false`): Automatically route via Bluetooth HFP call channel
     /// (`.playAndRecord` + `.voiceChat` + `.allowBluetooth`) ONLY when Bluetooth audio output (A2DP/HFP/LE) is connected.
     public var promptPlayAsPhoneCallOnBluetooth: Bool {
         didSet {
             UserDefaults.standard.set(promptPlayAsPhoneCallOnBluetooth, forKey: "nknav.voice.nk.btPlayAsPhoneCall")
+            saveCurrentSettingsToActiveDeviceProfile()
             if oldValue != promptPlayAsPhoneCallOnBluetooth && isContinuousVolumeTestPlaying {
                 startContinuousVolumeTest()
             }
@@ -360,6 +587,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public var useMediaSessionForPrompts: Bool {
         didSet {
             UserDefaults.standard.set(useMediaSessionForPrompts, forKey: "nknav.voice.nk.useMediaSession")
+            saveCurrentSettingsToActiveDeviceProfile()
             if oldValue != useMediaSessionForPrompts && isContinuousVolumeTestPlaying {
                 startContinuousVolumeTest()
             }
@@ -370,6 +598,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public var useMediaSessionOnlyOnFreeDrive: Bool {
         didSet {
             UserDefaults.standard.set(useMediaSessionOnlyOnFreeDrive, forKey: "nknav.voice.nk.useMediaOnlyOnFreeDrive")
+            saveCurrentSettingsToActiveDeviceProfile()
             if oldValue != useMediaSessionOnlyOnFreeDrive && isContinuousVolumeTestPlaying {
                 startContinuousVolumeTest()
             }
@@ -384,6 +613,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public var voiceVolume: Double {
         didSet {
             UserDefaults.standard.set(voiceVolume, forKey: "nknav.voice.volume")
+            saveCurrentSettingsToActiveDeviceProfile()
             let liveVol = effectivePlayerVolume
             activePlayer?.volume = liveVol
             volumeTestLoopPlayer?.volume = liveVol
@@ -403,6 +633,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             UserDefaults.standard.set(voiceBoostLevel.rawValue, forKey: "nknav.voice.boostLevel")
             UserDefaults.standard.set(voiceBoostLevel != .off, forKey: "nknav.voice.loudnessBoost")
             boostedCustomClipCache.removeAll()
+            saveCurrentSettingsToActiveDeviceProfile()
         }
     }
     public var voiceLoudnessBoost: Bool {
@@ -415,19 +646,24 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public var voiceLanguage: NKVoiceLanguage {
         didSet {
             UserDefaults.standard.set(voiceLanguage.rawValue, forKey: "nknav.voice.language")
+            guard !isApplyingDeviceProfile else { return }
             guard oldValue != voiceLanguage else { return }
             if activePackID != nil {
                 activePackID = nil
             }
             if voiceLanguage != .japanese && voicevox.isActive {
-                voicevox.deactivateVoicevox(markUserDisabled: true)
+                voicevox.deactivateVoicevox(markUserDisabled: true, notifyChange: false)
             }
+            saveCurrentSettingsToActiveDeviceProfile()
         }
     }
     /// Req #76 (v1.0.33): Enables playful Easter Egg voice prompts (Slots 990001–990008, Zundamon Japanese scripts
     /// out-of-the-box via TTS or custom imported VOICEVOX `.wav`/`.mp3`/`.m4a` files). Never blocks safety prompts!
     public var enableEasterEggVoices: Bool {
-        didSet { UserDefaults.standard.set(enableEasterEggVoices, forKey: "nknav.voice.easterEggs") }
+        didSet {
+            UserDefaults.standard.set(enableEasterEggVoices, forKey: "nknav.voice.easterEggs")
+            saveCurrentSettingsToActiveDeviceProfile()
+        }
     }
     public var isMuted: Bool = false {
         didSet {
@@ -535,7 +771,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             self.activePackID = UUID(uuidString: savedStr)
         }
         self.customTtsTextsByLanguage = Self.loadCustomTtsTextsFromDefaults()
+        self.savedAudioDeviceProfiles = Self.loadDeviceProfilesFromDefaults()
         super.init()
+        voicevox.onSelectionChanged = { [weak self] in
+            self?.saveCurrentSettingsToActiveDeviceProfile()
+        }
         speechSynthesizer.usesApplicationAudioSession = true
         ttsRenderSynthesizer.usesApplicationAudioSession = true
         speechSynthesizer.delegate = self
@@ -547,6 +787,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         _ = Self.visibleVoicePacksDirectory
         reloadInstalledPacks()
         scanLocalVoicePackArchives()
+        syncActiveAudioOutputDeviceProfile(forceApplyIfSaved: true)
         refreshAudioDiagnostics(note: nil)
     }
 
@@ -606,11 +847,164 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 self.recreateSpeechSynthesizer()
             }
         })
+        sessionObservers.append(nc.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.syncActiveAudioOutputDeviceProfile(forceApplyIfSaved: false)
+                self.refreshAudioDiagnostics()
+            }
+        })
         outputVolumeObserver = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isContinuousVolumeTestPlaying else { return }
                 self.refreshAudioDiagnostics()
             }
+        }
+    }
+
+    // MARK: - Req #111 (v1.0.62): Per-Audio-Device Voice Profile Persistence & Auto-Switch
+
+    private static let deviceProfilesDefaultsKey = "nknav.voice.deviceProfiles.v1"
+
+    private static func loadDeviceProfilesFromDefaults() -> [String: NKAudioDeviceVoiceProfile] {
+        guard let raw = UserDefaults.standard.string(forKey: deviceProfilesDefaultsKey), !raw.isEmpty else {
+            return [:]
+        }
+        return NKAudioDeviceVoiceProfile.decodeMapFromJSONString(raw)
+    }
+
+    private func persistDeviceProfilesToDefaults() {
+        if let jsonStr = NKAudioDeviceVoiceProfile.encodeMapToJSONString(savedAudioDeviceProfiles) {
+            UserDefaults.standard.set(jsonStr, forKey: Self.deviceProfilesDefaultsKey)
+        }
+    }
+
+    private func captureCurrentDeviceProfileSnapshot(
+        profileKey: String,
+        displayName: String,
+        category: NKAudioOutputDeviceCategory
+    ) -> NKAudioDeviceVoiceProfile {
+        NKAudioDeviceVoiceProfile(
+            profileKey: profileKey,
+            displayName: displayName,
+            category: category,
+            voiceVolume: voiceVolume,
+            voiceBoostLevel: voiceBoostLevel,
+            bluetoothLeadInSilenceMs: bluetoothLeadInSilenceMs,
+            duckOtherAppsDuringSpeech: duckOtherAppsDuringSpeech,
+            interruptSpokenAudioDuringSpeech: interruptSpokenAudioDuringSpeech,
+            playVoiceDuringPhoneCall: playVoiceDuringPhoneCall,
+            promptPlayAsPhoneCallOnBluetooth: promptPlayAsPhoneCallOnBluetooth,
+            useMediaSessionForPrompts: useMediaSessionForPrompts,
+            useMediaSessionOnlyOnFreeDrive: useMediaSessionOnlyOnFreeDrive,
+            voiceLanguage: voiceLanguage,
+            activePackID: activePackID,
+            japanesePackFallbackMode: japanesePackFallbackMode,
+            enableEasterEggVoices: enableEasterEggVoices,
+            voicevoxSelectionKey: voicevox.activeSelectionKey,
+            voicevoxCharacterName: voicevox.activeCharacterName,
+            voicevoxStyleName: voicevox.activeStyleName,
+            updatedAt: Date()
+        )
+    }
+
+    public func saveCurrentSettingsToActiveDeviceProfile() {
+        guard !isApplyingDeviceProfile else { return }
+        let snapshot = captureCurrentDeviceProfileSnapshot(
+            profileKey: currentAudioDeviceProfileKey,
+            displayName: currentAudioDeviceDisplayName,
+            category: currentAudioDeviceCategory
+        )
+        savedAudioDeviceProfiles[currentAudioDeviceProfileKey] = snapshot
+        persistDeviceProfilesToDefaults()
+    }
+
+    private func applySavedDeviceProfile(_ profile: NKAudioDeviceVoiceProfile) {
+        isApplyingDeviceProfile = true
+        defer { isApplyingDeviceProfile = false }
+
+        self.voiceLanguage = profile.voiceLanguage
+        if let pid = profile.activePackID, installedPacks.contains(where: { $0.id == pid }) {
+            self.activePackID = pid
+        } else {
+            self.activePackID = nil
+        }
+        self.japanesePackFallbackMode = profile.japanesePackFallbackMode
+        self.bluetoothLeadInSilenceMs = profile.bluetoothLeadInSilenceMs
+        self.duckOtherAppsDuringSpeech = profile.duckOtherAppsDuringSpeech
+        self.interruptSpokenAudioDuringSpeech = profile.interruptSpokenAudioDuringSpeech
+        self.playVoiceDuringPhoneCall = profile.playVoiceDuringPhoneCall
+        self.promptPlayAsPhoneCallOnBluetooth = profile.promptPlayAsPhoneCallOnBluetooth
+        self.useMediaSessionForPrompts = profile.useMediaSessionForPrompts
+        self.useMediaSessionOnlyOnFreeDrive = profile.useMediaSessionOnlyOnFreeDrive
+        self.voiceVolume = min(1.0, max(0.0, profile.voiceVolume))
+        self.voiceBoostLevel = profile.voiceBoostLevel
+        self.enableEasterEggVoices = profile.enableEasterEggVoices
+
+        if profile.voiceLanguage == .japanese {
+            voicevox.restoreSelectionFromDeviceProfile(
+                selectionKey: profile.voicevoxSelectionKey,
+                characterName: profile.voicevoxCharacterName,
+                styleName: profile.voicevoxStyleName
+            )
+        } else if voicevox.isActive {
+            voicevox.deactivateVoicevox(markUserDisabled: true, notifyChange: false)
+        }
+    }
+
+    /// Detects the active audio output route (e.g. iPhone Speaker, AirPods, helmet Bluetooth intercom, CarPlay, Wired)
+    /// and automatically restores that device's remembered voice profile — or seeds a new profile if first seen!
+    public func syncActiveAudioOutputDeviceProfile(
+        forceApplyIfSaved: Bool = false,
+        outputsOverride: [(portType: AVAudioSession.Port, portName: String)]? = nil
+    ) {
+        let identity: NKAudioRouteIdentity = {
+            if let overrideOutputs = outputsOverride {
+                return NKAudioRouteResolver.resolve(outputs: overrideOutputs)
+            }
+            return NKAudioRouteResolver.currentSystemRouteIdentity()
+        }()
+
+        let previousKey = currentAudioDeviceProfileKey
+        let didSwitchDevice = (identity.profileKey != previousKey)
+
+        if didSwitchDevice && !forceApplyIfSaved {
+            saveCurrentSettingsToActiveDeviceProfile()
+        }
+
+        currentAudioDeviceProfileKey = identity.profileKey
+        currentAudioDeviceDisplayName = identity.displayName
+        currentAudioDeviceCategory = identity.category
+
+        if didSwitchDevice || forceApplyIfSaved {
+            if var saved = savedAudioDeviceProfiles[identity.profileKey] {
+                if !identity.displayName.isEmpty && saved.displayName != identity.displayName {
+                    saved.displayName = identity.displayName
+                    savedAudioDeviceProfiles[identity.profileKey] = saved
+                    persistDeviceProfilesToDefaults()
+                }
+                applySavedDeviceProfile(saved)
+            } else {
+                saveCurrentSettingsToActiveDeviceProfile()
+            }
+        }
+    }
+
+    public func deleteSavedAudioDeviceProfile(forKey key: String) {
+        guard key != currentAudioDeviceProfileKey else { return }
+        savedAudioDeviceProfiles.removeValue(forKey: key)
+        persistDeviceProfilesToDefaults()
+    }
+
+    public var sortedSavedAudioDeviceProfiles: [NKAudioDeviceVoiceProfile] {
+        savedAudioDeviceProfiles.values.sorted { lhs, rhs in
+            if lhs.profileKey == currentAudioDeviceProfileKey { return true }
+            if rhs.profileKey == currentAudioDeviceProfileKey { return false }
+            return lhs.updatedAt > rhs.updatedAt
         }
     }
 
@@ -852,6 +1246,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
 
     /// Audit #12 (v1.0.25): Hot-reloads persisted voice preferences & restored custom packs right after `.nkbak` restore.
     public func reloadFromUserDefaults() {
+        isApplyingDeviceProfile = true
         let savedMs = UserDefaults.standard.object(forKey: "nknav.voice.btLeadInMs") as? Int
         self.bluetoothLeadInSilenceMs = savedMs ?? 220
         self.duckOtherAppsDuringSpeech = UserDefaults.standard.object(forKey: "nknav.voice.nk.duckOtherApps") as? Bool ?? true
@@ -880,9 +1275,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             self.activePackID = nil
         }
         self.customTtsTextsByLanguage = Self.loadCustomTtsTextsFromDefaults()
+        self.savedAudioDeviceProfiles = Self.loadDeviceProfilesFromDefaults()
+        isApplyingDeviceProfile = false
         reloadInstalledPacks()
         scanLocalVoicePackArchives()
         voicevox.reloadFromUserDefaults()
+        syncActiveAudioOutputDeviceProfile(forceApplyIfSaved: true)
     }
 
     // MARK: - Req #78 (v1.0.35): Per-Slot Custom TTS Text Overrides & 3-Tier Source Resolution

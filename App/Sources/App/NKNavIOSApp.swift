@@ -112,6 +112,7 @@ private struct NKMapCanvasContainerView: View {
     let nav: NavSessionController
     let theme: ThemeManager
     let isSceneActive: Bool
+    let isLiveRouteOverviewActive: Bool
     @Binding var isFollowingMapCamera: Bool
     @Binding var isNorthUpCamera: Bool
     let onLongPressCoordinate: (CLLocationCoordinate2D) -> Void
@@ -137,7 +138,8 @@ private struct NKMapCanvasContainerView: View {
             waypointCoordinates: nav.waypoints.map(\.coordinate),
             approachingCameras: nav.approachingCameras,
             activeSectionStartCameraID: nav.activeSectionSpeedZone?.startCameraID,
-            isRoutePreviewMode: nav.driveMode == .routePreview,
+            isRoutePreviewMode: nav.driveMode == .routePreview || isLiveRouteOverviewActive,
+            isLiveStopEditorMode: isLiveRouteOverviewActive,
             alternativeRoutePolylines: nav.alternativePreviewRoutePolylines,
             previewFitBoundsTrigger: nav.previewFitBoundsTrigger,
             previewFocusCoordinate: nav.previewFocusCoordinate,
@@ -200,6 +202,7 @@ public struct RootNavigationShellView: View {
     }
 
     @State private var activeSheet: ActiveSheet?
+    @State private var isEditingRouteStops: Bool = false
     @State private var pendingLongPressPin: PendingLongPressPin?
     @State private var isFollowingMapCamera: Bool = true
     @State private var isNorthUpCamera: Bool = false
@@ -317,31 +320,19 @@ public struct RootNavigationShellView: View {
             titleVisibility: .visible
         ) {
             if let pin = pendingLongPressPin {
-                Button(theme.tr("加入中途點（於終點前經過）", "Add as Intermediate Stop", "経由地として追加")) {
+                Button(theme.tr("加入停靠點", "Add Stop", "経由地として追加")) {
                     let chosen = pin
                     pendingLongPressPin = nil
                     Task {
                         await nav.addWaypoint(title: chosen.title, address: chosen.address, coordinate: chosen.coordinate)
                         showTransientToast(theme.tr(
-                            "已加入中途點：\(chosen.title)",
+                            "已加入停靠點：\(chosen.title)",
                             "Added stop: \(chosen.title)",
                             "経由地を追加：\(chosen.title)"
                         ))
                     }
                 }
-                Button(theme.tr("延長導航路線（設為新終點）", "Extend Route (New Destination)", "ルートを延長（新しい目的地）")) {
-                    let chosen = pin
-                    pendingLongPressPin = nil
-                    Task {
-                        await nav.extendRoute(to: chosen.title, address: chosen.address, coordinate: chosen.coordinate)
-                        showTransientToast(theme.tr(
-                            "已延長路線至：\(chosen.title)",
-                            "Route extended to: \(chosen.title)",
-                            "ルートを延長：\(chosen.title)"
-                        ))
-                    }
-                }
-                Button(theme.tr("改設為新目的地（替換目前終點）", "Replace Current Destination", "目的地をここに変更")) {
+                Button(theme.tr("改設為目的地", "Set as Destination", "目的地に変更")) {
                     let chosen = pin
                     pendingLongPressPin = nil
                     Task {
@@ -368,7 +359,14 @@ public struct RootNavigationShellView: View {
             Group {
                 switch sheet {
                 case .search:
-                    DualSearchSheetView(nav: nav, theme: theme, backup: backup)
+                    DualSearchSheetView(
+                        nav: nav,
+                        theme: theme,
+                        backup: backup,
+                        onOpenLiveStopEditor: {
+                            openLiveRouteStopsEditor()
+                        }
+                    )
                 case .voiceStudio:
                     VoicePackStudioView(audioManager: audio, theme: theme)
                 case .cctvNearMe:
@@ -452,6 +450,7 @@ public struct RootNavigationShellView: View {
                 nav: nav,
                 theme: theme,
                 isSceneActive: scenePhase == .active,
+                isLiveRouteOverviewActive: isEditingRouteStops,
                 isFollowingMapCamera: $isFollowingMapCamera,
                 isNorthUpCamera: $isNorthUpCamera,
                 onLongPressCoordinate: { coord in
@@ -514,27 +513,39 @@ public struct RootNavigationShellView: View {
                 }
             )
 
-            if nav.driveMode == .routePreview {
+            if isEditingRouteStops && nav.destinationCoordinate != nil {
+                LiveRouteStopsOverlayView(
+                    nav: nav,
+                    theme: theme,
+                    onDone: {
+                        closeLiveRouteStopsEditor()
+                    }
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if nav.driveMode == .routePreview {
                 RoutePreviewOverlayView(
                     nav: nav,
                     theme: theme,
                     onExitPreview: {
+                        isEditingRouteStops = false
                         nav.exitRoutePreview()
                         isFollowingMapCamera = true
                         wakeHudControls()
                     },
                     onStartNavigation: {
+                        isEditingRouteStops = false
                         isFollowingMapCamera = true
                         wakeHudControls()
                         Task { await nav.startNavigationFromPreview() }
                     },
                     onStartSimulation: {
+                        isEditingRouteStops = false
                         isFollowingMapCamera = true
                         wakeHudControls()
                         Task { await nav.startSimulationFromPreview() }
                     },
                     onOpenWaypoints: {
-                        activeSheet = .waypoints
+                        openLiveRouteStopsEditor()
                     }
                 )
                 .transition(.opacity)
@@ -567,7 +578,7 @@ public struct RootNavigationShellView: View {
                         activeSheet = .developerDebug
                     },
                     onOpenWaypoints: {
-                        activeSheet = .waypoints
+                        openLiveRouteStopsEditor()
                     },
                     onInspectEnforcement: { item in
                         wakeHudControls()
@@ -621,8 +632,30 @@ public struct RootNavigationShellView: View {
         scheduleHudAutoHide()
     }
 
+    private func openLiveRouteStopsEditor() {
+        guard nav.destinationCoordinate != nil else { return }
+        hudAutoHideTask?.cancel()
+        isFollowingMapCamera = false
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            isEditingRouteStops = true
+        }
+        nav.fitEntirePreviewRoute(allowDuringActiveNav: true)
+    }
+
+    private func closeLiveRouteStopsEditor() {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+            isEditingRouteStops = false
+        }
+        if nav.driveMode == .activeNavigation {
+            isFollowingMapCamera = true
+            wakeHudControls()
+        } else if nav.driveMode == .routePreview {
+            nav.fitEntirePreviewRoute()
+        }
+    }
+
     private func toggleOrWakeHudControlsFromMapTap() {
-        guard theme.autoHideHudControls, nav.driveMode != .routePreview else { return }
+        guard theme.autoHideHudControls, nav.driveMode != .routePreview, !isEditingRouteStops else { return }
         if isHudControlsVisible {
             hudAutoHideTask?.cancel()
             withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
@@ -638,6 +671,7 @@ public struct RootNavigationShellView: View {
         guard theme.autoHideHudControls,
               activeSheet == nil,
               !showWindshieldHud,
+              !isEditingRouteStops,
               nav.driveMode != .routePreview else {
             return
         }
@@ -647,6 +681,7 @@ public struct RootNavigationShellView: View {
                   theme.autoHideHudControls,
                   activeSheet == nil,
                   !showWindshieldHud,
+                  !isEditingRouteStops,
                   nav.driveMode != .routePreview else { return }
             withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
                 isHudControlsVisible = false

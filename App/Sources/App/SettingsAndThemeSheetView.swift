@@ -53,16 +53,26 @@ public struct SettingsAndThemeSheetView: View {
                     NavigationLink {
                         VoiceSettingsContainerView(theme: theme, audio: audio)
                     } label: {
+                        let activeDevName = resolvedAudioDeviceTitle(
+                            displayName: audio.currentAudioDeviceDisplayName,
+                            category: audio.currentAudioDeviceCategory,
+                            theme: theme
+                        )
+                        let activeVoiceName: String = {
+                            if !theme.enableVoiceGuidance {
+                                return theme.tr("已靜音", "Muted")
+                            }
+                            if audio.voiceLanguage == .japanese && audio.voicevox.isActive {
+                                return "VOICEVOX：\(audio.voicevox.activeCharacterName)"
+                            }
+                            return audio.activePackID.flatMap { id in audio.installedPacks.first(where: { $0.id == id })?.packName }
+                                ?? audio.voiceLanguage.nativeLabel
+                        }()
                         settingsCategoryRow(
                             icon: "waveform.badge.mic",
                             tint: .indigo,
                             title: theme.tr("語音設定與語音包", "Voice & Voice Packs"),
-                            subtitle: theme.enableVoiceGuidance
-                                ? (audio.voiceLanguage == .japanese && audio.voicevox.isActive
-                                    ? "VOICEVOX：\(audio.voicevox.activeCharacterName)"
-                                    : audio.activePackID.flatMap { id in audio.installedPacks.first(where: { $0.id == id })?.packName }
-                                        ?? audio.voiceLanguage.nativeLabel)
-                                : theme.tr("已靜音", "Muted")
+                            subtitle: "\(activeDevName) • \(activeVoiceName)"
                         )
                     }
                 }
@@ -168,8 +178,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.58"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "60"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.62"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "64"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -376,6 +386,62 @@ private struct VoiceSettingsContainerView: View {
         let showVoicevoxControls = isJapanese && (!hasAudioPack || audio.japanesePackFallbackMode == .voicevox)
 
         Form {
+            // 0. Req #111 (v1.0.62): Active Audio Output Device Profile Auto-Memory Banner
+            Section(theme.tr("音訊裝置自動記憶", "Audio Device Profile", "オーディオ機器別設定")) {
+                let deviceTitle = resolvedAudioDeviceTitle(
+                    displayName: audio.currentAudioDeviceDisplayName,
+                    category: audio.currentAudioDeviceCategory,
+                    theme: theme
+                )
+                HStack(spacing: 12) {
+                    Image(systemName: audio.currentAudioDeviceCategory.sfSymbolName)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Color.blue.gradient, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(deviceTitle)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Text(theme.tr("已自動記憶", "Auto-Saved", "自動保存"))
+                                .font(.system(size: 10, weight: .bold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.green.opacity(0.16), in: Capsule())
+                                .foregroundStyle(Color.green)
+                        }
+                        Text(theme.tr(
+                            "切換耳機或手機喇叭時自動還原此裝置語音設定",
+                            "Auto-restores voice settings when switching audio devices",
+                            "イヤホン／スピーカー切替時に設定を自動復元"
+                        ))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                if audio.savedAudioDeviceProfiles.count > 1 {
+                    NavigationLink {
+                        SavedAudioDeviceProfilesSubView(theme: theme, audio: audio)
+                    } label: {
+                        HStack {
+                            Label(
+                                theme.tr("已記憶的音訊裝置", "Remembered Audio Devices", "記憶済みの機器"),
+                                systemImage: "list.bullet.rectangle"
+                            )
+                            .font(.subheadline)
+                            Spacer()
+                            Text("\(audio.savedAudioDeviceProfiles.count)")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
             // 1. Master Toggle & Language
             Section(theme.tr("語音開關與語言", "Voice & Language", "音声スイッチ・言語")) {
                 Toggle(isOn: $theme.enableVoiceGuidance) {
@@ -680,6 +746,7 @@ private struct VoiceSettingsContainerView: View {
             audio.stopContinuousVolumeTest()
         }
         .task {
+            audio.syncActiveAudioOutputDeviceProfile(forceApplyIfSaved: false)
             audio.reloadInstalledPacks()
             audio.scanLocalVoicePackArchives()
             await audio.voicevox.reloadInstalledPacks(allowAutoSelect: audio.voiceLanguage == .japanese)
@@ -717,6 +784,88 @@ private struct VoiceSettingsContainerView: View {
                 "読み込み失敗：\(error.localizedDescription)"
             )
         }
+    }
+}
+
+@MainActor
+private func resolvedAudioDeviceTitle(
+    displayName: String,
+    category: NKAudioOutputDeviceCategory,
+    theme: ThemeManager
+) -> String {
+    let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+    if category != .builtInSpeaker && !trimmed.isEmpty {
+        return trimmed
+    }
+    switch theme.appLanguage {
+    case .traditionalChinese: return category.defaultZhTitle
+    case .english: return category.defaultEnTitle
+    case .japanese: return category.defaultJaTitle
+    }
+}
+
+/// Req #111 (v1.0.62): Clean management list of all remembered per-audio-device voice profiles.
+private struct SavedAudioDeviceProfilesSubView: View {
+    let theme: ThemeManager
+    @Bindable var audio: AudioPromptManager
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(audio.sortedSavedAudioDeviceProfiles) { profile in
+                    let isCurrent = (profile.profileKey == audio.currentAudioDeviceProfileKey)
+                    let title = resolvedAudioDeviceTitle(
+                        displayName: profile.displayName,
+                        category: profile.category,
+                        theme: theme
+                    )
+                    let boostLabel: String = {
+                        switch profile.voiceBoostLevel {
+                        case .off: return theme.tr("原音", "Off", "オフ")
+                        case .standard: return theme.tr("標準", "Med", "標準")
+                        case .ultra: return theme.tr("超強", "Max", "最大")
+                        }
+                    }()
+                    HStack(spacing: 12) {
+                        Image(systemName: profile.category.sfSymbolName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background((isCurrent ? Color.blue : Color.gray).gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                if isCurrent {
+                                    Text(theme.tr("使用中", "Active", "使用中"))
+                                        .font(.system(size: 10, weight: .bold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.green.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(Color.green)
+                                }
+                            }
+                            Text("\(profile.voiceLanguage.nativeLabel) • \(Int((profile.voiceVolume * 100).rounded()))% • \(boostLabel) • \(profile.bluetoothLeadInSilenceMs)ms")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        if !isCurrent {
+                            Button(role: .destructive) {
+                                audio.deleteSavedAudioDeviceProfile(forKey: profile.profileKey)
+                            } label: {
+                                Label(theme.tr("刪除", "Delete", "削除"), systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(theme.tr("已記憶的音訊裝置", "Audio Devices", "記憶済みの機器"))
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

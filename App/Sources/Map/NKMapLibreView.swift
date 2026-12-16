@@ -43,6 +43,7 @@ public struct NKMapLibreView: View {
     public let approachingCameras: [NKSpeedCameraAlert]
     public let activeSectionStartCameraID: Int32?
     public let isRoutePreviewMode: Bool
+    public let isLiveStopEditorMode: Bool
     public let alternativeRoutePolylines: [[CLLocationCoordinate2D]]
     public let previewFitBoundsTrigger: Int
     public let previewFocusCoordinate: CLLocationCoordinate2D?
@@ -71,6 +72,7 @@ public struct NKMapLibreView: View {
         approachingCameras: [NKSpeedCameraAlert] = [],
         activeSectionStartCameraID: Int32? = nil,
         isRoutePreviewMode: Bool = false,
+        isLiveStopEditorMode: Bool = false,
         alternativeRoutePolylines: [[CLLocationCoordinate2D]] = [],
         previewFitBoundsTrigger: Int = 0,
         previewFocusCoordinate: CLLocationCoordinate2D? = nil,
@@ -98,6 +100,7 @@ public struct NKMapLibreView: View {
         self.approachingCameras = approachingCameras
         self.activeSectionStartCameraID = activeSectionStartCameraID
         self.isRoutePreviewMode = isRoutePreviewMode
+        self.isLiveStopEditorMode = isLiveStopEditorMode
         self.alternativeRoutePolylines = alternativeRoutePolylines
         self.previewFitBoundsTrigger = previewFitBoundsTrigger
         self.previewFocusCoordinate = previewFocusCoordinate
@@ -129,6 +132,7 @@ public struct NKMapLibreView: View {
             approachingCameras: approachingCameras,
             activeSectionStartCameraID: activeSectionStartCameraID,
             isRoutePreviewMode: isRoutePreviewMode,
+            isLiveStopEditorMode: isLiveStopEditorMode,
             alternativeRoutePolylines: alternativeRoutePolylines,
             previewFitBoundsTrigger: previewFitBoundsTrigger,
             previewFocusCoordinate: previewFocusCoordinate,
@@ -242,6 +246,7 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
     let approachingCameras: [NKSpeedCameraAlert]
     let activeSectionStartCameraID: Int32?
     let isRoutePreviewMode: Bool
+    let isLiveStopEditorMode: Bool
     let alternativeRoutePolylines: [[CLLocationCoordinate2D]]
     let previewFitBoundsTrigger: Int
     let previewFocusCoordinate: CLLocationCoordinate2D?
@@ -979,8 +984,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
 
                 let w = Double(mapView.bounds.width)
                 let h = Double(mapView.bounds.height)
-                let topInset = Double(mapView.safeAreaInsets.top) + 148.0
-                let bottomInset = Double(mapView.safeAreaInsets.bottom) + 272.0
+                let topInset = Double(mapView.safeAreaInsets.top) + (parent.isLiveStopEditorMode ? 315.0 : 148.0)
+                let bottomInset = Double(mapView.safeAreaInsets.bottom) + (parent.isLiveStopEditorMode ? 52.0 : 272.0)
                 let sideInset = 36.0
                 let availW = max(120.0, w - sideInset * 2.0)
                 let availH = max(140.0, h - topInset - bottomInset)

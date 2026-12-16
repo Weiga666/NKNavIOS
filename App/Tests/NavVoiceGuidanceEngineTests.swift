@@ -995,4 +995,104 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
             XCTAssertFalse(p3?.renderedDefaultText.contains("第二個紅綠燈") ?? true)
         }
     }
+
+    /// Req #111 (v1.0.62): Verifies per-audio-output-device route classification, JSON String round-trip
+    /// (safe for `.nkbak` `JSONSerialization`), and automatic save/restore isolation when switching between
+    /// iPhone Speaker, Bluetooth Headset A (A2DP & HFP sharing one profile), Bluetooth Headset B, Wired, and CarPlay.
+    @MainActor
+    func testPerAudioDeviceVoiceProfileAutoMemory() {
+        // 1. Route resolver: Speaker / Receiver unify; same Bluetooth headset under A2DP vs HFP shares ONE profile key!
+        let spk = NKAudioRouteResolver.resolve(outputs: [(portType: .builtInSpeaker, portName: "Speaker")])
+        let rcv = NKAudioRouteResolver.resolve(outputs: [(portType: .builtInReceiver, portName: "Receiver")])
+        XCTAssertEqual(spk.profileKey, NKAudioRouteResolver.builtInSpeakerProfileKey)
+        XCTAssertEqual(rcv.profileKey, NKAudioRouteResolver.builtInSpeakerProfileKey)
+        XCTAssertEqual(spk.category, .builtInSpeaker)
+
+        let airpodsA2DP = NKAudioRouteResolver.resolve(outputs: [(portType: .bluetoothA2DP, portName: "AirPods Pro")])
+        let airpodsHFP = NKAudioRouteResolver.resolve(outputs: [(portType: .bluetoothHFP, portName: "AirPods Pro")])
+        let cardo = NKAudioRouteResolver.resolve(outputs: [(portType: .bluetoothA2DP, portName: "Cardo PACKTALK")])
+        XCTAssertEqual(airpodsA2DP.profileKey, "bt:airpods pro")
+        XCTAssertEqual(airpodsA2DP.profileKey, airpodsHFP.profileKey)
+        XCTAssertNotEqual(airpodsA2DP.profileKey, cardo.profileKey)
+        XCTAssertEqual(airpodsA2DP.category, .bluetooth)
+
+        let carplay = NKAudioRouteResolver.resolve(outputs: [(portType: .carAudio, portName: "CarPlay")])
+        XCTAssertEqual(carplay.category, .carPlay)
+        XCTAssertTrue(carplay.profileKey.hasPrefix("carplay"))
+
+        let wired = NKAudioRouteResolver.resolve(outputs: [(portType: .headphones, portName: "Headphones")])
+        XCTAssertEqual(wired.profileKey, "wired_headphones")
+        XCTAssertEqual(wired.category, .wired)
+
+        // 2. JSON String round-trip produces a valid JSON string (so BackupManager JSONSerialization never drops settings!)
+        let sampleProfile = NKAudioDeviceVoiceProfile(
+            profileKey: "bt:airpods pro",
+            displayName: "AirPods Pro",
+            category: .bluetooth,
+            voiceVolume: 0.75,
+            voiceBoostLevel: .ultra,
+            bluetoothLeadInSilenceMs: 260,
+            duckOtherAppsDuringSpeech: true,
+            interruptSpokenAudioDuringSpeech: false,
+            playVoiceDuringPhoneCall: true,
+            promptPlayAsPhoneCallOnBluetooth: false,
+            useMediaSessionForPrompts: false,
+            useMediaSessionOnlyOnFreeDrive: true,
+            voiceLanguage: .japanese,
+            activePackID: nil,
+            japanesePackFallbackMode: .voicevox,
+            enableEasterEggVoices: true,
+            voicevoxSelectionKey: "0.vvm|3",
+            voicevoxCharacterName: "ずんだもん",
+            voicevoxStyleName: "ノーマル"
+        )
+        let encoded = NKAudioDeviceVoiceProfile.encodeMapToJSONString(["bt:airpods pro": sampleProfile])
+        XCTAssertNotNil(encoded)
+        let decoded = NKAudioDeviceVoiceProfile.decodeMapFromJSONString(encoded ?? "")
+        XCTAssertEqual(decoded["bt:airpods pro"]?.voiceVolume, 0.75)
+        XCTAssertEqual(decoded["bt:airpods pro"]?.voiceLanguage, .japanese)
+        XCTAssertEqual(decoded["bt:airpods pro"]?.voicevoxSelectionKey, "0.vvm|3")
+
+        // 3. Live AudioPromptManager switching: Speaker -> AirPods -> Speaker -> AirPods restores each device independently!
+        let defaultsKey = "nknav.voice.deviceProfiles.v1"
+        let backupRaw = UserDefaults.standard.string(forKey: defaultsKey)
+        defer {
+            if let backupRaw {
+                UserDefaults.standard.set(backupRaw, forKey: defaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: defaultsKey)
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: defaultsKey)
+
+        let mgr = AudioPromptManager()
+        mgr.syncActiveAudioOutputDeviceProfile(forceApplyIfSaved: false, outputsOverride: [(portType: .builtInSpeaker, portName: "Speaker")])
+        mgr.voiceLanguage = .traditionalChinese
+        mgr.voiceVolume = 1.0
+        mgr.voiceBoostLevel = .off
+        mgr.bluetoothLeadInSilenceMs = 0
+
+        // Plug in AirPods -> customize independently
+        mgr.syncActiveAudioOutputDeviceProfile(forceApplyIfSaved: false, outputsOverride: [(portType: .bluetoothA2DP, portName: "AirPods Pro")])
+        mgr.voiceLanguage = .japanese
+        mgr.voiceVolume = 0.65
+        mgr.voiceBoostLevel = .ultra
+        mgr.bluetoothLeadInSilenceMs = 240
+
+        // Unplug back to Speaker -> must automatically restore Speaker's exact settings!
+        mgr.syncActiveAudioOutputDeviceProfile(forceApplyIfSaved: false, outputsOverride: [(portType: .builtInSpeaker, portName: "Speaker")])
+        XCTAssertEqual(mgr.currentAudioDeviceProfileKey, NKAudioRouteResolver.builtInSpeakerProfileKey)
+        XCTAssertEqual(mgr.voiceLanguage, .traditionalChinese)
+        XCTAssertEqual(mgr.voiceVolume, 1.0, accuracy: 0.001)
+        XCTAssertEqual(mgr.voiceBoostLevel, .off)
+        XCTAssertEqual(mgr.bluetoothLeadInSilenceMs, 0)
+
+        // Reconnect AirPods (even over HFP!) -> must automatically restore AirPods' exact settings!
+        mgr.syncActiveAudioOutputDeviceProfile(forceApplyIfSaved: false, outputsOverride: [(portType: .bluetoothHFP, portName: "AirPods Pro")])
+        XCTAssertEqual(mgr.currentAudioDeviceProfileKey, "bt:airpods pro")
+        XCTAssertEqual(mgr.voiceLanguage, .japanese)
+        XCTAssertEqual(mgr.voiceVolume, 0.65, accuracy: 0.001)
+        XCTAssertEqual(mgr.voiceBoostLevel, .ultra)
+        XCTAssertEqual(mgr.bluetoothLeadInSilenceMs, 240)
+    }
 }

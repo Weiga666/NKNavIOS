@@ -368,8 +368,8 @@ public final class NavSessionController {
         previewFocusCoordinate = coordinate
     }
 
-    public func fitEntirePreviewRoute() {
-        guard driveMode == .routePreview else { return }
+    public func fitEntirePreviewRoute(allowDuringActiveNav: Bool = false) {
+        guard driveMode == .routePreview || (allowDuringActiveNav && driveMode == .activeNavigation) else { return }
         previewFocusCoordinate = nil
         previewFitBoundsTrigger &+= 1
     }

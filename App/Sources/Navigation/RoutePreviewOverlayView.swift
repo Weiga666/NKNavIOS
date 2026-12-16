@@ -3,8 +3,8 @@ import SwiftData
 import CoreLocation
 import NKMapCoreSwift
 
-/// Google Maps-inspired Liquid Glass Route Preview overlay displayed on the live map
-/// when the user taps 「預覽路線」 from Search (Req #32, v1.0.19).
+/// Req #32 & #113 (v1.0.62): Apple Maps iOS 26 Minimalist Liquid Glass Route Preview overlay
+/// displayed directly on the live map. Tapping the itinerary card opens the live-map draggable stop editor in place!
 public struct RoutePreviewOverlayView: View {
     @Bindable public var nav: NavSessionController
     public let theme: ThemeManager
@@ -60,10 +60,10 @@ public struct RoutePreviewOverlayView: View {
             )
         }
         return nav.currentRoadName.isEmpty
-            ? theme.tr("目前位置", "Current Location")
+            ? theme.tr("你的位置", "My Location", "現在地")
             : theme.tr(
-                "目前位置（\(nav.currentRoadName)）",
-                "Current Location (\(nav.currentRoadName))",
+                "你的位置（\(nav.currentRoadName)）",
+                "My Location (\(nav.currentRoadName))",
                 "現在地（\(nav.currentRoadName)）"
             )
     }
@@ -109,7 +109,7 @@ public struct RoutePreviewOverlayView: View {
         }
     }
 
-    // MARK: - Top Origin -> Destination + Vehicle Mode Bar
+    // MARK: - Top Apple Maps Directions Header (1-Tap Opens Live Draggable Stop Editor!)
 
     private var topRouteHeader: some View {
         VStack(spacing: 10) {
@@ -118,140 +118,144 @@ public struct RoutePreviewOverlayView: View {
                     onExitPreview()
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.primary)
-                        .frame(width: 36, height: 36)
-                        .background(Color.secondary.opacity(0.16), in: Circle())
+                        .frame(width: 34, height: 34)
+                        .background(Color.primary.opacity(0.09), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(theme.tr("退出路線預覽", "Exit Route Preview"))
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(Color.blue)
-                            .frame(width: 7, height: 7)
-                        Text(originLabel)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    if !nav.waypoints.isEmpty {
-                        Button(action: onOpenWaypoints) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "smallcircle.filled.circle")
-                                    .font(.caption2)
-                                    .foregroundStyle(.orange)
+                // Tapping anywhere on the Origin -> Stops -> Destination chain opens the live draggable stop editor!
+                Button(action: onOpenWaypoints) {
+                    HStack(spacing: 8) {
+                        VStack(spacing: 2) {
+                            Circle()
+                                .fill(Color.blue)
+                                .frame(width: 7, height: 7)
+                            Rectangle()
+                                .fill(Color.secondary.opacity(0.35))
+                                .frame(width: 1.5, height: nav.waypoints.isEmpty ? 12 : 24)
+                            Image(systemName: "mappin.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.red)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(originLabel)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+
+                            if !nav.waypoints.isEmpty {
                                 Text(theme.tr(
-                                    "途經 \(nav.waypoints.count) 處中途點（點擊編輯）",
-                                    "\(nav.waypoints.count) intermediate stop(s) (tap to edit)",
-                                    "経由地 \(nav.waypoints.count)箇所（タップで編集）"
+                                    "途經 \(nav.waypoints.count) 處停靠點",
+                                    "Via \(nav.waypoints.count) stop(s)",
+                                    "経由地 \(nav.waypoints.count)件"
                                 ))
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(.orange)
-                                    .lineLimit(1)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Color.blue)
+                                .lineLimit(1)
                             }
+
+                            Text(nav.destinationName.isEmpty ? theme.tr("目的地", "Destination") : nav.destinationName)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(Color.blue.opacity(0.85))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(theme.tr("編輯停靠點與順序", "Edit Stops & Order", "経由地を編集"))
+
+                // Crisp monochrome utility orbs
+                HStack(spacing: 6) {
+                    Button {
+                        if let existing = existingFavoriteAtDestination {
+                            favoriteDraftName = existing.title
+                            favoriteDraftFolder = existing.categoryTag.isEmpty || existing.categoryTag == "收藏" ? "預設收藏" : existing.categoryTag
+                        } else {
+                            let rawTitle = nav.destinationName
+                            favoriteDraftName = rawTitle.hasPrefix("自選座標") ? "" : rawTitle
+                            favoriteDraftFolder = "預設收藏"
+                        }
+                        showSaveFavoriteSheet = true
+                    } label: {
+                        let isSaved = (existingFavoriteAtDestination != nil)
+                        Image(systemName: isSaved ? "star.fill" : "star")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(isSaved ? Color.yellow : Color.primary)
+                            .frame(width: 34, height: 34)
+                            .background(Color.primary.opacity(0.09), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(existingFavoriteAtDestination != nil
+                        ? theme.tr("編輯收藏名稱", "Edit Saved Name")
+                        : theme.tr("收藏並命名此地點", "Save & Name Place"))
+
+                    Button {
+                        nav.fitEntirePreviewRoute()
+                    } label: {
+                        Image(systemName: "viewfinder")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 34, height: 34)
+                            .background(Color.primary.opacity(0.09), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(theme.tr("全覽完整路線", "Fit Entire Route"))
+                }
+            }
+
+            // Sleek Apple Maps Segmented Vehicle Switcher + Compact Options Trigger
+            HStack(spacing: 8) {
+                HStack(spacing: 3) {
+                    ForEach(NKVehicleMode.allCases) { mode in
+                        let isSelected = (nav.preferences.vehicle == mode)
+                        Button {
+                            nav.setVehicleMode(mode)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: mode.sfSymbolName)
+                                    .font(.caption.weight(.semibold))
+                                Text(mode.localizedName(theme.appLanguage))
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(
+                                isSelected ? Color.primary.opacity(0.14) : Color.clear,
+                                in: Capsule()
+                            )
+                            .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                         }
                         .buttonStyle(.plain)
                     }
-                    HStack(spacing: 6) {
-                        Image(systemName: "mappin.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                        Text(nav.destinationName.isEmpty ? theme.tr("目的地", "Destination") : nav.destinationName)
-                            .font(.subheadline.bold())
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                    }
                 }
-
-                Spacer(minLength: 4)
-
-                // Req #83 (v1.0.40): Add intermediate stops or extend destination directly during Route Preview!
-                Button(action: onOpenWaypoints) {
-                    Image(systemName: nav.waypoints.isEmpty ? "plus.circle.fill" : "list.number")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(.orange)
-                        .frame(width: 36, height: 36)
-                        .background(Color.orange.opacity(0.16), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(theme.tr("新增中途點或延長路線", "Add Stop or Extend Route", "経由地追加・ルート延長"))
-
-                // Req #61 (v1.0.27): Save or rename this route destination (including long-pressed map pins!) as a named favorite
-                Button {
-                    if let existing = existingFavoriteAtDestination {
-                        favoriteDraftName = existing.title
-                        favoriteDraftFolder = existing.categoryTag.isEmpty || existing.categoryTag == "收藏" ? "預設收藏" : existing.categoryTag
-                    } else {
-                        let rawTitle = nav.destinationName
-                        favoriteDraftName = rawTitle.hasPrefix("自選座標") ? "" : rawTitle
-                        favoriteDraftFolder = "預設收藏"
-                    }
-                    showSaveFavoriteSheet = true
-                } label: {
-                    let isSaved = (existingFavoriteAtDestination != nil)
-                    Image(systemName: isSaved ? "star.fill" : "star")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(isSaved ? Color.yellow : theme.routeGlowColor)
-                        .frame(width: 36, height: 36)
-                        .background((isSaved ? Color.yellow : theme.routeGlowColor).opacity(0.16), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(existingFavoriteAtDestination != nil
-                    ? theme.tr("編輯收藏名稱", "Edit Saved Name")
-                    : theme.tr("收藏並命名此地點", "Save & Name Place"))
-
-                Button {
-                    nav.fitEntirePreviewRoute()
-                } label: {
-                    Image(systemName: "viewfinder")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(theme.routeGlowColor)
-                        .frame(width: 36, height: 36)
-                        .background(theme.routeGlowColor.opacity(0.14), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(theme.tr("全覽完整路線", "Fit Entire Route"))
-            }
-
-            // Google Maps-style Vehicle Mode Switcher Row
-            HStack(spacing: 8) {
-                ForEach(NKVehicleMode.allCases) { mode in
-                    let isSelected = (nav.preferences.vehicle == mode)
-                    Button {
-                        nav.setVehicleMode(mode)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: mode.sfSymbolName)
-                                .font(.caption.bold())
-                            Text(mode.localizedName(theme.appLanguage))
-                                .font(.caption.bold())
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .background(
-                            isSelected ? theme.routeGlowColor : Color.secondary.opacity(0.12),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(isSelected ? Color.white : Color.primary)
-                    }
-                    .buttonStyle(.plain)
-                }
+                .padding(3)
+                .background(Color.primary.opacity(0.06), in: Capsule())
 
                 Button {
                     showOptionsRow.toggle()
                 } label: {
-                    Image(systemName: showOptionsRow ? "slider.horizontal.3" : "slider.horizontal.3")
-                        .font(.caption.bold())
-                        .frame(width: 34, height: 30)
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 34, height: 32)
                         .background(
-                            showOptionsRow ? theme.routeGlowColor.opacity(0.22) : Color.secondary.opacity(0.12),
-                            in: Capsule()
+                            showOptionsRow ? Color.blue.opacity(0.18) : Color.primary.opacity(0.08),
+                            in: Circle()
                         )
-                        .foregroundStyle(showOptionsRow ? theme.routeGlowColor : Color.primary)
+                        .foregroundStyle(showOptionsRow ? Color.blue : Color.primary)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(theme.tr("路線偏好選項", "Route Preferences"))
@@ -259,8 +263,8 @@ public struct RoutePreviewOverlayView: View {
 
             if showOptionsRow {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        optionChip(theme.tr("結合離線路況", "Offline Traffic"), isOn: $nav.preferences.useOfflineTraffic)
+                    HStack(spacing: 7) {
+                        optionChip(theme.tr("離線路況", "Offline Traffic"), isOn: $nav.preferences.useOfflineTraffic)
                         optionChip(theme.tr("少紅綠燈", "Fewer Lights"), isOn: $nav.preferences.fewerTrafficLights)
                         optionChip(theme.tr("避開小巷", "Avoid Alleys"), isOn: $nav.preferences.avoidNarrowAlleys)
                         if nav.preferences.vehicle == .car {
@@ -279,7 +283,7 @@ public struct RoutePreviewOverlayView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .nkLiquidGlass(theme, cornerRadius: 24, prominent: true)
+        .nkAppleMapsSheetGlass(theme, cornerRadius: 28)
     }
 
     private func optionChip(_ title: String, isOn: Binding<Bool>) -> some View {
@@ -287,63 +291,69 @@ public struct RoutePreviewOverlayView: View {
             isOn.wrappedValue.toggle()
         } label: {
             Text(title)
-                .font(.caption2.bold())
+                .font(.caption2.weight(.semibold))
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6)
                 .background(
-                    isOn.wrappedValue ? theme.routeGlowColor.opacity(0.22) : Color.secondary.opacity(0.12),
+                    isOn.wrappedValue ? Color.blue.opacity(0.18) : Color.primary.opacity(0.07),
                     in: Capsule()
                 )
                 .overlay(
-                    Capsule().strokeBorder(isOn.wrappedValue ? theme.routeGlowColor : Color.clear, lineWidth: 1.2)
+                    Capsule().strokeBorder(isOn.wrappedValue ? Color.blue.opacity(0.65) : Color.clear, lineWidth: 1.0)
                 )
-                .foregroundStyle(isOn.wrappedValue ? theme.routeGlowColor : Color.primary)
+                .foregroundStyle(isOn.wrappedValue ? Color.blue : Color.primary)
         }
         .buttonStyle(.plain)
     }
 
-    // MARK: - Bottom Google Maps-Style Route Cards + Steps Drawer + Action Bar
+    // MARK: - Bottom Apple Maps Route Selector + Steps Drawer + Action Row
 
     private var bottomPreviewSheet: some View {
         VStack(alignment: .leading, spacing: 10) {
+            // Centered grabber pill
+            HStack {
+                Spacer()
+                Capsule()
+                    .fill(Color.primary.opacity(0.20))
+                    .frame(width: 36, height: 4)
+                Spacer()
+            }
+            .padding(.top, -2)
+
+            // Compact Weather Pill (no duplicate ETA clock — arrival time lives cleanly inside each route card!)
             if let weather = nav.destinationEtaWeather {
-                HStack(spacing: 8) {
+                let isRainy = weather.precipitationProbabilityPercent >= 50
+                HStack(spacing: 6) {
                     Image(systemName: weather.sfSymbolName)
-                        .font(.caption.bold())
-                        .foregroundStyle(.cyan)
-                    Text(theme.tr(
-                        "抵達時 \(Int(weather.temperatureCelsius.rounded()))°C • 降雨 \(weather.precipitationProbabilityPercent)%",
-                        "ETA \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%",
-                        "到着時 \(Int(weather.temperatureCelsius.rounded()))°C • 降水 \(weather.precipitationProbabilityPercent)%"
-                    ))
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(isRainy ? Color.orange : Color.cyan)
+                    Text(theme.tr(
+                        "目的地抵達天氣 \(Int(weather.temperatureCelsius.rounded()))°C • 降雨 \(weather.precipitationProbabilityPercent)%",
+                        "Destination \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%",
+                        "目的地到着時 \(Int(weather.temperatureCelsius.rounded()))°C • 降水 \(weather.precipitationProbabilityPercent)%"
+                    ))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
                     Spacer()
-                    if let r = selectedRoute {
-                        let etaStr = formattedArrivalTime(secondsFromNow: r.expectedTravelTimeSeconds)
-                        Text(theme.tr("預計 \(etaStr) 抵達", "Arrive \(etaStr)", "\(etaStr) 到着予定"))
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(Color.cyan.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.06), in: Capsule())
             }
 
             if nav.isRecalculatingPreview {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text(theme.tr(
-                        "正在重新計算 \(nav.preferences.vehicle.displayName) 預覽路線...",
-                        "Recalculating \(nav.preferences.vehicle.localizedName(.english)) route...",
-                        "\(nav.preferences.vehicle.localizedName(.japanese))ルートを再計算中..."
+                        "正在規劃 \(nav.preferences.vehicle.displayName) 路線...",
+                        "Calculating \(nav.preferences.vehicle.localizedName(.english)) route...",
+                        "\(nav.preferences.vehicle.localizedName(.japanese))ルートを計算中..."
                     ))
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 20)
+                .padding(.vertical, 18)
             } else if !nav.previewRoutes.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
@@ -357,15 +367,16 @@ public struct RoutePreviewOverlayView: View {
                     "找不到符合目前車種條件的路線，請切換車種或路線選項。",
                     "No route found for this vehicle mode. Try switching vehicle or options."
                 ))
-                    .font(.caption.bold())
-                    .foregroundStyle(.orange)
-                    .padding(.vertical, 8)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.orange)
+                .padding(.vertical, 8)
             }
 
-            // Expandable Turn-by-Turn Steps Preview (tapping any step zooms the map directly there!)
+            // Expandable Turn-by-Turn Steps Preview (tapping any step zooms map right there!)
             if showStepsDrawer, !actionableSteps.isEmpty {
-                Divider()
-                    .opacity(0.35)
+                Rectangle()
+                    .fill(Color.primary.opacity(0.10))
+                    .frame(height: 0.5)
                 ScrollView {
                     LazyVStack(spacing: 6) {
                         ForEach(Array(actionableSteps.enumerated()), id: \.offset) { _, step in
@@ -374,14 +385,14 @@ public struct RoutePreviewOverlayView: View {
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: step.maneuver.sfSymbolName)
-                                        .font(.subheadline.bold())
-                                        .foregroundStyle(theme.routeGlowColor)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
                                         .frame(width: 28, height: 28)
-                                        .background(theme.routeGlowColor.opacity(0.14), in: Circle())
+                                        .background(Color.primary.opacity(0.09), in: Circle())
 
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(step.roadName.isEmpty ? maneuverLabel(for: step) : step.roadName)
-                                            .font(.caption.bold())
+                                            .font(.caption.weight(.semibold))
                                             .foregroundStyle(.primary)
                                             .lineLimit(1)
                                         HStack(spacing: 6) {
@@ -390,7 +401,7 @@ public struct RoutePreviewOverlayView: View {
                                                 .foregroundStyle(.secondary)
                                             if step.hasTrafficLight {
                                                 Text(theme.tr("• 紅綠燈", "• Signal"))
-                                                    .font(.caption2.bold())
+                                                    .font(.caption2.weight(.semibold))
                                                     .foregroundStyle(.orange)
                                             }
                                         }
@@ -404,7 +415,7 @@ public struct RoutePreviewOverlayView: View {
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
-                                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
@@ -414,32 +425,31 @@ public struct RoutePreviewOverlayView: View {
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
-            // Bottom Primary CTA Row
+            // Bottom Apple Maps CTA Row
             HStack(spacing: 10) {
                 Button {
                     onStartNavigation()
                 } label: {
-                    Label(theme.tr("開始導航", "Start"), systemImage: "location.fill")
-                        .font(.subheadline.bold())
+                    Label(theme.tr("開始導航", "Go", "出発"), systemImage: "location.fill")
+                        .font(.subheadline.weight(.bold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(selectedRoute != nil ? Color.green : Color.gray.opacity(0.4), in: Capsule())
+                        .padding(.vertical, 13)
+                        .background(selectedRoute != nil ? Color.green : Color.gray.opacity(0.35), in: Capsule())
                         .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
                 .disabled(selectedRoute == nil || nav.isRecalculatingPreview)
 
-                // Bug #105 (v1.0.39): Hide Simulation CTA in normal mode; only visible in Developer Debug Mode!
                 if nav.isDeveloperDebugMode {
                     Button {
                         onStartSimulation()
                     } label: {
                         Label(theme.tr("模擬", "Sim"), systemImage: "play.fill")
-                            .font(.subheadline.bold())
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 12)
-                            .background(theme.routeGlowColor.opacity(0.18), in: Capsule())
-                            .foregroundStyle(theme.routeGlowColor)
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 15)
+                            .padding(.vertical, 13)
+                            .background(Color.primary.opacity(0.10), in: Capsule())
+                            .foregroundStyle(.primary)
                     }
                     .buttonStyle(.plain)
                     .disabled(selectedRoute == nil || nav.isRecalculatingPreview)
@@ -452,21 +462,22 @@ public struct RoutePreviewOverlayView: View {
                         showStepsDrawer ? theme.tr("收合", "Hide") : theme.tr("步驟", "Steps"),
                         systemImage: showStepsDrawer ? "chevron.down" : "list.bullet"
                     )
-                        .font(.subheadline.bold())
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .background(
-                            showStepsDrawer ? theme.routeGlowColor : Color.secondary.opacity(0.15),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(showStepsDrawer ? Color.white : Color.primary)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 13)
+                    .background(
+                        showStepsDrawer ? Color.blue : Color.primary.opacity(0.10),
+                        in: Capsule()
+                    )
+                    .foregroundStyle(showStepsDrawer ? Color.white : Color.primary)
                 }
                 .buttonStyle(.plain)
                 .disabled(actionableSteps.isEmpty)
             }
         }
-            .padding(14)
-            .nkLiquidGlass(theme, cornerRadius: 26, prominent: true)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 13)
+        .nkAppleMapsSheetGlass(theme, cornerRadius: 28)
     }
 
     private var previewSaveFavoriteSheet: some View {
@@ -510,7 +521,7 @@ public struct RoutePreviewOverlayView: View {
                                     favoriteDraftName = preset
                                 }
                                 .buttonStyle(.bordered)
-                                .tint(favoriteDraftName == preset ? theme.routeGlowColor : .secondary)
+                                .tint(favoriteDraftName == preset ? Color.blue : Color.secondary)
                                 .font(.caption2.bold())
                             }
                         }
@@ -569,66 +580,60 @@ public struct RoutePreviewOverlayView: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(NKAppLocalizer.routeStrategyLabel(route.strategyLabel, lang: theme.appLanguage))
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(isSelected ? theme.routeGlowColor : Color.secondary.opacity(0.2), in: Capsule())
-                        .foregroundStyle(isSelected ? Color.white : Color.primary)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(isSelected ? Color.blue : Color.secondary)
 
                     Spacer(minLength: 4)
 
                     let etaClock = formattedArrivalTime(secondsFromNow: route.expectedTravelTimeSeconds)
-                    Text(theme.tr("約 \(etaClock)", "ETA \(etaClock)", "\(etaClock)頃"))
-                        .font(.caption2.monospacedDigit())
+                    Text(theme.tr("\(etaClock) 抵達", "\(etaClock) ETA", "\(etaClock) 着"))
+                        .font(.caption2.weight(.medium).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
 
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     let mins = max(1, Int((route.expectedTravelTimeSeconds / 60.0).rounded()))
                     Text(theme.tr("\(mins) 分鐘", "\(mins) min", "\(mins) 分"))
-                        .font(.title3.weight(.heavy).monospacedDigit())
-                        .foregroundStyle(isSelected ? theme.routeGlowColor : Color.primary)
+                        .font(.title3.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.primary)
                     Text(formatMeters(route.totalDistanceMeters))
-                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .font(.caption.weight(.medium).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
 
-                HStack(spacing: 10) {
+                HStack(spacing: 9) {
                     Label("\(route.trafficLightCount)", systemImage: "light.beacon.max")
-                        .font(.caption2.bold())
+                        .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                     if route.usedOfflineTraffic {
                         let delayMins = Int((route.trafficDelaySeconds / 60.0).rounded())
                         if delayMins >= 1 {
-                            Label(theme.tr("路況 +\(delayMins)分", "Traffic +\(delayMins)m", "渋滞 +\(delayMins)分"), systemImage: "car.2.fill")
-                                .font(.caption2.bold())
+                            Label(theme.tr("+\(delayMins)分", "+\(delayMins)m", "+\(delayMins)分"), systemImage: "car.2.fill")
+                                .font(.caption2.weight(.semibold))
                                 .foregroundStyle(delayMins >= 5 ? Color.red : Color.orange)
                         } else {
-                            Label(theme.tr("路況順暢", "Smooth"), systemImage: "checkmark.circle.fill")
-                                .font(.caption2.bold())
+                            Label(theme.tr("順暢", "Clear"), systemImage: "checkmark.circle.fill")
+                                .font(.caption2.weight(.medium))
                                 .foregroundStyle(.mint)
                         }
                     }
                     if route.vehicle == .scooter && route.twoStageLeftTurnCount > 0 {
                         Label(theme.tr("待轉 \(route.twoStageLeftTurnCount)", "2-Stg \(route.twoStageLeftTurnCount)", "二段階 \(route.twoStageLeftTurnCount)"), systemImage: "2.square")
-                            .font(.caption2.bold())
+                            .font(.caption2.weight(.semibold))
                             .foregroundStyle(.orange)
                     }
-                    Text(theme.tr("\(route.steps.count) 路段", "\(route.steps.count) steps", "\(route.steps.count)区間"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 13)
             .padding(.vertical, 10)
-            .frame(minWidth: 185, alignment: .leading)
+            .frame(minWidth: 176, alignment: .leading)
             .background(
-                isSelected ? theme.routeGlowColor.opacity(0.14) : Color.secondary.opacity(0.09),
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                isSelected ? Color.blue.opacity(0.13) : Color.primary.opacity(0.06),
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(isSelected ? theme.routeGlowColor : Color.clear, lineWidth: 1.8)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(isSelected ? Color.blue.opacity(0.80) : Color.primary.opacity(0.08), lineWidth: isSelected ? 1.6 : 0.6)
             )
         }
         .buttonStyle(.plain)

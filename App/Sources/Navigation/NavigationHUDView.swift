@@ -496,17 +496,10 @@ private struct EdgeActionIconRailView: View {
         VStack(alignment: .trailing, spacing: compactForLandscape ? 7 : 10) {
             // 1. Settings (long-press toggles Developer Debug)
             ZStack(alignment: .topTrailing) {
-                VStack(spacing: 1) {
-                    Image(systemName: "gearshape.fill")
-                        .font(.system(size: 18 * btnScale, weight: .medium))
-                        .foregroundStyle(nav.isDeveloperDebugMode ? Color.orange : Color.primary)
-                    if theme.isGloveLargeButtonMode {
-                        Text(theme.tr("設定", "Settings"))
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(.primary)
-                    }
-                }
-                .frame(width: orbSize, height: orbSize)
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 19 * btnScale, weight: .medium))
+                    .foregroundStyle(nav.isDeveloperDebugMode ? Color.orange : Color.primary)
+                    .frame(width: orbSize, height: orbSize)
 
                 if nav.isDeveloperDebugMode {
                     Circle()
@@ -562,19 +555,12 @@ private struct EdgeActionIconRailView: View {
                         isVehicleDrawerExpanded.toggle()
                     }
                 } label: {
-                    VStack(spacing: 1) {
-                        Image(systemName: nav.preferences.vehicle.sfSymbolName)
-                            .font(.system(size: 18 * btnScale, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .contentTransition(.symbolEffect(.replace))
-                        if theme.isGloveLargeButtonMode {
-                            Text(nav.preferences.vehicle.localizedName(theme.appLanguage))
-                                .font(.system(size: 8, weight: .semibold))
-                                .foregroundStyle(.primary)
-                        }
-                    }
-                    .frame(width: orbSize, height: orbSize)
-                    .nkAppleMapsOrbGlass(theme, highlightedTint: isVehicleDrawerExpanded ? .blue : nil)
+                    Image(systemName: nav.preferences.vehicle.sfSymbolName)
+                        .font(.system(size: 19 * btnScale, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: orbSize, height: orbSize)
+                        .nkAppleMapsOrbGlass(theme, highlightedTint: isVehicleDrawerExpanded ? .blue : nil)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("改變模式：目前 \(nav.preferences.vehicle.displayName)")
@@ -619,18 +605,11 @@ private struct EdgeActionIconRailView: View {
 
             // 5. Compass (North-Up / Heading-Up toggle; long-press Parked Vehicle Finder)
             ZStack(alignment: .topTrailing) {
-                VStack(spacing: 1) {
-                    Image(systemName: isNorthUpCamera ? "location.north.fill" : "safari")
-                        .font(.system(size: 19 * btnScale, weight: .medium))
-                        .foregroundStyle(isNorthUpCamera ? Color.red : Color.primary)
-                        .rotationEffect(.degrees(isNorthUpCamera ? 0.0 : -nav.currentHeading))
-                    if theme.isGloveLargeButtonMode {
-                        Text(isNorthUpCamera ? theme.tr("正北", "North") : theme.tr("車頭", "Head"))
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(width: orbSize, height: orbSize)
+                Image(systemName: isNorthUpCamera ? "location.north.fill" : "safari")
+                    .font(.system(size: 20 * btnScale, weight: .medium))
+                    .foregroundStyle(isNorthUpCamera ? Color.red : Color.primary)
+                    .rotationEffect(.degrees(isNorthUpCamera ? 0.0 : -nav.currentHeading))
+                    .frame(width: orbSize, height: orbSize)
 
                 if isNorthUpCamera {
                     Text("N")
@@ -675,18 +654,11 @@ private struct EdgeActionIconRailView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 1) {
-                Image(systemName: symbol)
-                    .font(.system(size: 18 * btnScale, weight: .medium))
-                    .foregroundStyle(.primary)
-                if theme.isGloveLargeButtonMode {
-                    Text(label)
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                }
-            }
-            .frame(width: orbSize, height: orbSize)
-            .nkAppleMapsOrbGlass(theme)
+            Image(systemName: symbol)
+                .font(.system(size: 19 * btnScale, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: orbSize, height: orbSize)
+                .nkAppleMapsOrbGlass(theme)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)

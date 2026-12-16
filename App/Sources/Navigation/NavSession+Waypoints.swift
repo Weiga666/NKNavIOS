@@ -9,6 +9,35 @@ extension NavSessionController {
         (driveMode == .activeNavigation || driveMode == .routePreview) && destinationCoordinate != nil
     }
 
+    /// Req #112 (v1.0.62): Unified ordered stop chain (`waypoints + [finalDestination]`) so intermediate stops
+    /// and the final destination live in ONE freely-draggable list (last element is always the final destination).
+    public var orderedStops: [NKRouteWaypoint] {
+        guard let dest = destinationCoordinate else { return waypoints }
+        let destTitle = destinationName.isEmpty
+            ? String(format: "%.4f, %.4f", dest.latitude, dest.longitude)
+            : destinationName
+        let finalStop = NKRouteWaypoint(
+            name: destTitle,
+            address: previewDestinationAddress,
+            coordinate: dest
+        )
+        return waypoints + [finalStop]
+    }
+
+    /// Req #112 (v1.0.62): Applies a freely reordered/edited stop list (`stops.dropLast()` = intermediate stops,
+    /// `stops.last` = final destination), live-recalculates the multi-leg route, and fits the live map overview!
+    public func applyOrderedStops(_ stops: [NKRouteWaypoint]) async {
+        guard canEditRouteStops, let newFinal = stops.last else { return }
+        waypoints = Array(stops.dropLast())
+        destinationName = newFinal.name
+        destinationCoordinate = newFinal.coordinate
+        previewDestinationAddress = newFinal.address
+        await recalculateCurrentModeRouteWithWaypoints()
+        previewFocusCoordinate = nil
+        previewFitBoundsTrigger &+= 1
+        await refreshDestinationEtaWeather(for: newFinal.coordinate)
+    }
+
     public func addWaypoint(title: String, address: String = "", coordinate: CLLocationCoordinate2D) async {
         guard canEditRouteStops else { return }
         waypoints.append(NKRouteWaypoint(name: title, address: address, coordinate: coordinate))

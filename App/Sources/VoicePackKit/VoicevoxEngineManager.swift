@@ -164,6 +164,9 @@ public final class VoicevoxEngineManager {
     @ObservationIgnored private var activeLoadedModelIdHex: String?
     @ObservationIgnored private var loadedVvmFileName: String?
     @ObservationIgnored private var precacheTask: Task<Void, Never>?
+    /// Req #111 (v1.0.62): Invoked when user changes VOICEVOX character/style so `AudioPromptManager`
+    /// saves the updated voice source into the currently active audio output device's profile!
+    @ObservationIgnored public var onSelectionChanged: (@MainActor () -> Void)?
 
     public var isRuntimeAvailable: Bool {
         NKVoicevoxBridge.isRuntimeAvailable
@@ -713,7 +716,7 @@ public final class VoicevoxEngineManager {
         await reloadInstalledPacks()
     }
 
-    public func selectStyle(pack: NKVoicevoxVvmPack, character: NKVoicevoxCharacter, style: NKVoicevoxStyle) {
+    public func selectStyle(pack: NKVoicevoxVvmPack, character: NKVoicevoxCharacter, style: NKVoicevoxStyle, notifyChange: Bool = true) {
         UserDefaults.standard.set(false, forKey: "nknav.voicevox.userDisabled")
         activeVvmFileName = pack.fileName
         activeStyleID = style.id
@@ -722,11 +725,14 @@ public final class VoicevoxEngineManager {
         // Req #89 (v1.0.45): Restore THIS character's saved tone preference (defaulting to Zundamon tone ONLY for ずんだもん!)
         zundamonToneEnabled = useZundamonTone(for: character.name)
         lastErrorMessage = nil
+        if notifyChange {
+            onSelectionChanged?()
+        }
         // Bug #110 (v1.0.41): Warm up ONNX + .vvm weights in background so the first road prompt has zero cold-start delay!
         Task { _ = await ensureEngineAndActiveModelLoaded() }
     }
 
-    public func deactivateVoicevox(markUserDisabled: Bool = true) {
+    public func deactivateVoicevox(markUserDisabled: Bool = true, notifyChange: Bool = true) {
         if markUserDisabled {
             UserDefaults.standard.set(true, forKey: "nknav.voicevox.userDisabled")
         }
@@ -734,6 +740,43 @@ public final class VoicevoxEngineManager {
         activeStyleID = nil
         activeCharacterName = ""
         activeStyleName = ""
+        if notifyChange {
+            onSelectionChanged?()
+        }
+    }
+
+    /// Req #111 (v1.0.62): Atomically restores a saved per-audio-device VOICEVOX character/style without
+    /// re-triggering `onSelectionChanged` (works both before and after async `.vvm` pack discovery completes).
+    public func restoreSelectionFromDeviceProfile(selectionKey: String, characterName: String, styleName: String) {
+        let trimmed = selectionKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            deactivateVoicevox(markUserDisabled: true, notifyChange: false)
+            return
+        }
+        for pack in installedPacks {
+            for char in pack.characters {
+                for style in char.talkStyles {
+                    if "\(pack.fileName)|\(style.id)" == trimmed {
+                        selectStyle(pack: pack, character: char, style: style, notifyChange: false)
+                        return
+                    }
+                }
+            }
+        }
+        let parts = trimmed.split(separator: "|", maxSplits: 1)
+        guard parts.count == 2, let sid = UInt32(parts[1]) else {
+            deactivateVoicevox(markUserDisabled: true, notifyChange: false)
+            return
+        }
+        UserDefaults.standard.set(false, forKey: "nknav.voicevox.userDisabled")
+        activeVvmFileName = String(parts[0])
+        activeStyleID = sid
+        activeCharacterName = characterName
+        activeStyleName = styleName
+        if !characterName.isEmpty {
+            zundamonToneEnabled = useZundamonTone(for: characterName)
+        }
+        lastErrorMessage = nil
     }
 
     private func autoSelectPreferredStyle(in pack: NKVoicevoxVvmPack) {

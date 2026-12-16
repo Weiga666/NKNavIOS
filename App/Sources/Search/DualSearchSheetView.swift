@@ -9,48 +9,46 @@ import NKMapCoreSwift
 /// and Compact Minimized Link-Paste Action.
 public struct DualSearchSheetView: View {
     public enum SearchTab: String, CaseIterable, Identifiable {
-        case offlineTaiwan = "地址與收藏"
-        case embeddedGoogle = "內嵌 Google 地圖"
+        case offlineTaiwan = "離線搜尋"
+        case embeddedGoogle = "Google 地圖"
         public var id: String { rawValue }
         public func localizedTitle(_ lang: NKAppLanguage) -> String {
             switch lang {
             case .traditionalChinese: return rawValue
             case .english:
                 switch self {
-                case .offlineTaiwan: return "Offline & Saved"
+                case .offlineTaiwan: return "Offline"
                 case .embeddedGoogle: return "Google Maps"
                 }
             case .japanese:
                 switch self {
-                case .offlineTaiwan: return "住所・お気に入り"
+                case .offlineTaiwan: return "オフライン"
                 case .embeddedGoogle: return "Google マップ"
                 }
             }
         }
     }
 
+    /// Req #113 (v1.0.62): Unified Apple Maps search structure — Address & POI combined into one instant `all` search!
     public enum OfflineSubMode: String, CaseIterable, Identifiable, Equatable {
-        case doorplate = "門牌地址"
-        case poi = "地標店名"
-        case intersection = "交叉路口"
+        case all = "搜尋"
         case favorites = "常用收藏"
+        case intersection = "交叉路口"
         public var id: String { rawValue }
         public func localizedTitle(_ lang: NKAppLanguage) -> String {
             switch lang {
             case .traditionalChinese: return rawValue
             case .english:
                 switch self {
-                case .doorplate: return "Address"
-                case .poi: return "Places"
-                case .intersection: return "Crossroad"
+                case .all: return "Search"
                 case .favorites: return "Saved"
+                case .intersection: return "Crossroad"
                 }
             case .japanese:
                 switch self {
-                case .doorplate: return "住所"
-                case .poi: return "スポット"
-                case .intersection: return "交差点"
+                case .all: return "検索"
                 case .favorites: return "保存済"
+                case .intersection: return "交差点"
                 }
             }
         }
@@ -66,6 +64,7 @@ public struct DualSearchSheetView: View {
     @Bindable public var nav: NavSessionController
     public let theme: ThemeManager
     public let backup: BackupManager
+    public var onOpenLiveStopEditor: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -89,7 +88,7 @@ public struct DualSearchSheetView: View {
     private var recentSearches: [NKRecentSearchModel]
 
     @State private var activeTab: SearchTab = .offlineTaiwan
-    @State private var subMode: OfflineSubMode = .doorplate
+    @State private var subMode: OfflineSubMode = .all
     @State private var queryText: String = ""
     @State private var crossRoadA: String = ""
     @State private var crossRoadB: String = ""
@@ -128,10 +127,16 @@ public struct DualSearchSheetView: View {
     @State private var previewWeather: NKDestinationWeatherSummary?
     @State private var isCalculatingRoutes: Bool = false
 
-    public init(nav: NavSessionController, theme: ThemeManager, backup: BackupManager) {
+    public init(
+        nav: NavSessionController,
+        theme: ThemeManager,
+        backup: BackupManager,
+        onOpenLiveStopEditor: (() -> Void)? = nil
+    ) {
         self.nav = nav
         self.theme = theme
         self.backup = backup
+        self.onOpenLiveStopEditor = onOpenLiveStopEditor
     }
 
     private var currentQueryTrigger: OfflineQueryTrigger {
@@ -188,16 +193,15 @@ public struct DualSearchSheetView: View {
     public var body: some View {
         NavigationStack {
             VStack(spacing: 10) {
-                // New Req #4: Built-in Vehicle Switcher right inside Search!
-                vehicleSelectorStrip
-
-                Picker(theme.tr("搜尋引擎", "Search Engine"), selection: $activeTab) {
-                    ForEach(SearchTab.allCases) { tab in
-                        Text(tab.localizedTitle(theme.appLanguage)).tag(tab)
+                if selectedCoord == nil {
+                    Picker(theme.tr("搜尋引擎", "Search Engine"), selection: $activeTab) {
+                        ForEach(SearchTab.allCases) { tab in
+                            Text(tab.localizedTitle(theme.appLanguage)).tag(tab)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal)
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
 
                 if let destTitle = selectedTitle, let destCoord = selectedCoord {
                     routeComparisonPanel(title: destTitle, address: selectedAddress, destination: destCoord)
@@ -223,21 +227,51 @@ public struct DualSearchSheetView: View {
                     }
                 }
             }
-            .navigationTitle(theme.tr("搜尋目的地", "Search Destination"))
+            .navigationTitle(selectedCoord == nil
+                ? theme.tr("搜尋", "Search", "検索")
+                : theme.tr("規劃路線", "Directions", "ルート"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(theme.tr("關閉", "Close")) { dismiss() }
-                }
-                if selectedCoord != nil {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button(theme.tr("重選地點", "Change")) {
+                    if selectedCoord != nil {
+                        Button(theme.tr("返回", "Back", "戻る")) {
                             selectedCoord = nil
                             selectedTitle = nil
                             selectedAddress = ""
                             draftWaypoints = []
                             routeAlternatives = []
                         }
+                    } else {
+                        Button(theme.tr("關閉", "Close")) { dismiss() }
+                    }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    // Req #113 (v1.0.62): Compact 1-tap Apple-style Vehicle Switcher right in the navigation bar
+                    // (frees 48pt of vertical chrome above the search field while remaining always reachable!)
+                    Menu {
+                        ForEach(NKVehicleMode.allCases) { mode in
+                            Button {
+                                nav.setVehicleMode(mode)
+                                if let t = selectedTitle, let c = selectedCoord {
+                                    Task { await prepareRoutePreview(title: t, address: selectedAddress, coordinate: c, recordHistory: false, preserveDraftWaypoints: true) }
+                                }
+                            } label: {
+                                Label(
+                                    mode.localizedName(theme.appLanguage),
+                                    systemImage: nav.preferences.vehicle == mode ? "checkmark" : mode.sfSymbolName
+                                )
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: nav.preferences.vehicle.sfSymbolName)
+                                .font(.caption.weight(.semibold))
+                            Text(nav.preferences.vehicle.localizedName(theme.appLanguage))
+                                .font(.caption.weight(.semibold))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.secondary.opacity(0.14), in: Capsule())
                     }
                 }
             }
@@ -323,100 +357,54 @@ public struct DualSearchSheetView: View {
         }
     }
 
-    // MARK: - Built-in Search Vehicle Switcher (with `moped.fill`)
-
-    private var vehicleSelectorStrip: some View {
-        HStack(spacing: 8) {
-            ForEach(NKVehicleMode.allCases) { mode in
-                let active = (nav.preferences.vehicle == mode)
-                Button {
-                    nav.setVehicleMode(mode)
-                    if let t = selectedTitle, let c = selectedCoord {
-                        Task { await prepareRoutePreview(title: t, address: selectedAddress, coordinate: c, recordHistory: false) }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: mode.sfSymbolName)
-                            .font(.subheadline.bold())
-                        Text(mode.localizedName(theme.appLanguage))
-                            .font(.caption.bold())
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(
-                        active ? theme.routeGlowColor.opacity(0.90) : Color.secondary.opacity(0.12),
-                        in: Capsule()
-                    )
-                    .foregroundStyle(active ? Color.black : Color.primary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal)
-    }
-
-    // MARK: - Address-First Offline Search + Recent History + Foldered Favorites
+    // MARK: - Unified Apple Maps Offline Search (Address + Places Together) + Quick Favorites + Crossroad
 
     private var offlineSearchContent: some View {
         VStack(spacing: 10) {
-            Picker(theme.tr("檢索類別", "Category"), selection: $subMode) {
-                ForEach(OfflineSubMode.allCases) { m in
-                    Text(m.localizedTitle(theme.appLanguage)).tag(m)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal)
-
-            switch subMode {
-            case .doorplate, .poi:
+            if subMode == .all {
                 HStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
-                        TextField(
-                            subMode == .doorplate
-                                ? theme.tr("搜尋地址、門牌或直接貼上 Google 地圖連結", "Search address or paste Google Maps link")
-                                : theme.tr("搜尋地標、店名或直接貼上 Google 地圖連結", "Search places or paste Google Maps link"),
-                            text: $queryText
-                        )
-                        .autocorrectionDisabled()
-                        .writingToolsBehavior(.disabled)
-                        .submitLabel(.search)
-                        .onSubmit {
-                            let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if GoogleMapsLinkParser.containsGoogleMapsLink(trimmed) ||
-                               GoogleMapsLinkParser.looksLikeCoordinatePair(trimmed) {
-                                resolvePastedLinkAndPreview(trimmed)
-                            }
-                        }
-                        if !queryText.isEmpty {
-                            Button {
-                                queryText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                    TextField(
+                        theme.tr("搜尋地址、地標或貼上 Google 地圖連結", "Search address, place or map link", "住所・スポット検索またはリンク貼付"),
+                        text: $queryText
+                    )
+                    .autocorrectionDisabled()
+                    .writingToolsBehavior(.disabled)
+                    .submitLabel(.search)
+                    .onSubmit {
+                        let trimmed = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if GoogleMapsLinkParser.containsGoogleMapsLink(trimmed) ||
+                           GoogleMapsLinkParser.looksLikeCoordinatePair(trimmed) {
+                            resolvePastedLinkAndPreview(trimmed)
                         }
                     }
-                    .padding(11)
-                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
-
-                    // New Req #4: Minimized compact Link Search button right beside the address search bar
-                    Button {
-                        if let pb = UIPasteboard.general.string, GoogleMapsLinkParser.containsGoogleMapsLink(pb) {
-                            sharedLinkInput = pb
+                    if !queryText.isEmpty {
+                        Button {
+                            queryText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
                         }
-                        showingLinkPasteAlert = true
-                    } label: {
-                        Image(systemName: "link")
-                            .font(.subheadline.bold())
-                            .frame(width: 42, height: 42)
-                            .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            if let pb = UIPasteboard.general.string, GoogleMapsLinkParser.containsGoogleMapsLink(pb) {
+                                sharedLinkInput = pb
+                            }
+                            showingLinkPasteAlert = true
+                        } label: {
+                            Image(systemName: "link")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.blue)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(theme.tr("貼上地圖連結搜尋", "Paste Map Link"))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(theme.tr("貼上地圖連結搜尋", "Paste Map Link"))
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 11)
+                .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .padding(.horizontal)
 
                 if GoogleMapsLinkParser.containsGoogleMapsLink(queryText) ||
@@ -429,10 +417,10 @@ public struct DualSearchSheetView: View {
                                 .font(.title3)
                                 .foregroundStyle(.white)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(theme.tr("解析 Google 地圖連結／座標並規劃路線", "Resolve Google Maps Link / Coordinates"))
+                                Text(theme.tr("解析 Google 地圖連結／座標", "Resolve Google Maps Link / Coordinates"))
                                     .font(.subheadline.bold())
                                     .foregroundStyle(.white)
-                                Text(theme.tr("點此立即解析目標位置", "Tap to locate destination now"))
+                                Text(theme.tr("點此立即定位目標位置", "Tap to locate destination"))
                                     .font(.caption2)
                                     .foregroundStyle(.white.opacity(0.85))
                             }
@@ -443,7 +431,7 @@ public struct DualSearchSheetView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .background(theme.routeGlowColor, in: RoundedRectangle(cornerRadius: 14))
+                        .background(Color.blue, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .padding(.horizontal)
@@ -455,6 +443,41 @@ public struct DualSearchSheetView: View {
                         .foregroundStyle(.red)
                         .padding(.horizontal)
                 }
+            }
+
+            // Compact 3-pill Apple Maps filter strip: Search | Saved | Crossroad
+            HStack(spacing: 8) {
+                ForEach(OfflineSubMode.allCases) { m in
+                    let active = (subMode == m)
+                    Button {
+                        subMode = m
+                    } label: {
+                        let icon: String = {
+                            switch m {
+                            case .all: return "magnifyingglass"
+                            case .favorites: return "star.fill"
+                            case .intersection: return "point.topleft.down.to.point.bottomright.curvepath"
+                            }
+                        }()
+                        HStack(spacing: 5) {
+                            Image(systemName: icon)
+                                .font(.caption2.weight(.semibold))
+                            Text(m.localizedTitle(theme.appLanguage))
+                                .font(.caption.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(active ? Color.blue.opacity(0.16) : Color.secondary.opacity(0.10), in: Capsule())
+                        .foregroundStyle(active ? Color.blue : Color.primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal)
+
+            switch subMode {
+            case .all:
+                EmptyView()
 
             case .intersection:
                 HStack(spacing: 8) {
@@ -463,7 +486,7 @@ public struct DualSearchSheetView: View {
                         .writingToolsBehavior(.disabled)
                         .padding(10)
                         .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                    Text("×").font(.headline)
+                    Text("×").font(.headline).foregroundStyle(.secondary)
                     TextField(theme.tr("道路 B (如：松仁路)", "Road B (e.g. Songren Rd)"), text: $crossRoadB)
                         .autocorrectionDisabled()
                         .writingToolsBehavior(.disabled)
@@ -478,42 +501,81 @@ public struct DualSearchSheetView: View {
 
             List {
                 switch subMode {
-                case .doorplate:
+                case .all:
                     if queryText.trimmingCharacters(in: .whitespaces).isEmpty {
+                        // Apple Maps-style 1-tap Quick Favorites Strip right above Recents!
+                        if !favoriteModels.isEmpty {
+                            Section(theme.tr("常用收藏", "Favorites", "お気に入り")) {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 12) {
+                                        ForEach(favoriteModels.prefix(8)) { fav in
+                                            Button {
+                                                Task {
+                                                    await prepareRoutePreview(
+                                                        title: fav.title,
+                                                        address: fav.subtitle,
+                                                        coordinate: fav.coordinate
+                                                    )
+                                                }
+                                            } label: {
+                                                VStack(spacing: 6) {
+                                                    Image(systemName: fav.title.contains("家") || fav.title.lowercased().contains("home") ? "house.fill" : (fav.title.contains("公司") || fav.title.lowercased().contains("work") ? "briefcase.fill" : "star.fill"))
+                                                        .font(.system(size: 17, weight: .semibold))
+                                                        .foregroundStyle(.white)
+                                                        .frame(width: 46, height: 46)
+                                                        .background(Color.blue.gradient, in: Circle())
+                                                    Text(fav.title)
+                                                        .font(.caption.weight(.medium))
+                                                        .foregroundStyle(.primary)
+                                                        .lineLimit(1)
+                                                        .frame(width: 64)
+                                                }
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                            }
+                        }
                         recentSearchHistorySection
                     } else {
-                        ForEach(addressResults) { item in
-                            Button {
-                                Task {
-                                    await prepareRoutePreview(
-                                        title: item.fullAddress,
-                                        address: item.fullAddress,
-                                        coordinate: item.coordinate
-                                    )
-                                }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.fullAddress).font(.headline)
-                                    Text("\(item.county) • \(item.town)")
-                                        .font(.caption).foregroundStyle(.secondary)
+                        if !addressResults.isEmpty {
+                            Section(theme.tr("門牌地址", "Addresses", "住所")) {
+                                ForEach(addressResults) { item in
+                                    Button {
+                                        Task {
+                                            await prepareRoutePreview(
+                                                title: item.fullAddress,
+                                                address: item.fullAddress,
+                                                coordinate: item.coordinate
+                                            )
+                                        }
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "mappin.circle.fill")
+                                                .font(.title3)
+                                                .foregroundStyle(.red)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(item.fullAddress)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(.primary)
+                                                Text("\(item.county) • \(item.town)")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                         if !poiResults.isEmpty {
-                            Section(theme.tr("相符地標", "Matching Places")) {
+                            Section(theme.tr("地標與店家", "Places", "スポット")) {
                                 ForEach(poiResults) { poi in
                                     poiRow(poi)
                                 }
                             }
-                        }
-                    }
-
-                case .poi:
-                    if queryText.trimmingCharacters(in: .whitespaces).isEmpty {
-                        recentSearchHistorySection
-                    } else {
-                        ForEach(poiResults) { poi in
-                            poiRow(poi)
                         }
                     }
 
@@ -528,7 +590,12 @@ public struct DualSearchSheetView: View {
                                 )
                             }
                         } label: {
-                            Text(inter.description).font(.headline)
+                            HStack(spacing: 10) {
+                                Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                                    .foregroundStyle(.blue)
+                                Text(inter.description)
+                                    .font(.subheadline.weight(.semibold))
+                            }
                         }
                     }
 
@@ -796,12 +863,18 @@ public struct DualSearchSheetView: View {
             let addr = poi.address.isEmpty ? fullTitle : poi.address
             Task { await prepareRoutePreview(title: fullTitle, address: addr, coordinate: poi.coordinate) }
         } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 10) {
+                Image(systemName: "storefront.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
                     Text(poi.branchName.isEmpty ? poi.name : "\(poi.name)・\(poi.branchName)")
-                        .font(.headline)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
                     Text(poi.address)
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer()
                 Text(String(format: "%.1f km", poi.distanceMeters / 1000.0))
@@ -920,18 +993,32 @@ public struct DualSearchSheetView: View {
                     }
                     Spacer()
                     Button {
-                        showingDraftStopsSheet = true
+                        if let openLive = onOpenLiveStopEditor {
+                            nav.enterRoutePreview(
+                                destination: destination,
+                                title: title,
+                                address: address,
+                                routes: routeAlternatives,
+                                selectedRouteID: routeAlternatives.first?.id,
+                                weather: previewWeather,
+                                initialWaypoints: draftWaypoints
+                            )
+                            dismiss()
+                            openLive()
+                        } else {
+                            showingDraftStopsSheet = true
+                        }
                     } label: {
                         Label(
                             draftWaypoints.isEmpty
-                                ? theme.tr("中途／延長", "Stops+", "経由・延長")
-                                : theme.tr("行程 (\(draftWaypoints.count))", "Stops (\(draftWaypoints.count))", "経由 (\(draftWaypoints.count))"),
+                                ? theme.tr("停靠點", "Stops", "経由地")
+                                : theme.tr("停靠點 (\(draftWaypoints.count))", "Stops (\(draftWaypoints.count))", "経由 (\(draftWaypoints.count))"),
                             systemImage: "plus.circle.fill"
                         )
-                            .font(.caption.bold())
+                        .font(.caption.bold())
                     }
                     .buttonStyle(.bordered)
-                    .tint(.orange)
+                    .tint(.blue)
 
                     Button {
                         saveFavCustomName = title
@@ -1054,9 +1141,11 @@ public struct DualSearchSheetView: View {
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                                 Spacer()
-                                Text(String(format: "%.0f ms", route.computeTimeMs))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                if nav.isDeveloperDebugMode {
+                                    Text(String(format: "%.0f ms", route.computeTimeMs))
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                             HStack(spacing: 14) {
                                 Label(theme.tr("紅綠燈 \(route.trafficLightCount) 處", "\(route.trafficLightCount) lights", "信号 \(route.trafficLightCount)箇所"), systemImage: "light.beacon.max")
@@ -1192,8 +1281,11 @@ public struct DualSearchSheetView: View {
 
     private func performDebouncedOfflineQuery(trigger: OfflineQueryTrigger) async {
         switch trigger.subMode {
-        case .doorplate:
-            guard trigger.queryText.count >= 2 else {
+        case .all:
+            let trimmed = trigger.queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !GoogleMapsLinkParser.containsGoogleMapsLink(trimmed),
+                  !GoogleMapsLinkParser.looksLikeCoordinatePair(trimmed) else {
                 addressResults = []
                 poiResults = []
                 return
@@ -1203,35 +1295,29 @@ public struct DualSearchSheetView: View {
             } catch {
                 return
             }
-            let addrs = await NKMapEngine.shared.searchAddress(trigger.queryText, limit: 20)
-            let pois = await NKMapEngine.shared.searchPoi(
-                keyword: trigger.queryText,
-                near: nav.currentCoordinate,
-                radiusMeters: 60_000,
-                limit: 15
-            )
-            guard !Task.isCancelled else { return }
-            addressResults = addrs
-            poiResults = pois
-
-        case .poi:
-            guard !trigger.queryText.isEmpty else {
-                poiResults = []
-                return
+            let addrRes: [NKAddressItem]
+            let poiRes: [NKPoiItem]
+            if trimmed.count >= 2 {
+                async let addrs = NKMapEngine.shared.searchAddress(trimmed, limit: 20)
+                async let pois = NKMapEngine.shared.searchPoi(
+                    keyword: trimmed,
+                    near: nav.currentCoordinate,
+                    radiusMeters: 45_000,
+                    limit: 25
+                )
+                (addrRes, poiRes) = await (addrs, pois)
+            } else {
+                addrRes = []
+                poiRes = await NKMapEngine.shared.searchPoi(
+                    keyword: trimmed,
+                    near: nav.currentCoordinate,
+                    radiusMeters: 45_000,
+                    limit: 25
+                )
             }
-            do {
-                try await Task.sleep(for: .milliseconds(140))
-            } catch {
-                return
-            }
-            let results = await NKMapEngine.shared.searchPoi(
-                keyword: trigger.queryText,
-                near: nav.currentCoordinate,
-                radiusMeters: 25_000,
-                limit: 30
-            )
             guard !Task.isCancelled else { return }
-            poiResults = results
+            addressResults = addrRes
+            poiResults = poiRes
 
         case .intersection:
             guard !trigger.crossRoadA.isEmpty, !trigger.crossRoadB.isEmpty else {

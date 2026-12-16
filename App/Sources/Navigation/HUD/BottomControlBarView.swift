@@ -110,7 +110,7 @@ struct BottomNavigationControlBarView: View {
                                 .background(Color.primary.opacity(0.10), in: Circle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(theme.tr("新增中途點或延長路線", "Add Stop or Extend Route", "経由地追加・ルート延長"))
+                        .accessibilityLabel(theme.tr("編輯停靠點與順序", "Edit Stops", "経由地を編集"))
 
                         if nav.isSimulating {
                             // Bug #93 (v1.0.27): Live HUD menu to adjust BOTH simulated km/h speed & time multiplier mid-drive!
@@ -173,14 +173,14 @@ struct BottomNavigationControlBarView: View {
                             .background(Color.primary.opacity(0.10), in: Capsule())
                         }
                     } else {
-                        // Req #50 & #82 (v1.0.40): Clean crystal capsule for Add Stop / Extend Route!
+                        // Req #112 (v1.0.62): Clean crystal capsule opening the live-map draggable Stop Editor!
                         Button(action: onOpenWaypoints) {
                             HStack(spacing: 4) {
-                                Image(systemName: "plus")
+                                Image(systemName: nav.waypoints.isEmpty ? "plus" : "list.bullet")
                                     .font(.system(size: 11, weight: .bold))
                                 Text(nav.waypoints.isEmpty
-                                     ? theme.tr("中途／延長", "Add Stop", "経由・延長")
-                                     : theme.tr("行程 (\(nav.waypoints.count))", "Stops (\(nav.waypoints.count))", "経由 (\(nav.waypoints.count))"))
+                                     ? theme.tr("停靠點", "Stops", "経由地")
+                                     : theme.tr("停靠點 (\(nav.waypoints.count))", "Stops (\(nav.waypoints.count))", "経由 (\(nav.waypoints.count))"))
                                     .font(.caption.weight(.semibold))
                             }
                             .foregroundStyle(.primary)
