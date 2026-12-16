@@ -702,21 +702,21 @@ public extension NKVoiceOutputChannel {
         switch lang {
         case .traditionalChinese:
             switch self {
-            case .independentVoice: return "獨立語音（獨立系統音量）"
-            case .voicePrompt: return "導航提示（高音質／CarPlay）"
+            case .voicePrompt: return "導航提示"
+            case .independentVoice: return "藍牙通話 (HFP)"
             case .mediaChannel: return "媒體通道"
             }
         case .english:
             switch self {
-            case .independentVoice: return "Independent Voice (Separate Vol)"
-            case .voicePrompt: return "Nav Prompt (Hi-Fi / CarPlay)"
-            case .mediaChannel: return "Media Channel"
+            case .voicePrompt: return "Nav Prompt"
+            case .independentVoice: return "Bluetooth HFP"
+            case .mediaChannel: return "Media"
             }
         case .japanese:
             switch self {
-            case .independentVoice: return "独立音声（独立システム音量）"
-            case .voicePrompt: return "ナビ案内（高音質／CarPlay）"
-            case .mediaChannel: return "メディア音量"
+            case .voicePrompt: return "ナビ案内"
+            case .independentVoice: return "通話 (HFP)"
+            case .mediaChannel: return "メディア"
             }
         }
     }
@@ -725,20 +725,26 @@ public extension NKVoiceOutputChannel {
 public extension NKNavigationMusicMixMode {
     func localizedName(_ lang: NKAppLanguage) -> String {
         switch lang {
-        case .traditionalChinese: return rawValue
+        case .traditionalChinese:
+            switch self {
+            case .exclusiveLoud: return "切回導航音量"
+            case .duckMusic: return "壓低音樂音量"
+            case .pauseSpokenAudio: return "暫停節目／壓低音樂"
+            case .mixWithMusic: return "與音樂同時播放"
+            }
         case .english:
             switch self {
+            case .exclusiveLoud: return "Switch to Nav Vol"
             case .duckMusic: return "Duck Music"
+            case .pauseSpokenAudio: return "Pause Podcasts"
             case .mixWithMusic: return "Mix with Music"
-            case .pauseSpokenAudio: return "Pause Spoken Audio"
-            case .exclusiveLoud: return "Exclusive Max Volume (No Mix)"
             }
         case .japanese:
             switch self {
+            case .exclusiveLoud: return "案内音量に切替"
             case .duckMusic: return "音楽の音量を下げる"
+            case .pauseSpokenAudio: return "番組一時停止"
             case .mixWithMusic: return "音楽と同時再生"
-            case .pauseSpokenAudio: return "番組・音声を一時停止"
-            case .exclusiveLoud: return "最大音量・単独再生（非ミックス）"
             }
         }
     }
