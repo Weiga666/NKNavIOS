@@ -879,8 +879,6 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         } else {
             self.activePackID = nil
         }
-        self.lastAppliedMixMode = nil
-        self.lastAppliedOutputChannel = nil
         self.customTtsTextsByLanguage = Self.loadCustomTtsTextsFromDefaults()
         reloadInstalledPacks()
         scanLocalVoicePackArchives()

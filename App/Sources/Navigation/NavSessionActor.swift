@@ -261,11 +261,6 @@ public final class NavSessionController {
     public func setSceneActive(_ active: Bool) {
         isAppForegroundActive = active
         refreshIdleTimerAndPerformanceMode()
-        syncAudioNavigationState()
-    }
-
-    private func syncAudioNavigationState() {
-        audioManager.isNavigatingOrSimulating = (driveMode == .activeNavigation || isSimulating)
     }
 
     /// Bug #30 & Req #60 (v1.0.27) Fix: Applies independent IMU sampling rate & screen idle-timer policy.
@@ -436,11 +431,6 @@ public final class NavSessionController {
         destinationEtaWeather = nil
         driveMode = .cruiseRadar
         refreshIdleTimerAndPerformanceMode()
-        syncAudioNavigationState()
-    }
-
-    private func syncAudioNavigationState() {
-        audioManager.isNavigatingOrSimulating = (driveMode == .activeNavigation || isSimulating)
     }
 
     // MARK: - Start / Stop Modes
