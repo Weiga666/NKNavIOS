@@ -1868,7 +1868,7 @@ public final class NavSessionController {
             if let prev = lights.last {
                 let prevClamped = min(prev, maxIdx)
                 let gapM = (prevClamped < cumulativeRemainingMeters.count && clamped < cumulativeRemainingMeters.count)
-                    ? abs(cumulativeRemainingMeters[prevClamped] - cumulativeRemainingMeters[clamped])
+                    ? Swift.abs(cumulativeRemainingMeters[prevClamped] - cumulativeRemainingMeters[clamped])
                     : 9999.0
                 if gapM < 38.0 {
                     // Same physical wide/divided intersection — keep the stop-line (earlier) marker
