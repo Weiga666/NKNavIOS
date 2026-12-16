@@ -276,6 +276,7 @@ struct EdgeAStarWorkspace {
     std::vector<uint32_t> seen_b;
     std::vector<float> g_f;
     std::vector<float> g_b;
+    std::vector<float> dist_f;
     std::vector<uint32_t> parent_f;
     std::vector<uint32_t> parent_b;
     std::vector<uint8_t> closed_f;
@@ -287,6 +288,7 @@ struct EdgeAStarWorkspace {
             seen_b.assign(num_states, 0);
             g_f.resize(num_states, kInf);
             g_b.resize(num_states, kInf);
+            dist_f.resize(num_states, kInf);
             parent_f.resize(num_states, UINT32_MAX);
             parent_b.resize(num_states, UINT32_MAX);
             closed_f.resize(num_states, 0);
@@ -302,12 +304,14 @@ struct EdgeAStarWorkspace {
 
     inline float getGf(uint32_t s) const noexcept { return (seen_f[s] == gen) ? g_f[s] : kInf; }
     inline float getGb(uint32_t s) const noexcept { return (seen_b[s] == gen) ? g_b[s] : kInf; }
+    inline float getDistF(uint32_t s) const noexcept { return (seen_f[s] == gen) ? dist_f[s] : kInf; }
     inline bool isClosedF(uint32_t s) const noexcept { return (seen_f[s] == gen) && (closed_f[s] != 0); }
     inline bool isClosedB(uint32_t s) const noexcept { return (seen_b[s] == gen) && (closed_b[s] != 0); }
 
-    inline void setF(uint32_t s, float cost, uint32_t par) noexcept {
+    inline void setF(uint32_t s, float cost, uint32_t par, float dist_m = 0.0f) noexcept {
         seen_f[s] = gen;
         g_f[s] = cost;
+        dist_f[s] = dist_m;
         parent_f[s] = par;
         closed_f[s] = 0;
     }
@@ -836,28 +840,30 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
         ? GeoProjection::planarBearingDeg(s_poly.front().x, s_poly.front().y, s_poly.back().x, s_poly.back().y)
         : 0.0;
 
-    // Req #85 / Bug #111 (v1.0.42): Strongly prefer continuing forward along the driver's current road
+    // Req #85 / Bug #111 / Bug #134 (v1.0.60): Strongly prefer continuing forward along the driver's current road
     // at navigation start & reroute instead of asking for immediate U-turns!
-    const float reverse_start_pen = opts.is_reroute ? 260.0f : 180.0f;
+    const float reverse_start_pen = opts.is_reroute ? 520.0f : 220.0f;
     if (s_link.allowSE()) {
         const uint32_t st_se = (s_gl << 1) | 0u;
+        const float rem_se_m = static_cast<float>((1.0 - s_snap->fraction_along_link) * static_cast<double>(s_link.length_m));
         float init_cost = static_cast<float>((1.0 - s_snap->fraction_along_link) *
                                              edgeCostSeconds(s_gl, s_link, true, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
         if (opts.has_origin_heading && angleDiffDeg(opts.origin_heading_deg, s_brg_se) > 95.0) {
             init_cost += reverse_start_pen; // Strong U-turn deterrence on start & reroute
         }
-        ws.setF(st_se, init_cost, UINT32_MAX);
+        ws.setF(st_se, init_cost, UINT32_MAX, rem_se_m);
         pq_f.push({init_cost + h_fwd(s_link.v_node), st_se});
     }
     if (s_link.allowES()) {
         const uint32_t st_es = (s_gl << 1) | 1u;
         const double s_brg_es = std::fmod(s_brg_se + 180.0, 360.0);
+        const float rem_es_m = static_cast<float>(s_snap->fraction_along_link * static_cast<double>(s_link.length_m));
         float init_cost = static_cast<float>(s_snap->fraction_along_link *
                                              edgeCostSeconds(s_gl, s_link, false, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
         if (opts.has_origin_heading && angleDiffDeg(opts.origin_heading_deg, s_brg_es) > 95.0) {
             init_cost += reverse_start_pen;
         }
-        ws.setF(st_es, init_cost, UINT32_MAX);
+        ws.setF(st_es, init_cost, UINT32_MAX, rem_es_m);
         pq_f.push({init_cost + h_fwd(s_link.u_node), st_es});
     }
 
@@ -907,12 +913,60 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
     float best_total = kInf;
     uint32_t meet_state = UINT32_MAX;
 
+    auto hasStraightContinuationAt = [&](uint32_t in_gl, uint32_t head_node, double in_brg) noexcept -> bool {
+        const auto& nd = net_.node(head_node);
+        for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
+            const auto& ed = adj[ei];
+            if (ed.global_link_id == in_gl) continue;
+            const auto& cand_cl = net_.link(ed.global_link_id);
+            if (!(ed.forward_se ? cand_cl.allowSE() : cand_cl.allowES())) continue;
+            if (!cand_cl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) continue;
+            if (net_.isTurnProhibited(in_gl, ed.global_link_id, head_node)) continue;
+            const double out_brg = linkChordBearingDeg(net_, cand_cl, ed.forward_se);
+            if (std::abs(signedAngleDeltaDeg(in_brg, out_brg)) < 35.0) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     auto tryUpdateMeet = [&](uint32_t st) noexcept {
         const float gf = ws.getGf(st);
         const float gb = ws.getGb(st);
         if (gf < kInf && gb < kInf) {
+            // Bug #134 (v1.0.60): Enforce reroute forward-runway U-turn & early-turn deterrence across
+            // the meet boundary too so backward A* can NEVER bypass `reroute_buffer_m`!
+            float runway_pen = 0.0f;
+            if (opts.is_reroute && opts.has_origin_heading && opts.reroute_buffer_m > 1.0) {
+                float acc_d = ws.getDistF(st);
+                uint32_t cur = st;
+                for (int hop = 0; hop < 6 && acc_d < static_cast<float>(opts.reroute_buffer_m); ++hop) {
+                    const uint32_t nxt = ws.parent_b[cur];
+                    if (nxt == UINT32_MAX) break;
+                    const uint32_t cur_gl = cur >> 1;
+                    const bool cur_se = ((cur & 1u) == 0);
+                    const auto& cur_cl = net_.link(cur_gl);
+                    const uint32_t nxt_gl = nxt >> 1;
+                    const bool nxt_se = ((nxt & 1u) == 0);
+                    const auto& nxt_cl = net_.link(nxt_gl);
+                    const double cur_brg = linkChordBearingDeg(net_, cur_cl, cur_se);
+                    const double nxt_brg = linkChordBearingDeg(net_, nxt_cl, nxt_se);
+                    const double vs_origin = angleDiffDeg(opts.origin_heading_deg, nxt_brg);
+                    const double turn_abs = std::abs(signedAngleDeltaDeg(cur_brg, nxt_brg));
+                    if (vs_origin >= 120.0) {
+                        runway_pen += 480.0f;
+                        break;
+                    }
+                    const uint32_t cur_head = cur_se ? cur_cl.v_node : cur_cl.u_node;
+                    if (turn_abs >= 40.0 && hasStraightContinuationAt(cur_gl, cur_head, cur_brg)) {
+                        runway_pen += 160.0f;
+                    }
+                    acc_d += static_cast<float>(nxt_cl.length_m);
+                    cur = nxt;
+                }
+            }
             // Both gf and gb include traversing directed state `st` once -> subtract fullStateCost(st)
-            const float total = std::max(0.0f, gf + gb - fullStateCost(st));
+            const float total = std::max(0.0f, gf + gb - fullStateCost(st)) + runway_pen;
             if (total < best_total) {
                 // Bug #4 Fix: Verify no 2..8-link TNetNoTurn sequence straddles the forward/backward meet state!
                 uint32_t window[15]{};
@@ -956,6 +1010,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 const auto& in_cl = net_.link(in_gl);
                 const uint32_t head_node = in_se ? in_cl.v_node : in_cl.u_node;
                 const float base_g = ws.getGf(st_u);
+                const float cur_dist_f = ws.getDistF(st_u);
                 const auto& nd = net_.node(head_node);
 
                 // Collect up to 7 ancestor states [st_u, parent_f[st_u], ...] for 2..8-link TNetNoTurn validation
@@ -965,38 +1020,17 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     rev_prev[prev_cnt++] = cur;
                 }
 
-                // Bug #23 + Req #85 (v1.0.42): Forward-continuation bias at BOTH navigation start & reroute!
-                // Strongly encourages staying forward along the current road for the initial departure zone
-                // instead of demanding immediate turns or 1-to-2-hop divided-median U-turns!
-                bool apply_reroute_first_turn_guard = false;
-                bool has_straight_continuation = false;
+                // Bug #23 + Req #85 + Bug #134 (v1.0.60): Full cumulative-distance forward-runway protection
+                // across ALL links within `reroute_buffer_m` (not just hop 1!) so rerouting ALWAYS drives forward
+                // a safe distance before executing any U-turn or sharp turnaround!
+                const bool in_reroute_runway =
+                    (opts.is_reroute && opts.has_origin_heading && opts.reroute_buffer_m > 1.0 &&
+                     cur_dist_f < static_cast<float>(opts.reroute_buffer_m));
                 const bool in_initial_departure_zone =
-                    (opts.has_origin_heading && prev_cnt <= 3 && base_g <= 28.0f);
+                    in_reroute_runway || (opts.has_origin_heading && prev_cnt <= 3 && base_g <= 28.0f);
                 const double start_in_brg = in_initial_departure_zone ? linkChordBearingDeg(net_, in_cl, in_se) : 0.0;
-                if (in_initial_departure_zone) {
-                    for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
-                        const auto& ed = adj[ei];
-                        if (ed.global_link_id == in_gl) continue;
-                        const auto& cand_cl = net_.link(ed.global_link_id);
-                        if (!(ed.forward_se ? cand_cl.allowSE() : cand_cl.allowES())) continue;
-                        if (!cand_cl.isVehicleAllowed(opts.vehicle, opts.unlock_bigbike_freeway)) continue;
-                        if (net_.isTurnProhibited(in_gl, ed.global_link_id, head_node)) continue;
-                        const double out_brg = linkChordBearingDeg(net_, cand_cl, ed.forward_se);
-                        if (std::abs(signedAngleDeltaDeg(start_in_brg, out_brg)) < 35.0) {
-                            has_straight_continuation = true;
-                            break;
-                        }
-                    }
-                    if (has_straight_continuation && opts.is_reroute && opts.reroute_buffer_m > 1.0 &&
-                        ws.parent_f[st_u] == UINT32_MAX) {
-                        const double rem_start_m =
-                            (in_se ? (1.0 - s_snap->fraction_along_link) : s_snap->fraction_along_link) *
-                            static_cast<double>(in_cl.length_m);
-                        if (rem_start_m < opts.reroute_buffer_m) {
-                            apply_reroute_first_turn_guard = true;
-                        }
-                    }
-                }
+                const bool has_straight_continuation =
+                    in_initial_departure_zone && hasStraightContinuationAt(in_gl, head_node, start_in_brg);
 
                 for (uint32_t ei = nd.adj_begin; ei < nd.adj_end; ++ei) {
                     const auto& ed = adj[ei];
@@ -1023,20 +1057,26 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                         const double out_brg = linkChordBearingDeg(net_, out_cl, ed.forward_se);
                         const double turn_abs = std::abs(signedAngleDeltaDeg(start_in_brg, out_brg));
                         const double vs_origin = angleDiffDeg(opts.origin_heading_deg, out_brg);
-                        if (apply_reroute_first_turn_guard && turn_abs >= 35.0) {
-                            turn_pen += 80.0f;
-                        } else if (has_straight_continuation && prev_cnt <= 2 && turn_abs >= 35.0) {
-                            // Prefer continuing forward along current road over peeling off immediately
-                            turn_pen += opts.is_reroute ? 22.0f : 14.0f;
-                        }
-                        // Heavy deterrence against immediate 1-hop or 2-hop divided-median U-turns right after start/reroute!
-                        if (vs_origin >= 135.0) {
-                            turn_pen += opts.is_reroute ? 150.0f : 95.0f;
+                        if (in_reroute_runway) {
+                            if (vs_origin >= 120.0) {
+                                // Heavy deterrence against U-turns / reversals anywhere inside the reroute runway
+                                turn_pen += 480.0f;
+                            } else if (has_straight_continuation && turn_abs >= 40.0) {
+                                // Keep vehicle flowing straight past immediate side-street turns inside runway
+                                turn_pen += 160.0f;
+                            }
+                        } else {
+                            if (has_straight_continuation && prev_cnt <= 2 && turn_abs >= 35.0) {
+                                turn_pen += opts.is_reroute ? 22.0f : 14.0f;
+                            }
+                            if (vs_origin >= 135.0) {
+                                turn_pen += opts.is_reroute ? 150.0f : 95.0f;
+                            }
                         }
                     }
                     const float cand = base_g + turn_pen + fullStateCost(st_next);
                     if (cand < ws.getGf(st_next)) {
-                        ws.setF(st_next, cand, st_u);
+                        ws.setF(st_next, cand, st_u, cur_dist_f + static_cast<float>(out_cl.length_m));
                         pq_f.push({cand + h_fwd(ed.to_node), st_next});
                         tryUpdateMeet(st_next);
                     }
@@ -1119,7 +1159,8 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     (1.0 - sc.fraction_along_link) *
                     edgeCostSeconds(sc.global_link_id, cl, true, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
                 if (c < ws.getGf(st)) {
-                    ws.setF(st, c, UINT32_MAX);
+                    const float rem_m = static_cast<float>((1.0 - sc.fraction_along_link) * static_cast<double>(cl.length_m));
+                    ws.setF(st, c, UINT32_MAX, rem_m);
                     pq_f.push({c + h_fwd(cl.v_node), st});
                 }
             }
@@ -1129,7 +1170,8 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     sc.fraction_along_link *
                     edgeCostSeconds(sc.global_link_id, cl, false, opts, eval_mmdd, eval_hhmm, eval_wday_bit));
                 if (c < ws.getGf(st)) {
-                    ws.setF(st, c, UINT32_MAX);
+                    const float rem_m = static_cast<float>(sc.fraction_along_link * static_cast<double>(cl.length_m));
+                    ws.setF(st, c, UINT32_MAX, rem_m);
                     pq_f.push({c + h_fwd(cl.u_node), st});
                 }
             }
@@ -1203,7 +1245,7 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                         const float turn_pen = turnTransitionPenaltySec(net_, in_cl, in_se, out_cl, ed.forward_se, opts);
                         const float cand = base_g + turn_pen + fullStateCost(st_next);
                         if (cand < ws.getGf(st_next)) {
-                            ws.setF(st_next, cand, st_u);
+                            ws.setF(st_next, cand, st_u, ws.getDistF(st_u) + static_cast<float>(out_cl.length_m));
                             pq_f.push({cand + h_fwd(ed.to_node), st_next});
                             tryUpdateMeet(st_next);
                         }
@@ -1356,8 +1398,8 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
 
         if (forward_se ? cl.hasTrafficLightSE() : cl.hasTrafficLightES()) {
             res.traffic_light_count++;
-            // New Req #10: Deduplicate wide divided-intersection double traffic-light markers within 25m
-            if (cum_dist_for_tl - last_tl_cum_dist >= 25.0) {
+            // New Req #10 + Bug #133 (v1.0.60): Deduplicate wide divided-intersection double traffic-light markers within 38m
+            if (cum_dist_for_tl - last_tl_cum_dist >= 38.0) {
                 res.traffic_light_vertex_indices.push_back(end_vtx);
                 last_tl_cum_dist = cum_dist_for_tl;
             }
@@ -1408,6 +1450,9 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
     double route_cum_dist = 0.0;
     double last_straight_trap_dist = -1e9;
     uint16_t last_straight_trap_sig = 0u;
+    // Bug #133 (v1.0.60): Track most recent emitted signalized maneuver so a chained ramp/box exit <42m later
+    // across the same intersection never inherits a duplicate `has_traffic_light = true`!
+    double last_signalized_step_dist = -1e9;
 
     for (size_t i = 0; i < n_links; ++i) {
         const uint32_t st = state_seq[i];
@@ -1455,18 +1500,39 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                     prev_bearing = polylineChordBearing(link_polys[i - 1], false, 22.0);
                 }
             }
+            // Bug #132 (v1.0.60): Only peek through genuine intersection-box links (`fac == 11`) or tiny `<= 20m` stubs
+            // that continue roughly along the SAME direction (`< 55°` for `fac == 11`, `< 42°` otherwise) — NEVER peek
+            // across a real `> 20m` road link (e.g. 安興路 41m unnamed connector) or an orthogonal turn (swallowing right/left turns)!
             size_t forward_limit = link_end_vtx[i];
-            if (cl.length_m <= 55u && !cl.isRamp() && !cl.isRoundabout() && i + 1 < n_links &&
-                (cl.rawFacilityCode() == 11u || rname.empty() ||
-                 normalizeRoadBaseName(rname) == normalizeRoadBaseName(cur_rname) || prev_cl.isRoundabout())) {
-                lookthrough_end_idx = i + 1;
-                forward_limit = link_end_vtx[i + 1];
+            const double cl_own_brg = polylineChordBearing(poly, true, 22.0);
+            const bool cl_is_box = (cl.rawFacilityCode() == 11u && cl.length_m <= 55u);
+            const bool cl_is_tiny_stub = (cl.length_m <= 20u &&
+                                          (rname.empty() ||
+                                           normalizeRoadBaseName(rname) == normalizeRoadBaseName(cur_rname) ||
+                                           prev_cl.isRoundabout()));
+            if ((cl_is_box || cl_is_tiny_stub) && !cl.isRamp() && !cl.isRoundabout() && i + 1 < n_links) {
                 const auto& next_cl = net_.link(state_seq[i + 1] >> 1);
-                const std::string next_rname = net_.roadName(next_cl.rname_idx);
-                if (cl.length_m + next_cl.length_m <= 65u && !next_cl.isRamp() && !next_cl.isRoundabout() &&
-                    i + 2 < n_links && (next_cl.rawFacilityCode() == 11u || next_rname.empty())) {
-                    lookthrough_end_idx = i + 2;
-                    forward_limit = link_end_vtx[i + 2];
+                const double next_brg = polylineChordBearing(link_polys[i + 1], true, 22.0);
+                const double max_peek_bend = cl_is_box ? 55.0 : 42.0;
+                const bool next_continues_smoothly =
+                    (cl_own_brg < 0.0 || next_brg < 0.0 || angleDiffDeg(cl_own_brg, next_brg) < max_peek_bend);
+                if (next_continues_smoothly) {
+                    lookthrough_end_idx = i + 1;
+                    forward_limit = link_end_vtx[i + 1];
+                    const std::string next_rname = net_.roadName(next_cl.rname_idx);
+                    const bool next_is_box = (next_cl.rawFacilityCode() == 11u);
+                    const bool next_is_tiny = (next_cl.length_m <= 18u && next_rname.empty());
+                    if (cl.length_m + next_cl.length_m <= 55u && !next_cl.isRamp() && !next_cl.isRoundabout() &&
+                        i + 2 < n_links && (next_is_box || next_is_tiny)) {
+                        const auto& next2_cl = net_.link(state_seq[i + 2] >> 1);
+                        const double next2_brg = polylineChordBearing(link_polys[i + 2], true, 22.0);
+                        const double max_peek_bend2 = next_is_box ? 55.0 : 42.0;
+                        const bool next2_is_tiny_box = (next2_cl.rawFacilityCode() == 11u && next2_cl.length_m <= 15u);
+                        if (next2_is_tiny_box || next_brg < 0.0 || next2_brg < 0.0 || angleDiffDeg(next_brg, next2_brg) < max_peek_bend2) {
+                            lookthrough_end_idx = i + 2;
+                            forward_limit = link_end_vtx[i + 2];
+                        }
+                    }
                 }
             }
             cur_bearing = walkRouteChordBearing(route_twd97, step_vtx_idx, step_vtx_idx, forward_limit, true, 22.0);
@@ -1641,7 +1707,9 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 for (size_t li = i; li <= lookthrough_end_idx && li < n_links; ++li) {
                     const uint32_t lst = state_seq[li];
                     const auto& lcl = net_.link(lst >> 1);
-                    if (lcl.length_m <= 55u || lcl.rawFacilityCode() == 11u) {
+                    // Bug #132 (v1.0.60): Only inherit TL from genuine intersection-box or tiny <=20m stubs,
+                    // never stealing a traffic light 40m down an outgoing road link!
+                    if (lcl.rawFacilityCode() == 11u || lcl.length_m <= 20u) {
                         if (((lst & 1u) == 0) ? lcl.hasTrafficLightSE() : lcl.hasTrafficLightES()) {
                             approach_has_tl = true;
                             break;
@@ -1660,6 +1728,15 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                         }
                     }
                 }
+            }
+            // Bug #133 (v1.0.60): Never double-stamp `has_traffic_light` onto a ramp entry or exit box
+            // located within <42m of an already-emitted signalized turn at the exact same intersection
+            // (e.g. 師大路 × 水源路 Left Turn -> 26m across box -> 師大路入口匝道)!
+            const bool direct_prev_has_tl = (prev_forward_se ? prev_cl.hasTrafficLightSE() : prev_cl.hasTrafficLightES());
+            if (approach_has_tl &&
+                ((cl.isRamp() && (cur_link_start_dist - last_signalized_step_dist) < 42.0) ||
+                 (!direct_prev_has_tl && (cur_link_start_dist - last_signalized_step_dist) < 38.0))) {
+                approach_has_tl = false;
             }
         }
 
@@ -2109,6 +2186,9 @@ RouteResult Router::computeRoute(Wgs84Coord origin, Wgs84Coord destination, cons
                 last_turn_vtx_idx = (consumed_until_idx > i && consumed_until_idx < link_start_vtx.size())
                                         ? link_start_vtx[consumed_until_idx]
                                         : step_vtx_idx;
+                if (approach_has_tl) {
+                    last_signalized_step_dist = cur_link_start_dist;
+                }
             }
             if (!display_rname.empty()) cur_rname = display_rname;
             StepLaneGuidance step_lg{};

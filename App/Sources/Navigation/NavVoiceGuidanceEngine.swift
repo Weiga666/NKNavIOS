@@ -202,9 +202,17 @@ public struct NavVoiceGuidanceEngine: Sendable {
         if dt <= 0.001 {
             return
         }
-        // 3-second exponential moving average: alpha = 1 - exp(-dt / 3.0)
-        let alpha = 1.0 - exp(-dt / 3.0)
+        // Bug #131 (v1.0.60): Asymmetric EMA — fast ramp-up (tau = 1.2s) when accelerating out of stops/turns
+        // so D_pre(v) raises promptly, while calm decay (tau = 3.0s) when decelerating prevents late P2 triggers!
+        let tau = (rawMps > smoothedSpeedMps) ? 1.2 : 3.0
+        let alpha = 1.0 - exp(-dt / tau)
         smoothedSpeedMps = smoothedSpeedMps + alpha * (rawMps - smoothedSpeedMps)
+    }
+
+    /// Bug #133 (v1.0.60): Genuine dual-signal intersections must be two DISTINCT traffic lights (`>= 40m` apart,
+    /// excluding wide divided single intersections) within practical two-light lookahead (`<= 240m`).
+    private static func isValidDualSignalSpacing(_ ctx: NKSignalAheadContext) -> Bool {
+        ctx.spacingBetweenLastTwoLightsMeters >= 40.0 && ctx.spacingBetweenLastTwoLightsMeters <= 240.0
     }
 
     /// Directly sets smoothed speed (useful for deterministic unit tests & instant simulation start).
@@ -434,17 +442,19 @@ public struct NavVoiceGuidanceEngine: Sendable {
                     steps[activeIndex].previewAnnounced = true
                     state = .preManeuver
                     let sigCtx = signalContextForStep(step)
-                    // Req #22 Fix: When exactly 2 signals remain before turn, check inter-light spacing <= 240m;
-                    // if already very close (< 35m) to the 1st light, skip dual-signal wording and use direct signal prompt!
+                    // Req #22 + Bug #133 (v1.0.60): Require genuine two-intersection spacing (`40m..240m`) before
+                    // using dual-signal wording OR switching to direct signal wording when close to 1st light!
+                    let validDualSpacing = Self.isValidDualSignalSpacing(sigCtx)
                     let nearPrevSignal = step.atSignal &&
                         sigCtx.countAhead == 2 &&
-                        sigCtx.spacingBetweenLastTwoLightsMeters <= 240.0 &&
+                        validDualSpacing &&
                         sigCtx.distToFirstLightMeters >= 35.0
                     if nearPrevSignal {
                         steps[activeIndex].dualSignalPreAnnounced = true
                     }
                     let directSignalBecauseTooCloseToFirst = step.atSignal &&
                         sigCtx.countAhead == 2 &&
+                        validDualSpacing &&
                         sigCtx.distToFirstLightMeters < 35.0
                     let tokens: [NKVoiceToken]
                     if directSignalBecauseTooCloseToFirst {
@@ -519,14 +529,17 @@ public struct NavVoiceGuidanceEngine: Sendable {
                         )
                         return NKVoiceGuidanceEmission(priority: .p3Preview, tokens: tokens)
                     } else {
-                        // Bug #121 / Req #95 (v1.0.49 — Option A): Dense traffic-light anti-early-turn guard!
-                        // When consecutive signals are closer than D_pre(v) (e.g. 3 signals 50m apart), never prematurely
-                        // say "在紅綠燈左轉" BEFORE clearing the intervening traffic light!
+                        // Bug #121 / Req #95 / Bug #133 (v1.0.60): Dense traffic-light anti-early-turn guard!
+                        // When consecutive DISTINCT signals (`spacing >= 40m`) are closer than D_pre(v), never prematurely
+                        // say "在紅綠燈左轉" BEFORE clearing the intervening traffic light — while a single wide divided
+                        // intersection (`spacing < 40m`) or distant prior light (`spacing > 240m`) NEVER emits false dual-signal!
                         if step.atSignal && rem > 22.0 {
                             let sigCtx = signalContextForStep(step)
-                            if sigCtx.countAhead >= 2 {
+                            if sigCtx.countAhead >= 2 &&
+                               !(sigCtx.countAhead == 2 && sigCtx.spacingBetweenLastTwoLightsMeters < 40.0) {
                                 if sigCtx.countAhead == 2 &&
                                    !steps[activeIndex].dualSignalPreAnnounced &&
+                                   Self.isValidDualSignalSpacing(sigCtx) &&
                                    sigCtx.distToFirstLightMeters >= 20.0 {
                                     // P3 didn't use dual-signal wording (e.g. 3 lights were ahead at 300m) ->
                                     // emit clear "過下個紅綠燈後，在第二個紅綠燈..." at P2 and finish!
@@ -686,7 +699,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
             let sigCtx = signalContextForStep(step)
             if step.atSignal &&
                sigCtx.countAhead == 2 &&
-               sigCtx.spacingBetweenLastTwoLightsMeters <= 240.0 &&
+               Self.isValidDualSignalSpacing(sigCtx) &&
                sigCtx.distToFirstLightMeters >= 20.0 {
                 steps[activeIndex].dualSignalPreAnnounced = true
                 let tokens = Self.buildPreviewAnnouncement(
@@ -719,7 +732,7 @@ public struct NavVoiceGuidanceEngine: Sendable {
             let sigCtx = signalContextForStep(step)
             let nearPrevSignal = step.atSignal &&
                 sigCtx.countAhead == 2 &&
-                sigCtx.spacingBetweenLastTwoLightsMeters <= 240.0 &&
+                Self.isValidDualSignalSpacing(sigCtx) &&
                 sigCtx.distToFirstLightMeters >= 35.0
             if nearPrevSignal {
                 steps[activeIndex].dualSignalPreAnnounced = true

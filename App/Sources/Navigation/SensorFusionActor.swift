@@ -17,6 +17,8 @@ public struct NKFusedTelemetrySample: Sendable {
     public let hasReliableMovementHeading: Bool
     public let isDeadReckoningInTunnel: Bool
     public let inferredLayerLock: NKRoadLayerLock
+    /// Bug #131 (v1.0.60): True for 4 Hz intra-second surface forward-prediction ticks between 1 Hz GNSS fixes.
+    public let isPredictedSubTick: Bool
 
     public init(
         timestamp: TimeInterval,
@@ -28,7 +30,8 @@ public struct NKFusedTelemetrySample: Sendable {
         headingDegrees: Double,
         hasReliableMovementHeading: Bool,
         isDeadReckoningInTunnel: Bool,
-        inferredLayerLock: NKRoadLayerLock
+        inferredLayerLock: NKRoadLayerLock,
+        isPredictedSubTick: Bool = false
     ) {
         self.timestamp = timestamp
         self.coordinate = coordinate
@@ -40,6 +43,7 @@ public struct NKFusedTelemetrySample: Sendable {
         self.hasReliableMovementHeading = hasReliableMovementHeading
         self.isDeadReckoningInTunnel = isDeadReckoningInTunnel
         self.inferredLayerLock = inferredLayerLock
+        self.isPredictedSubTick = isPredictedSubTick
     }
 }
 
@@ -130,9 +134,12 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
     private var lastParallelOverlapTimestamp: TimeInterval = 0
     private var hmmLockedOnElevated: Bool = false
 
-    // Extended Kalman Filter (EKF) state for Tunnel Dead Reckoning
+    // Extended Kalman Filter (EKF) state for Tunnel Dead Reckoning & 4 Hz Surface Forward Prediction (Bug #131)
     private var lastValidAltitudeMeters: Double = 0.0
     private var lastGPSTimestamp: TimeInterval = 0
+    private var lastSurfaceEmitTimestamp: TimeInterval = 0
+    private var lastTunnelStepTimestamp: TimeInterval = 0
+    private var lastCourseWasReliable: Bool = false
     private var ekfLat: Double = 25.033964
     private var ekfLon: Double = 121.564468
     private var ekfSpeedMps: Double = 0.0
@@ -315,7 +322,9 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         guard deadReckoningTask == nil else { return }
         deadReckoningTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
+                // Bug #131 (v1.0.60): 4 Hz (250ms) watchdog drives smooth intra-second surface prediction
+                // while moving and timely voice trigger evaluation without 1-second GNSS quantization lag!
+                try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled else { break }
                 self?.stepDeadReckoningAndSpeedDecay()
             }
@@ -435,7 +444,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         let speedAccuracy = loc.speedAccuracy
         let course = loc.course
         let courseAccuracy = loc.courseAccuracy
-        let timestamp = Date().timeIntervalSince1970
+        let now = Date().timeIntervalSince1970
+        let fixAgeSeconds = max(0.0, min(0.95, now - loc.timestamp.timeIntervalSince1970))
 
         Task { @MainActor [weak self] in
             self?.ingestExtractedLocation(
@@ -446,7 +456,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
                 speedAccuracy: speedAccuracy,
                 course: course,
                 courseAccuracy: courseAccuracy,
-                timestamp: timestamp
+                timestamp: now,
+                fixAgeSeconds: fixAgeSeconds
             )
         }
     }
@@ -459,7 +470,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         speedAccuracy: Double,
         course: Double,
         courseAccuracy: Double,
-        timestamp: TimeInterval
+        timestamp: TimeInterval,
+        fixAgeSeconds: TimeInterval
     ) {
         if currentRoadIsTunnel && horizontalAccuracy > 28.0 {
             // Bug #40 Fix: Even if tunnel GPS position accuracy degrades (>28m), still trust valid Doppler speed
@@ -518,8 +530,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
 
         lastValidAltitudeMeters = altitude
         lastGPSTimestamp = timestamp
-        ekfLat = coordinate.latitude
-        ekfLon = coordinate.longitude
+        lastSurfaceEmitTimestamp = timestamp
+        lastTunnelStepTimestamp = timestamp
 
         // v1.0.21 Thermal Fix: Dynamically power down magnetometer while moving >= 2.0 m/s (7.2 km/h)
         // since GPS Doppler course is authoritative; re-enable only when slowing below 1.2 m/s!
@@ -531,6 +543,7 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
 
         // DEF-05 Fix: Reject noisy GPS Doppler course below 1.5 m/s (5.4 km/h) so 3D camera never spins at red lights!
         let reliableCourse = (ekfSpeedMps >= 1.5) && (course >= 0) && (courseAccuracy < 0 || courseAccuracy <= 35.0)
+        lastCourseWasReliable = reliableCourse
         if reliableCourse {
             ekfHeadingDeg = course
         } else if ekfSpeedMps < 0.8, let compass = latestCompassHeadingDeg {
@@ -540,10 +553,27 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
             }
         }
 
+        // Bug #131 (v1.0.60): Compensate actual CoreLocation `loc.timestamp` delivery age on moving fixes
+        // so the vehicle puck and guidance triggers start from present-time position instead of stale fix time!
+        var compensatedCoord = coordinate
+        if !currentRoadIsTunnel && reliableCourse && ekfSpeedMps >= 1.8 &&
+           horizontalAccuracy <= 25.0 && fixAgeSeconds >= 0.03 {
+            let leadMeters = min(22.0, ekfSpeedMps * fixAgeSeconds)
+            let hdgRad = ekfHeadingDeg * (.pi / 180.0)
+            let metersPerDegLat = 111_132.0
+            let metersPerDegLon = max(10_000.0, 111_320.0 * cos(coordinate.latitude * .pi / 180.0))
+            compensatedCoord = CLLocationCoordinate2D(
+                latitude: coordinate.latitude + (leadMeters * cos(hdgRad)) / metersPerDegLat,
+                longitude: coordinate.longitude + (leadMeters * sin(hdgRad)) / metersPerDegLon
+            )
+        }
+        ekfLat = compensatedCoord.latitude
+        ekfLon = compensatedCoord.longitude
+
         let metrics = currentMotionMetrics()
         let sample = NKFusedTelemetrySample(
             timestamp: timestamp,
-            coordinate: coordinate,
+            coordinate: compensatedCoord,
             altitudeMeters: altitude,
             relativeClimb8sMeters: metrics.climbDelta8s,
             deltaPitchDegrees: metrics.deltaPitch,
@@ -551,21 +581,54 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
             headingDegrees: ekfHeadingDeg,
             hasReliableMovementHeading: reliableCourse,
             isDeadReckoningInTunnel: false,
-            inferredLayerLock: inferEffectiveLayerLock(climbDelta8s: metrics.climbDelta8s, deltaPitch: metrics.deltaPitch)
+            inferredLayerLock: inferEffectiveLayerLock(climbDelta8s: metrics.climbDelta8s, deltaPitch: metrics.deltaPitch),
+            isPredictedSubTick: false
         )
         onTelemetryUpdate?(sample)
     }
 
-    /// Bug #12 Fix:
-    /// 1. Tunnel EKF dead-reckoning is STRICTLY gated on `currentRoadIsTunnel == true` (NEVER triggers at surface red lights!).
-    /// 2. On surface roads, if no fresh GPS fix arrives for >= 1.8s (e.g. stationary stop), speed decays rapidly to 0 km/h
-    ///    WITHOUT drifting the vehicle position!
+    /// Bug #12 + Bug #131 (v1.0.60):
+    /// 1. On surface roads while moving (`>= 2.0 m/s`) between 1 Hz GNSS fixes (`0.22s..1.05s`), emits smooth
+    ///    4 Hz bounded forward-prediction sub-ticks (`isPredictedSubTick = true`) eliminating 1-second lag!
+    /// 2. On surface roads with GPS silence >= 1.8s (stopped), speed decays rapidly to 0 km/h WITHOUT drifting position.
+    /// 3. Tunnel EKF dead-reckoning remains STRICTLY gated on `currentRoadIsTunnel == true`.
     private func stepDeadReckoningAndSpeedDecay() {
         let now = Date().timeIntervalSince1970
         guard lastGPSTimestamp > 0 else { return }
         let silenceSec = now - lastGPSTimestamp
 
         if !currentRoadIsTunnel {
+            if silenceSec >= 0.22 && silenceSec <= 1.05 && ekfSpeedMps >= 2.0 && lastCourseWasReliable {
+                let dt = max(0.05, min(0.30, now - lastSurfaceEmitTimestamp))
+                lastSurfaceEmitTimestamp = now
+                let metrics = currentMotionMetrics()
+                if Swift.abs(metrics.yawRate) >= 3.0 && Swift.abs(metrics.yawRate) <= 65.0 {
+                    ekfHeadingDeg = fmod(ekfHeadingDeg + metrics.yawRate * dt + 360.0, 360.0)
+                }
+                let stepMeters = ekfSpeedMps * dt
+                let hdgRad = ekfHeadingDeg * (.pi / 180.0)
+                let metersPerDegLat = 111_132.0
+                let metersPerDegLon = max(10_000.0, 111_320.0 * cos(ekfLat * .pi / 180.0))
+                ekfLat += (stepMeters * cos(hdgRad)) / metersPerDegLat
+                ekfLon += (stepMeters * sin(hdgRad)) / metersPerDegLon
+
+                let sample = NKFusedTelemetrySample(
+                    timestamp: now,
+                    coordinate: CLLocationCoordinate2D(latitude: ekfLat, longitude: ekfLon),
+                    altitudeMeters: lastValidAltitudeMeters,
+                    relativeClimb8sMeters: metrics.climbDelta8s,
+                    deltaPitchDegrees: metrics.deltaPitch,
+                    speedKmh: ekfSpeedMps * 3.6,
+                    headingDegrees: ekfHeadingDeg,
+                    hasReliableMovementHeading: true,
+                    isDeadReckoningInTunnel: false,
+                    inferredLayerLock: inferEffectiveLayerLock(climbDelta8s: metrics.climbDelta8s, deltaPitch: metrics.deltaPitch),
+                    isPredictedSubTick: true
+                )
+                onTelemetryUpdate?(sample)
+                return
+            }
+
             if silenceSec >= 1.8 && ekfSpeedMps > 0.0 {
                 ekfSpeedMps = silenceSec >= 3.0 ? 0.0 : (ekfSpeedMps * 0.4)
                 if ekfSpeedMps < 0.7 { ekfSpeedMps = 0.0 }
@@ -580,7 +643,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
                     headingDegrees: ekfHeadingDeg,
                     hasReliableMovementHeading: false,
                     isDeadReckoningInTunnel: false,
-                    inferredLayerLock: inferEffectiveLayerLock(climbDelta8s: metrics.climbDelta8s, deltaPitch: metrics.deltaPitch)
+                    inferredLayerLock: inferEffectiveLayerLock(climbDelta8s: metrics.climbDelta8s, deltaPitch: metrics.deltaPitch),
+                    isPredictedSubTick: false
                 )
                 onTelemetryUpdate?(sample)
             }
@@ -601,7 +665,8 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         if tunnelEntrySpeedMps == nil {
             tunnelEntrySpeedMps = anchorSpeed
         }
-        let dt = 0.5
+        let dt = (lastTunnelStepTimestamp > 0) ? max(0.15, min(0.60, now - lastTunnelStepTimestamp)) : 0.25
+        lastTunnelStepTimestamp = now
         let dampedAccel = max(-1.2, min(1.2, metrics.horizAccel * 0.15))
         let integrated = ekfSpeedMps + dampedAccel * dt
         let reverted = integrated + (anchorSpeed - integrated) * 0.12

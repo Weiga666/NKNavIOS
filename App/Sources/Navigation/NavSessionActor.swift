@@ -1005,15 +1005,17 @@ public final class NavSessionController {
                         samePendingCorridor = false
                     }
                     if samePendingCorridor {
-                        pendingSwitchCount += 1
-                    } else {
+                        if !sample.isPredictedSubTick {
+                            pendingSwitchCount += 1
+                        }
+                    } else if !sample.isPredictedSubTick {
                         pendingSwitchLinkID = candidate.globalLinkID
                         pendingSwitchCount = 1
                     }
                     let switchThreshold: Int = disconnectedLayerOrRampJump
                         ? (barometerMatchesCandidateLayer ? 2 : 5)
                         : (pullingOffRouteBackToRoute ? 4 : ((driveMode == .activeNavigation) ? 2 : 3))
-                    if pendingSwitchCount >= switchThreshold {
+                    if !sample.isPredictedSubTick && pendingSwitchCount >= switchThreshold {
                         pendingSwitchLinkID = nil
                         pendingSwitchCount = 0
                         effectiveSnap = candidate
@@ -1032,8 +1034,9 @@ public final class NavSessionController {
                 travelHeadingFallback: effectiveHeadingHint,
                 sampleTimestamp: sample.timestamp
             )
-            // Item #5 Refinement: Keep parallel-lane availability lightly refreshed when switching links or every 2.5s
-            if lastParallelOptionsLinkID != snap.globalLinkID || (sample.timestamp - lastParallelOptionsRefreshTimestamp) >= 2.5 {
+            // Item #5 Refinement: Keep parallel-lane availability lightly refreshed on real GPS fixes (not 4 Hz sub-ticks)
+            if !sample.isPredictedSubTick &&
+               (lastParallelOptionsLinkID != snap.globalLinkID || (sample.timestamp - lastParallelOptionsRefreshTimestamp) >= 2.5) {
                 lastParallelOptionsLinkID = snap.globalLinkID
                 lastParallelOptionsRefreshTimestamp = sample.timestamp
                 availableParallelRoadOptions = await routingClient.parallelRoadOptions(
@@ -1363,7 +1366,7 @@ public final class NavSessionController {
         }
 
         var gateEvents: [NKVirtualGateEvent] = []
-        if let prev = previousSample, driveMode != .idle {
+        if !sample.isPredictedSubTick, let prev = previousSample, driveMode != .idle {
             gateEvents = await routingClient.evaluateVirtualGate(
                 from: prev.coordinate,
                 prevTime: prev.timestamp,
@@ -1417,7 +1420,9 @@ public final class NavSessionController {
         }()
         audioManager.setContinuousOverspeedAlarm(active: fixedCamOverspeedBeep || sectionEndOverspeedBeep)
 
-        previousSample = sample
+        if !sample.isPredictedSubTick {
+            previousSample = sample
+        }
 
         // Update Dynamic Island & Lock Screen Live Activity in Cruise Radar mode only when moving or alerting!
         if driveMode == .cruiseRadar &&
@@ -1489,7 +1494,7 @@ public final class NavSessionController {
             remainingDistanceMeters <= NavVoiceGuidanceEngine.arrivalTriggerRadiusMeters + 8.0
         )
 
-        if !isSimulating && !isInTunnel && !nearFinalDestination && sample.speedKmh > 3.5 && isClearlyOffRoute {
+        if !sample.isPredictedSubTick && !isSimulating && !isInTunnel && !nearFinalDestination && sample.speedKmh > 3.5 && isClearlyOffRoute {
             consecutiveOffRouteSamples += 1
             if consecutiveOffRouteSamples >= requiredOffRouteSamples &&
                !isRerouting &&
@@ -1516,9 +1521,9 @@ public final class NavSessionController {
                         reroutePrefs.startLayer = .surfaceOnly
                     }
                 }
-                // Req #85 (v1.0.42): Generous forward continuation runway (75m urban / 4.5s travel distance)
-                // so reroute flows smoothly forward along the new road instead of demanding immediate U-turns!
-                let rerouteBufferM = max(75.0, (currentSpeedKmh / 3.6) * 4.5)
+                // Req #85 + Bug #134 (v1.0.60): Generous forward continuation runway (110m urban / 5.5s travel distance)
+                // paired with multi-hop A* & meet-boundary runway enforcement so reroute NEVER demands immediate U-turns!
+                let rerouteBufferM = max(110.0, (currentSpeedKmh / 3.6) * 5.5)
                 let rerouteHeading = effectiveHeadingHint ?? currentHeading
                 if let rerouted = await computeMultiLegRoute(
                     from: currentCoordinate,
@@ -1539,7 +1544,7 @@ public final class NavSessionController {
                 isRerouting = false
                 return
             }
-        } else {
+        } else if !sample.isPredictedSubTick {
             consecutiveOffRouteSamples = 0
         }
 
@@ -1622,12 +1627,16 @@ public final class NavSessionController {
         } else {
             rawDistToTurn = Self.planarApproxDistanceMeters(currentCoordinate, step.coordinate)
         }
-        // Bug #19 Fix: Compensate for urban intersection stop-line (~14m) + GPS filter lag (~0.85s) so HUD & voice never read high!
+        // Bug #19 + Bug #131 (v1.0.60): Separate razor-accurate HUD stop-line distance (0.55s residual GNSS filter lag,
+        // since telemetry is already fix-age + 4 Hz compensated) from voice trigger lead time (adding BT anti-clipping
+        // wake silence + audio pipeline prep so important turn prompts finish speaking BEFORE the intersection!).
         let speedMps = max(0.0, currentSpeedKmh / 3.6)
         let isHighwayStep = (step.roadFRC <= 1)
         let stopLineOffset: Double = (isHighwayStep || step.maneuver == .arrive) ? 0.0 : 14.0
-        let gpsLagPredictM: Double = (currentSpeedKmh >= 10.0 && !isSimulating) ? (speedMps * 0.85) : 0.0
-        let distToStopLine = max(0.0, rawDistToTurn - stopLineOffset - gpsLagPredictM)
+        let hudLagPredictM: Double = (currentSpeedKmh >= 10.0 && !isSimulating) ? (speedMps * 0.55) : 0.0
+        let voiceLeadSec: Double = min(1.85, max(1.10, 1.15 + Double(audioManager.bluetoothLeadInSilenceMs) / 1000.0))
+        let voiceLagPredictM: Double = (currentSpeedKmh >= 10.0 && !isSimulating) ? (speedMps * voiceLeadSec) : 0.0
+        let distToStopLine = max(0.0, rawDistToTurn - stopLineOffset - hudLagPredictM)
         distanceToNextManeuverMeters = distToStopLine
 
         // Spec-Compliant Navigation Voice State Machine (`INIT_CHECK -> PREVIEW -> PRE_MANEUVER -> WAIT_COMPLETE -> POST_MANEUVER -> ARRIVED`)
@@ -1642,7 +1651,8 @@ public final class NavSessionController {
                     rawRem = Self.planarApproxDistanceMeters(currentCoordinate, route.steps[min(vStep.routeStepIndex, route.steps.count - 1)].coordinate)
                 }
                 let vStopOffset: Double = (vStep.roadFRC <= 1 || vStep.isDestination) ? 0.0 : 14.0
-                return max(0.0, rawRem - vStopOffset - gpsLagPredictM)
+                let lagComp: Double = vStep.isDestination ? hudLagPredictM : voiceLagPredictM
+                return max(0.0, rawRem - vStopOffset - lagComp)
             },
             currentRouteStepIndex: currentStepIndex,
             signalContextForStep: { vStep in
@@ -1838,8 +1848,34 @@ public final class NavSessionController {
             }
         }
 
-        let lights = route.trafficLightVertexIndices.filter { vIdx in
-            vIdx > currentSegIndex && vIdx <= vStep.polylineVertexIndex + 1
+        // Bug #133 (v1.0.60): Only accept `polylineVertexIndex + 1` if it sits within <=15m of the turn vertex
+        // AND deduplicate/cluster any consecutive TLs within <38m into ONE physical divided intersection!
+        let rawLights = route.trafficLightVertexIndices.filter { vIdx in
+            guard vIdx > currentSegIndex else { return false }
+            if vIdx <= vStep.polylineVertexIndex { return true }
+            if vIdx == vStep.polylineVertexIndex + 1,
+               vIdx < cumulativeRemainingMeters.count,
+               targetVtx < cumulativeRemainingMeters.count {
+                let pastTurnM = max(0.0, targetCumRem - cumulativeRemainingMeters[vIdx])
+                return pastTurnM <= 15.0
+            }
+            return false
+        }
+        var lights: [Int] = []
+        lights.reserveCapacity(rawLights.count)
+        for vIdx in rawLights {
+            let clamped = min(vIdx, maxIdx)
+            if let prev = lights.last {
+                let prevClamped = min(prev, maxIdx)
+                let gapM = (prevClamped < cumulativeRemainingMeters.count && clamped < cumulativeRemainingMeters.count)
+                    ? abs(cumulativeRemainingMeters[prevClamped] - cumulativeRemainingMeters[clamped])
+                    : 9999.0
+                if gapM < 38.0 {
+                    // Same physical wide/divided intersection — keep the stop-line (earlier) marker
+                    continue
+                }
+            }
+            lights.append(vIdx)
         }
         guard !lights.isEmpty else {
             return NKSignalAheadContext(

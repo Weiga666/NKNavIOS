@@ -933,4 +933,66 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(mediaActiveNav, .voicePrompt)
         XCTAssertEqual(mediaAlways, .default)
     }
+
+    /// Bug #131 & Bug #133 (v1.0.60):
+    /// 1. Asymmetric speed EMA ramps up faster on acceleration (`tau = 1.2s`) than deceleration (`tau = 3.0s`).
+    /// 2. Wide single divided intersection (`spacing < 40m`) or distant prior signal (`spacing > 240m`) MUST NEVER
+    ///    emit false dual-signal wording ("過下個紅綠燈後，在第二個紅綠燈左轉") or prematurely fire bare P2 at P3 distance!
+    func testV1060AsymmetricSpeedEMAAndSingleIntersectionNoFalseDualSignal() {
+        // 1. Asymmetric EMA: accelerating from 0 -> 54 km/h (15 m/s) for 1.5s rises much faster than braking 54 -> 0 km/h
+        var accelEng = NavVoiceGuidanceEngine()
+        accelEng.setSmoothedSpeedKmh(0.0)
+        accelEng.updateSmoothedSpeed(speedKmh: 0.0, timestamp: 0.0)
+        accelEng.updateSmoothedSpeed(speedKmh: 54.0, timestamp: 1.5)
+
+        var decelEng = NavVoiceGuidanceEngine()
+        decelEng.setSmoothedSpeedKmh(54.0)
+        decelEng.updateSmoothedSpeed(speedKmh: 54.0, timestamp: 0.0)
+        decelEng.updateSmoothedSpeed(speedKmh: 0.0, timestamp: 1.5)
+
+        let accelProgress = accelEng.smoothedSpeedMps / 15.0
+        let decelProgress = (15.0 - decelEng.smoothedSpeedMps) / 15.0
+        XCTAssertGreaterThan(accelProgress, 0.65, "Acceleration EMA (tau=1.2s) should ramp up quickly")
+        XCTAssertLessThan(decelProgress, 0.45, "Deceleration EMA (tau=3.0s) should decay calmly")
+
+        // 2. Single wide divided intersection (two TL vertices 26m apart, e.g. 師大路 × 水源路):
+        //    Must NOT speak dual-signal in P3 OR P2, and must NOT stall P2 waiting for a second light!
+        do {
+            let target = makeStep(routeIdx: 1, distFromPrev: 500, atSignal: true, actionSlot: 900002, actionText: "左轉")
+            var eng = NavVoiceGuidanceEngine()
+            eng.reset(steps: [target], initialSpeedKmh: 40.0)
+            _ = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 500 }, currentRouteStepIndex: 1) { _ in
+                NKSignalAheadContext(countAhead: 2, distToFirstLightMeters: 474, spacingBetweenLastTwoLightsMeters: 26)
+            }
+            let p3 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 295 }, currentRouteStepIndex: 1) { _ in
+                NKSignalAheadContext(countAhead: 2, distToFirstLightMeters: 269, spacingBetweenLastTwoLightsMeters: 26)
+            }
+            XCTAssertEqual(p3?.priority, .p3Preview)
+            XCTAssertEqual(p3?.renderedDefaultText, "300 公尺後，在紅綠燈左轉")
+
+            let p2 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 72 }, currentRouteStepIndex: 1) { _ in
+                NKSignalAheadContext(countAhead: 2, distToFirstLightMeters: 46, spacingBetweenLastTwoLightsMeters: 26)
+            }
+            XCTAssertEqual(p2?.priority, .p2PreManeuver)
+            XCTAssertEqual(p2?.renderedDefaultText, "在紅綠燈左轉")
+            XCTAssertEqual(eng.state, .waitComplete)
+        }
+
+        // 3. Distant prior signal (317m apart, e.g. 師大路 × 汀州路 -> 師大路 × 水源路) while passing within <35m of 1st light:
+        //    P3 at 340m must still give distance preview ("350 公尺後，在紅綠燈左轉"), NEVER bare "在紅綠燈左轉" 340m early!
+        do {
+            let target = makeStep(routeIdx: 1, distFromPrev: 600, atSignal: true, actionSlot: 900002, actionText: "左轉")
+            var eng = NavVoiceGuidanceEngine()
+            eng.reset(steps: [target], initialSpeedKmh: 60.0) // D_preview ≈ 366.7m
+            _ = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 600 }, currentRouteStepIndex: 1) { _ in
+                NKSignalAheadContext(countAhead: 2, distToFirstLightMeters: 283, spacingBetweenLastTwoLightsMeters: 317)
+            }
+            let p3 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 340 }, currentRouteStepIndex: 1) { _ in
+                NKSignalAheadContext(countAhead: 2, distToFirstLightMeters: 23, spacingBetweenLastTwoLightsMeters: 317)
+            }
+            XCTAssertEqual(p3?.priority, .p3Preview)
+            XCTAssertNotEqual(p3?.renderedDefaultText, "在紅綠燈左轉")
+            XCTAssertFalse(p3?.renderedDefaultText.contains("第二個紅綠燈") ?? true)
+        }
+    }
 }

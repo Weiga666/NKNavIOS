@@ -669,8 +669,11 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
             let minPosDelta = (speedKmh < 1.5) ? 0.35 : 0.12
             let minHdgDelta = (speedKmh < 1.5) ? 1.0 : 0.45
             if targetDeltaM >= minPosDelta || headingDeltaDeg >= minHdgDelta || zoomDeltaM > 28.0 {
-                let elapsed = (lastTargetUpdateTime > 0) ? (now - lastTargetUpdateTime) : 0.95
-                interpDuration = min(1.08, max(0.11, elapsed * 1.05))
+                let elapsed = (lastTargetUpdateTime > 0) ? (now - lastTargetUpdateTime) : 0.28
+                // Bug #131 (v1.0.60): Tight responsive puck tracking (0.08–0.32s) paired with 4 Hz predicted telemetry
+                // eliminates the 1+ second trailing lag while remaining silky-smooth at 60/120 Hz!
+                let baseDur = min(0.32, max(0.08, elapsed * 0.88))
+                interpDuration = (targetDeltaM > 35.0) ? min(baseDur, 0.22) : baseDur
                 startCoordinate = displayedCoordinate
                 targetCoordinate = coordinate
                 startHeading = displayedHeading
@@ -793,7 +796,8 @@ private struct NKMapLibreRepresentable: UIViewRepresentable {
                 longitude: startCoordinate.longitude + (targetCoordinate.longitude - startCoordinate.longitude) * t
             )
             let dHdg = Self.shortestAngleDelta(from: startHeading, to: targetHeading)
-            displayedHeading = fmod(startHeading + dHdg * t + 360.0, 360.0)
+            let tHdg = min(1.0, t * 1.15)
+            displayedHeading = fmod(startHeading + dHdg * tHdg + 360.0, 360.0)
 
             // v1.0.21 Thermal Fix: Only mutate puck GeoJSON when position/heading actually changed!
             let puckMoved = !CLLocationCoordinate2DIsValid(lastRenderedPuckCoord) ||
