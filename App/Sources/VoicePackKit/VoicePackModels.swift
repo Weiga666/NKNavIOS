@@ -5,6 +5,9 @@ import CryptoKit
 #if canImport(AVFAudio)
 import AVFAudio
 #endif
+#if canImport(CallKit)
+import CallKit
+#endif
 import Observation
 import NKMapCoreSwift
 #if canImport(ZIPFoundation)
@@ -182,43 +185,110 @@ private struct NKPendingUtterance {
     let isProtected: Bool
 }
 
-/// Bug #50, #124, #129 & Req #107 (v1.0.57): Configurable background music behavior during navigation voice prompts.
-/// Default `.exclusiveLoud` ("切回導航音量") takes exclusive `VoicePrompt` focus at the exact instant of speaking so
-/// iOS switches the hardware output to the user's remembered independent Navigation Volume even while music is playing,
-/// then releases 220ms after finishing (`.notifyOthersOnDeactivation`) to auto-resume music at its original volume!
-public enum NKNavigationMusicMixMode: String, CaseIterable, Codable, Sendable, Identifiable {
-    case exclusiveLoud = "獨佔最大音量（不混音）"
-    case duckMusic = "壓低音樂音量"
-    case pauseSpokenAudio = "暫停音樂／節目"
-    case mixWithMusic = "與音樂同時播放"
+/// Req #108 (v1.0.59): Resolved iOS `AVAudioSession` tuple following NaviKingTM iOS v3.5.162 (`NKNavikingApplication`).
+public struct NKNaviKingAudioSessionConfig: Equatable {
+    public let category: AVAudioSession.Category
+    public let mode: AVAudioSession.Mode
+    public let options: AVAudioSession.CategoryOptions
 
-    public var id: String { rawValue }
-
-    public var descriptionText: String {
-        switch self {
-        case .exclusiveLoud:
-            return "播報瞬間暫停音樂並切回獨立導航音量，播完自動恢復背景音樂（預設）"
-        case .duckMusic:
-            return "播報時暫時壓低背景音樂音量混音播放，不中斷音樂"
-        case .pauseSpokenAudio:
-            return "播報時暫停 Podcast 或有聲書，音樂壓低混音"
-        case .mixWithMusic:
-            return "維持音樂原本音量不降音同時混音播放"
-        }
+    public init(
+        category: AVAudioSession.Category,
+        mode: AVAudioSession.Mode,
+        options: AVAudioSession.CategoryOptions
+    ) {
+        self.category = category
+        self.mode = mode
+        self.options = options
     }
 }
 
-/// Req #98, #105, #106 & #107 (v1.0.57): Audio output channel mode for navigation voice prompts.
-/// - `voicePrompt` (default, verified on iOS 26 & matches NaviKing): `.playback` + `.voicePrompt`
-///   -> uses iOS's genuine independent `VoicePrompt` hardware volume with full hi-fi stereo A2DP & CarPlay support!
-/// - `independentVoice`: `.playAndRecord` + `.voiceChat` + `[.defaultToSpeaker, .allowBluetooth]` (Bluetooth HFP call bus)
-/// - `mediaChannel`: `.playback` + `.default` (standard Media channel for car head units that mute `.voicePrompt`)
-public enum NKVoiceOutputChannel: String, CaseIterable, Codable, Sendable, Identifiable {
-    case voicePrompt = "voicePrompt"
-    case independentVoice = "independentVoice"
-    case mediaChannel = "mediaChannel"
+/// Req #108 (v1.0.59): Pure, deterministic NaviKingTM iOS v3.5.162 audio session resolution policy.
+/// Mirrors `-[NKNavikingApplication resolvedAVAudioSessionMode]`,
+/// `-[NKNavikingApplication resolvedAVAudioSessionCategoryOptionsAllowingDuckOthers:]`,
+/// `-[NKNavikingApplication isBluetoothAudioConnected]`, and
+/// `-[NKNavikingApplication setAudioSessionActive:allowDuckOthers:]`.
+public enum NKNaviKingAudioSessionPolicy {
+    public static func isBluetoothAudioConnected(portTypes: [AVAudioSession.Port]) -> Bool {
+        portTypes.contains { port in
+            port == .bluetoothLE || port == .bluetoothA2DP || port == .bluetoothHFP
+        }
+    }
 
-    public var id: String { rawValue }
+    public static func isCarPlayAudioConnected(portTypes: [AVAudioSession.Port]) -> Bool {
+        portTypes.contains(.carAudio)
+    }
+
+    public static func resolveMode(
+        useMediaSessionForPrompts: Bool,
+        useMediaSessionOnlyOnFreeDrive: Bool,
+        isNavigatingOrSimulating: Bool,
+        hasPhoneCall: Bool,
+        supportsVoicePrompt: Bool
+    ) -> AVAudioSession.Mode {
+        let effectiveUseMedia = useMediaSessionForPrompts && !(useMediaSessionOnlyOnFreeDrive && isNavigatingOrSimulating)
+        let forceDefault = hasPhoneCall || effectiveUseMedia
+        return (supportsVoicePrompt && !forceDefault) ? .voicePrompt : .default
+    }
+
+    public static func resolveCategoryOptions(
+        allowDuckOthers: Bool,
+        duckOtherApps: Bool,
+        interruptSpokenAudio: Bool,
+        isCarPlayConnected: Bool
+    ) -> AVAudioSession.CategoryOptions {
+        var opts: AVAudioSession.CategoryOptions
+        if !allowDuckOthers {
+            opts = [.mixWithOthers]
+        } else if duckOtherApps || isCarPlayConnected {
+            opts = [.duckOthers]
+        } else {
+            opts = [.mixWithOthers]
+        }
+        if interruptSpokenAudio {
+            opts.formUnion([.interruptSpokenAudioAndMixWithOthers, .mixWithOthers])
+        }
+        return opts
+    }
+
+    public static func resolveSessionConfig(
+        allowDuckOthers: Bool,
+        duckOtherApps: Bool,
+        interruptSpokenAudio: Bool,
+        promptPlayAsPhoneCallOnBluetooth: Bool,
+        useMediaSessionForPrompts: Bool,
+        useMediaSessionOnlyOnFreeDrive: Bool,
+        isNavigatingOrSimulating: Bool,
+        hasPhoneCall: Bool,
+        isBluetoothConnected: Bool,
+        isCarPlayConnected: Bool,
+        supportsVoicePrompt: Bool
+    ) -> NKNaviKingAudioSessionConfig {
+        let opts = resolveCategoryOptions(
+            allowDuckOthers: allowDuckOthers,
+            duckOtherApps: duckOtherApps,
+            interruptSpokenAudio: interruptSpokenAudio,
+            isCarPlayConnected: isCarPlayConnected
+        )
+        if promptPlayAsPhoneCallOnBluetooth && isBluetoothConnected {
+            return NKNaviKingAudioSessionConfig(
+                category: .playAndRecord,
+                mode: .voiceChat,
+                options: opts.union([.allowBluetooth])
+            )
+        }
+        let mode = resolveMode(
+            useMediaSessionForPrompts: useMediaSessionForPrompts,
+            useMediaSessionOnlyOnFreeDrive: useMediaSessionOnlyOnFreeDrive,
+            isNavigatingOrSimulating: isNavigatingOrSimulating,
+            hasPhoneCall: hasPhoneCall,
+            supportsVoicePrompt: supportsVoicePrompt
+        )
+        return NKNaviKingAudioSessionConfig(
+            category: .playback,
+            mode: mode,
+            options: opts
+        )
+    }
 }
 
 /// Manages custom `.nvpack` voice packs, automatic per-slot fallback to `MAP/SND/SOUND.GSD`,
@@ -253,35 +323,62 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public var bluetoothLeadInSilenceMs: Int {
         didSet { UserDefaults.standard.set(bluetoothLeadInSilenceMs, forKey: "nknav.voice.btLeadInMs") }
     }
-    /// Req #98, #105, #106 & #107 (v1.0.57): 3-mode audio output channel (default `.voicePrompt` matching NaviKing):
-    /// - `.voicePrompt` (default): `.playback` + `.voicePrompt` (iOS's genuine independent `VoicePrompt` hardware volume + hi-fi stereo A2DP + CarPlay!)
-    /// - `.independentVoice`: `.playAndRecord` + `.voiceChat` + `.defaultToSpeaker` + `.allowBluetooth` (Bluetooth HFP call bus)
-    /// - `.mediaChannel`: `.playback` + `.default` (standard Media channel for car head units that mute `.voicePrompt`)
-    public var voiceOutputChannel: NKVoiceOutputChannel {
+    /// Req #108 (v1.0.59) — NaviKingTM `iOSMediaPlayerType == 1` (default `true`): Duck other apps while speaking.
+    public var duckOtherAppsDuringSpeech: Bool {
         didSet {
-            UserDefaults.standard.set(voiceOutputChannel.rawValue, forKey: "nknav.voice.outputChannel.v3")
-            UserDefaults.standard.set(voiceOutputChannel == .mediaChannel, forKey: "nknav.voice.useMediaVolumeChannel")
-            lastAppliedMixMode = nil
-            lastAppliedOutputChannel = nil
-            if oldValue != voiceOutputChannel && isContinuousVolumeTestPlaying {
+            UserDefaults.standard.set(duckOtherAppsDuringSpeech, forKey: "nknav.voice.nk.duckOtherApps")
+            if oldValue != duckOtherAppsDuringSpeech && isContinuousVolumeTestPlaying {
                 startContinuousVolumeTest()
             }
         }
     }
-    public var useMediaVolumeChannel: Bool {
-        get { voiceOutputChannel == .mediaChannel }
-        set { voiceOutputChannel = newValue ? .mediaChannel : .voicePrompt }
-    }
-    public var musicMixMode: NKNavigationMusicMixMode {
+    /// Req #108 (v1.0.59) — NaviKingTM `promptInterruptSpokenAudio` (default `true`): Pause podcasts/audiobooks while speaking.
+    public var interruptSpokenAudioDuringSpeech: Bool {
         didSet {
-            UserDefaults.standard.set(musicMixMode.rawValue, forKey: "nknav.voice.musicMixMode.v2")
-            UserDefaults.standard.set(musicMixMode.rawValue, forKey: "nknav.voice.musicMixMode")
-            lastAppliedMixMode = nil
-            if oldValue != musicMixMode && isContinuousVolumeTestPlaying {
+            UserDefaults.standard.set(interruptSpokenAudioDuringSpeech, forKey: "nknav.voice.nk.interruptSpokenAudio")
+            if oldValue != interruptSpokenAudioDuringSpeech && isContinuousVolumeTestPlaying {
                 startContinuousVolumeTest()
             }
         }
     }
+    /// Req #108 (v1.0.59) — NaviKingTM `SYS_GetPlayVoiceOnThePhone == 1` (default `true`): Allow prompts during active phone calls
+    /// (automatically falling back to `AVAudioSession.Mode.default` so it never conflicts with cellular/VoIP audio).
+    public var playVoiceDuringPhoneCall: Bool {
+        didSet { UserDefaults.standard.set(playVoiceDuringPhoneCall, forKey: "nknav.voice.nk.playVoiceDuringCall") }
+    }
+    /// Req #108 (v1.0.59) — NaviKingTM `promptPlayAsPhoneCall` (default `false`): Automatically route via Bluetooth HFP call channel
+    /// (`.playAndRecord` + `.voiceChat` + `.allowBluetooth`) ONLY when Bluetooth audio output (A2DP/HFP/LE) is connected.
+    public var promptPlayAsPhoneCallOnBluetooth: Bool {
+        didSet {
+            UserDefaults.standard.set(promptPlayAsPhoneCallOnBluetooth, forKey: "nknav.voice.nk.btPlayAsPhoneCall")
+            if oldValue != promptPlayAsPhoneCallOnBluetooth && isContinuousVolumeTestPlaying {
+                startContinuousVolumeTest()
+            }
+        }
+    }
+    /// Req #108 (v1.0.59) — NaviKingTM `useMediaSessionToPlayIndication` (default `false`): Force `.default` Media mode instead of `.voicePrompt`.
+    public var useMediaSessionForPrompts: Bool {
+        didSet {
+            UserDefaults.standard.set(useMediaSessionForPrompts, forKey: "nknav.voice.nk.useMediaSession")
+            if oldValue != useMediaSessionForPrompts && isContinuousVolumeTestPlaying {
+                startContinuousVolumeTest()
+            }
+        }
+    }
+    /// Req #108 (v1.0.59) — NaviKingTM `useMediaSessionToPlayIndicationOnlyOnFreeNavi` (default `true`):
+    /// When `useMediaSessionForPrompts` is enabled, apply Media mode only in cruise/free-drive mode (active navigation keeps `.voicePrompt`).
+    public var useMediaSessionOnlyOnFreeDrive: Bool {
+        didSet {
+            UserDefaults.standard.set(useMediaSessionOnlyOnFreeDrive, forKey: "nknav.voice.nk.useMediaOnlyOnFreeDrive")
+            if oldValue != useMediaSessionOnlyOnFreeDrive && isContinuousVolumeTestPlaying {
+                startContinuousVolumeTest()
+            }
+        }
+    }
+    /// Synced from `NavSessionController` (`driveMode == .activeNavigation || isSimulating`) to mirror NaviKingTM `isNavigating || isSimulating`.
+    @ObservationIgnored public var isNavigatingOrSimulating: Bool = false
+    /// Live cellular/VoIP phone call status monitored via `CallKit.CXCallObserver`.
+    public private(set) var hasActivePhoneCall: Bool = false
     /// Bug #50, #123 & #127 (v1.0.54): True perceptual logarithmic audio taper (0.05...1.0 -> pow 2.2) so dragging
     /// the slider produces clear, immediate loudness changes (and updates any currently playing audio in real time!).
     public var voiceVolume: Double {
@@ -306,7 +403,6 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             UserDefaults.standard.set(voiceBoostLevel.rawValue, forKey: "nknav.voice.boostLevel")
             UserDefaults.standard.set(voiceBoostLevel != .off, forKey: "nknav.voice.loudnessBoost")
             boostedCustomClipCache.removeAll()
-            lastAppliedMixMode = nil
         }
     }
     public var voiceLoudnessBoost: Bool {
@@ -372,13 +468,13 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var playbackEpoch: UInt64 = 0
     @ObservationIgnored private var activeUtteranceID: ObjectIdentifier?
     @ObservationIgnored private var activeUtteranceDidStart: Bool = false
-    @ObservationIgnored private var lastAppliedMixMode: NKNavigationMusicMixMode?
-    @ObservationIgnored private var lastAppliedOutputChannel: NKVoiceOutputChannel?
     @ObservationIgnored private var activePlayer: AVAudioPlayer?
+    @ObservationIgnored private var activePlayerWatchdogTask: Task<Void, Never>?
     @ObservationIgnored private var volumeTestLoopPlayer: AVAudioPlayer?
     @ObservationIgnored private var volumeTestPrepTask: Task<Void, Never>?
     @ObservationIgnored private var leadInPlayer: AVAudioPlayer?
     @ObservationIgnored private var chimePlayer: AVAudioPlayer?
+    @ObservationIgnored private var chimeWatchdogTask: Task<Void, Never>?
     @ObservationIgnored private var overspeedAlarmPlayer: AVAudioPlayer?
     @ObservationIgnored private var speechSynthesizer = AVSpeechSynthesizer()
     @ObservationIgnored private var ttsRenderSynthesizer = AVSpeechSynthesizer()
@@ -387,9 +483,11 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     @ObservationIgnored private var queueRunnerTask: Task<Void, Never>?
     @ObservationIgnored private var prefetchTask: Task<Void, Never>?
     @ObservationIgnored private var utteranceWatchdogTask: Task<Void, Never>?
-    @ObservationIgnored private var deactivateSessionTask: Task<Void, Never>?
     @ObservationIgnored private var sessionObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var outputVolumeObserver: NSKeyValueObservation?
+    #if canImport(CallKit)
+    @ObservationIgnored private let callObserver = CXCallObserver()
+    #endif
     @ObservationIgnored private var isAudioSessionActive: Bool = false
     @ObservationIgnored private var lastEasterEggTimestamps: [UInt32: TimeInterval] = [:]
     @ObservationIgnored private var boostedCustomClipCache: [String: Data] = [:]
@@ -413,15 +511,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public override init() {
         let savedMs = UserDefaults.standard.object(forKey: "nknav.voice.btLeadInMs") as? Int
         self.bluetoothLeadInSilenceMs = savedMs ?? 220
-        if let savedCh = UserDefaults.standard.string(forKey: "nknav.voice.outputChannel.v3"),
-           let parsedCh = NKVoiceOutputChannel(rawValue: savedCh) {
-            self.voiceOutputChannel = parsedCh
-        } else {
-            let legacyMedia = UserDefaults.standard.object(forKey: "nknav.voice.useMediaVolumeChannel") as? Bool ?? false
-            self.voiceOutputChannel = legacyMedia ? .mediaChannel : .voicePrompt
-        }
-        self.musicMixMode = UserDefaults.standard.string(forKey: "nknav.voice.musicMixMode.v2")
-            .flatMap(NKNavigationMusicMixMode.init(rawValue:)) ?? .exclusiveLoud
+        self.duckOtherAppsDuringSpeech = UserDefaults.standard.object(forKey: "nknav.voice.nk.duckOtherApps") as? Bool ?? true
+        self.interruptSpokenAudioDuringSpeech = UserDefaults.standard.object(forKey: "nknav.voice.nk.interruptSpokenAudio") as? Bool ?? true
+        self.playVoiceDuringPhoneCall = UserDefaults.standard.object(forKey: "nknav.voice.nk.playVoiceDuringCall") as? Bool ?? true
+        self.promptPlayAsPhoneCallOnBluetooth = UserDefaults.standard.object(forKey: "nknav.voice.nk.btPlayAsPhoneCall") as? Bool ?? false
+        self.useMediaSessionForPrompts = UserDefaults.standard.object(forKey: "nknav.voice.nk.useMediaSession") as? Bool ?? false
+        self.useMediaSessionOnlyOnFreeDrive = UserDefaults.standard.object(forKey: "nknav.voice.nk.useMediaOnlyOnFreeDrive") as? Bool ?? true
         let savedVol = UserDefaults.standard.object(forKey: "nknav.voice.volume") as? Double
         self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.0, savedVol!)) : 1.0
         if let savedLevel = UserDefaults.standard.object(forKey: "nknav.voice.boostLevel") as? Int,
@@ -444,11 +539,36 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         speechSynthesizer.usesApplicationAudioSession = true
         ttsRenderSynthesizer.usesApplicationAudioSession = true
         speechSynthesizer.delegate = self
+        #if canImport(CallKit)
+        callObserver.setDelegate(self, queue: .main)
+        hasActivePhoneCall = callObserver.calls.contains { !$0.hasEnded }
+        #endif
         installAudioSessionObservers()
         _ = Self.visibleVoicePacksDirectory
         reloadInstalledPacks()
         scanLocalVoicePackArchives()
         refreshAudioDiagnostics(note: nil)
+    }
+
+    private func currentHasPhoneCall() -> Bool {
+        #if canImport(CallKit)
+        let active = callObserver.calls.contains { !$0.hasEnded }
+        if active != hasActivePhoneCall {
+            hasActivePhoneCall = active
+        }
+        return active
+        #else
+        return hasActivePhoneCall
+        #endif
+    }
+
+    /// Exact NaviKingTM `rousenInterfaceShouldPlayAudioIndication:withFilename:` (`0x10011e438`) phone-call guard.
+    private func canPlayNavigationAudioNow() -> Bool {
+        guard !isMuted else { return false }
+        if currentHasPhoneCall() && !playVoiceDuringPhoneCall {
+            return false
+        }
+        return true
     }
 
     private func installAudioSessionObservers() {
@@ -466,10 +586,9 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     self.isAudioSessionActive = false
                     self.interruptCurrentPlaybackOnly()
                 } else if type == .ended {
-                    self.lastAppliedMixMode = nil
                     self.recreateSpeechSynthesizer()
-                    // Audit #13 (v1.0.25): Zero-latency auto-resume of P0 overspeed alarm after phone call interruption ends
-                    if self.isOverspeedAlarmActive && !self.isMuted {
+                    // Audit #13 (v1.0.25): Zero-latency auto-resume of P0 overspeed alarm after interruption ends
+                    if self.isOverspeedAlarmActive && self.canPlayNavigationAudioNow() {
                         self.setContinuousOverspeedAlarm(active: true)
                     }
                 }
@@ -483,7 +602,6 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.isAudioSessionActive = false
-                self.lastAppliedMixMode = nil
                 self.interruptCurrentPlaybackOnly()
                 self.recreateSpeechSynthesizer()
             }
@@ -507,15 +625,14 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         speechSynthesizer = fresh
     }
 
-    /// Bug #124 (v1.0.52): Explicitly restores `.playback` A2DP routing after Voice Studio microphone recording
-    /// so iOS never stays stranded in `.playAndRecord` (which forces Bluetooth headsets into quiet HFP call mode!).
+    /// Bug #124 (v1.0.52): Explicitly restores playback audio session after Voice Studio microphone recording
+    /// so iOS never stays stranded in `.playAndRecord`!
     public func restorePlaybackAudioSessionAfterRecording() {
-        lastAppliedMixMode = nil
-        lastAppliedOutputChannel = nil
         isAudioSessionActive = false
         let session = AVAudioSession.sharedInstance()
         try? session.setActive(false, options: [.notifyOthersOnDeactivation])
         activateAudioSession()
+        deactivateAudioSessionImmediatelyIfIdle()
         refreshAudioDiagnostics(note: "已退出錄音並恢復播放通道")
     }
 
@@ -552,17 +669,23 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             activePlayer = player
             player.prepareToPlay()
             let started = player.play()
+            if started {
+                armActivePlayerWatchdog(for: player, expectedEpoch: playbackEpoch)
+            } else {
+                activePlayer = nil
+                deactivateAudioSessionImmediatelyIfIdle()
+            }
             refreshAudioDiagnostics(note: started
                 ? "滿載參考音 (-3 dBFS 雙聲道) 已播放"
                 : "滿載參考音播放失敗 (AVAudioPlayer.play=false)")
         } else {
+            deactivateAudioSessionImmediatelyIfIdle()
             refreshAudioDiagnostics(note: "滿載參考音初始化失敗")
         }
     }
 
-    /// Req #101 (v1.0.54): Toggles continuous looping voice playback through the active navigation audio channel
-    /// (`VoicePrompt` or `Media`) so the user can adjust BOTH iPhone's independent navigation volume buttons AND
-    /// the in-app voice slider in real time while listening!
+    /// Req #101 (v1.0.54): Toggles continuous looping voice playback through the active navigation audio session
+    /// so the user can adjust BOTH iPhone's independent VoicePrompt volume buttons AND the in-app slider in real time!
     public func toggleContinuousVolumeTest() {
         if isContinuousVolumeTestPlaying {
             stopContinuousVolumeTest()
@@ -578,11 +701,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         volumeTestLoopPlayer = nil
         if isContinuousVolumeTestPlaying {
             isContinuousVolumeTestPlaying = false
-            // Req #106 (v1.0.56): Immediately release VoiceChat/independent session on test stop so iOS Control Center
-            // snaps right back to the untouched Media Volume (e.g. 0% muted), matching NaviKing's "設定完成"!
-            deactivateSessionTask?.cancel()
-            deactivateSessionTask = nil
-            deactivateAudioSessionIfIdle()
+            // NaviKingTM `STVoiceViewController.volumeTest` OK block (0x1000ab754): 0ms immediate release!
+            deactivateAudioSessionImmediatelyIfIdle()
         }
     }
 
@@ -630,7 +750,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             }
             guard !Task.isCancelled, self.isContinuousVolumeTestPlaying else { return }
 
-            let loopWav = Self.appendSilenceTailToPcmWav(baseWav ?? Self.cachedReferenceLoudnessTestWav, silenceSeconds: 0.45)
+            let loopWav = Self.appendSilenceTailToPcmWav(baseWav ?? Self.cachedReferenceLoudnessTestWav, silenceSeconds: 1.0)
             self.activateAudioSession()
             if let player = try? AVAudioPlayer(data: loopWav, fileTypeHint: AVFileType.wav.rawValue) {
                 player.numberOfLoops = -1
@@ -643,6 +763,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 }
             }
             self.isContinuousVolumeTestPlaying = false
+            self.deactivateAudioSessionImmediatelyIfIdle()
             self.refreshAudioDiagnostics(note: "持續測試音啟動失敗")
         }
     }
@@ -733,15 +854,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     public func reloadFromUserDefaults() {
         let savedMs = UserDefaults.standard.object(forKey: "nknav.voice.btLeadInMs") as? Int
         self.bluetoothLeadInSilenceMs = savedMs ?? 220
-        if let savedCh = UserDefaults.standard.string(forKey: "nknav.voice.outputChannel.v3"),
-           let parsedCh = NKVoiceOutputChannel(rawValue: savedCh) {
-            self.voiceOutputChannel = parsedCh
-        } else {
-            let legacyMedia = UserDefaults.standard.object(forKey: "nknav.voice.useMediaVolumeChannel") as? Bool ?? false
-            self.voiceOutputChannel = legacyMedia ? .mediaChannel : .voicePrompt
-        }
-        self.musicMixMode = UserDefaults.standard.string(forKey: "nknav.voice.musicMixMode.v2")
-            .flatMap(NKNavigationMusicMixMode.init(rawValue:)) ?? .exclusiveLoud
+        self.duckOtherAppsDuringSpeech = UserDefaults.standard.object(forKey: "nknav.voice.nk.duckOtherApps") as? Bool ?? true
+        self.interruptSpokenAudioDuringSpeech = UserDefaults.standard.object(forKey: "nknav.voice.nk.interruptSpokenAudio") as? Bool ?? true
+        self.playVoiceDuringPhoneCall = UserDefaults.standard.object(forKey: "nknav.voice.nk.playVoiceDuringCall") as? Bool ?? true
+        self.promptPlayAsPhoneCallOnBluetooth = UserDefaults.standard.object(forKey: "nknav.voice.nk.btPlayAsPhoneCall") as? Bool ?? false
+        self.useMediaSessionForPrompts = UserDefaults.standard.object(forKey: "nknav.voice.nk.useMediaSession") as? Bool ?? false
+        self.useMediaSessionOnlyOnFreeDrive = UserDefaults.standard.object(forKey: "nknav.voice.nk.useMediaOnlyOnFreeDrive") as? Bool ?? true
         let savedVol = UserDefaults.standard.object(forKey: "nknav.voice.volume") as? Double
         self.voiceVolume = (savedVol != nil) ? min(1.0, max(0.0, savedVol!)) : 1.0
         if let savedLevel = UserDefaults.standard.object(forKey: "nknav.voice.boostLevel") as? Int,
@@ -1445,7 +1563,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         priority: NKVoicePriority,
         allowSoftYield: Bool = true
     ) {
-        guard !isMuted else { return }
+        guard canPlayNavigationAudioNow() else { return }
         let items = resolveTokensToItems(tokens)
         guard !items.isEmpty else { return }
 
@@ -1517,7 +1635,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         protected: Bool = false,
         deferBehindActiveNavigation: Bool = false
     ) {
-        guard !isMuted else { return }
+        guard canPlayNavigationAudioNow() else { return }
         let items = resolveTokensToItems(tokens)
         guard !items.isEmpty else { return }
 
@@ -1567,7 +1685,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// Req #52 (v1.0.24): Highest-priority (`P0`) continuous radar overspeed beep on an independent audio channel.
     /// Never blocked by TTS/navigation/camera prompts, and stops immediately once speed drops within grace tolerance!
     public func setContinuousOverspeedAlarm(active: Bool) {
-        let shouldPlay = active && !isMuted
+        let shouldPlay = active && canPlayNavigationAudioNow()
         guard shouldPlay != isOverspeedAlarmActive else {
             if shouldPlay, let p = overspeedAlarmPlayer, !p.isPlaying {
                 p.play()
@@ -1588,7 +1706,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         } else {
             overspeedAlarmPlayer?.stop()
             overspeedAlarmPlayer = nil
-            scheduleDeactivateAudioSessionIfIdle()
+            deactivateAudioSessionImmediatelyIfIdle()
         }
     }
 
@@ -1637,7 +1755,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// - The active `.nvpack` has an imported/recorded audio clip for `slotID`, OR
     /// - A VOICEVOX `.vvm` character pack is actively enabled (`isVoicevoxSpeechActive`).
     public func enqueueEasterEggPrompt(slotID: UInt32, cooldownSeconds: TimeInterval = 30.0, allowQueueIfBusy: Bool = false) {
-        guard !isMuted, !isOverspeedAlarmActive, canPlayEasterEggVoice(for: slotID) else { return }
+        guard canPlayNavigationAudioNow(), !isOverspeedAlarmActive, canPlayEasterEggVoice(for: slotID) else { return }
         let now = Date().timeIntervalSince1970
         if let last = lastEasterEggTimestamps[slotID], (now - last) < cooldownSeconds {
             return
@@ -1674,16 +1792,22 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
     /// ordinary enforcement camera, using uniform volume & delegate-tracked session deactivation.
     /// Skipped if a voice prompt is already queued/speaking to prevent overlapping audio or ducking glitches.
     public func playCameraPassedChime() {
-        guard !isMuted else { return }
+        guard canPlayNavigationAudioNow() else { return }
         guard !isPlayingQueue && promptQueue.isEmpty && !speechSynthesizer.isSpeaking else { return }
         let chimeData = Self.cachedCameraPassedChimeWav
-        // Req #107: Keep the tiny 0.25s passing chime non-interruptive over music so music only pauses for real spoken prompts!
-        activateAudioSession(forceMixForShortChime: true)
+        activateAudioSession(allowDuckOthers: true)
         if let player = try? AVAudioPlayer(data: chimeData, fileTypeHint: AVFileType.wav.rawValue) {
             player.delegate = self
             player.volume = effectivePlayerVolume
             chimePlayer = player
-            player.play()
+            if player.play() {
+                armChimeWatchdog(for: player)
+            } else {
+                chimePlayer = nil
+                deactivateAudioSessionImmediatelyIfIdle()
+            }
+        } else {
+            deactivateAudioSessionImmediatelyIfIdle()
         }
     }
 
@@ -1693,10 +1817,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         pendingSafetyFollowUp = nil
         setContinuousOverspeedAlarm(active: false)
         interruptCurrentPlaybackOnly()
+        chimeWatchdogTask?.cancel()
+        chimeWatchdogTask = nil
         chimePlayer?.delegate = nil
         chimePlayer?.stop()
         chimePlayer = nil
-        scheduleDeactivateAudioSessionIfIdle()
+        deactivateAudioSessionImmediatelyIfIdle()
     }
 
     /// Bug #86 Defense-in-Depth: Immediately cancels a stale non-arrival, non-safety navigation prompt
@@ -1713,7 +1839,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     await self?.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: epoch)
                 }
             } else {
-                scheduleDeactivateAudioSessionIfIdle()
+                deactivateAudioSessionImmediatelyIfIdle()
             }
         }
     }
@@ -1727,6 +1853,8 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         prefetchTask = nil
         utteranceWatchdogTask?.cancel()
         utteranceWatchdogTask = nil
+        activePlayerWatchdogTask?.cancel()
+        activePlayerWatchdogTask = nil
         isSynthesizingAudio = false
         activeUtteranceID = nil
         activeUtteranceDidStart = false
@@ -1825,9 +1953,16 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 player.prepareToPlay()
                 self.activePlayer = player
                 let started = player.play()
+                if started {
+                    self.armActivePlayerWatchdog(for: player, expectedEpoch: epoch)
+                } else {
+                    self.activePlayer = nil
+                    self.deactivateAudioSessionImmediatelyIfIdle()
+                }
                 let boostNote = boostedResult?.note ?? (level == .off ? "原音未增益" : "解碼失敗→改播原檔")
                 self.refreshAudioDiagnostics(note: started ? boostNote : "\(boostNote) (play=false)")
             } else {
+                self.deactivateAudioSessionImmediatelyIfIdle()
                 self.refreshAudioDiagnostics(note: "自訂音檔開啟失敗：\(fileURL.lastPathComponent)")
             }
         }
@@ -1840,7 +1975,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
             activePriority = nil
             activeIsSafetyAlert = false
             activeIsProtected = false
-            scheduleDeactivateAudioSessionIfIdle()
+            deactivateAudioSessionImmediatelyIfIdle()
             return
         }
         if promptQueue.isEmpty {
@@ -1878,20 +2013,25 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 activePriority = nil
                 activeIsSafetyAlert = false
                 activeIsProtected = false
-                scheduleDeactivateAudioSessionIfIdle()
+                deactivateAudioSessionImmediatelyIfIdle()
                 return
             }
         }
         isPlayingQueue = true
         let nextItem = promptQueue.removeFirst()
         let otherAudioWasPlaying = AVAudioSession.sharedInstance().isOtherAudioPlaying
-        activateAudioSession()
+        // NaviKingTM standard: Always unconditionally re-apply setCategory + setActive(true) at prompt start (or if inactive).
+        if needsBluetoothWakeLeadIn || !isAudioSessionActive {
+            activateAudioSession(allowDuckOthers: true)
+        }
 
         // Wake sleeping helmet Bluetooth headset with configurable silent PCM lead-in (0~500ms).
-        // Req #107: If background A2DP music was ALREADY actively streaming right before we switched to VoicePrompt,
-        // the Bluetooth radio is already awake -> use a crisp 50ms handoff pad so speech fires immediately after pause!
         if needsBluetoothWakeLeadIn && bluetoothLeadInSilenceMs > 0 {
-            let effectiveLeadInMs = (otherAudioWasPlaying && voiceOutputChannel != .independentVoice)
+            let isUsingBluetoothHFP = promptPlayAsPhoneCallOnBluetooth
+                && NKNaviKingAudioSessionPolicy.isBluetoothAudioConnected(
+                    portTypes: AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
+                )
+            let effectiveLeadInMs = (otherAudioWasPlaying && !isUsingBluetoothHFP)
                 ? min(bluetoothLeadInSilenceMs, 50)
                 : bluetoothLeadInSilenceMs
             if effectiveLeadInMs > 0 {
@@ -1899,20 +2039,18 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 leadInPlayer = try? AVAudioPlayer(data: silenceData, fileTypeHint: AVFileType.wav.rawValue)
                 leadInPlayer?.play()
                 try? await Task.sleep(nanoseconds: UInt64(effectiveLeadInMs) * 1_000_000)
-                // v1.0.21 & Bug #91 Fix: Check BOTH Task.isCancelled AND playbackEpoch so a cancelled task NEVER double-speaks!
                 guard !Task.isCancelled, expectedEpoch == playbackEpoch else { return }
                 guard !isMuted else {
                     isPlayingQueue = false
                     activePriority = nil
                     activeIsSafetyAlert = false
                     activeIsProtected = false
-                    scheduleDeactivateAudioSessionIfIdle()
+                    deactivateAudioSessionImmediatelyIfIdle()
                     return
                 }
             }
         }
 
-        // Bug #50 & #127 (v1.0.54): True perceptual audio taper so dragging the volume slider genuinely scales loudness!
         let targetVol = effectivePlayerVolume
         switch nextItem {
         case .speech(let phrase, let pauseAfterSec, let engineMode):
@@ -1924,8 +2062,6 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 }
             }()
 
-            // Req #77 + #89 + Bug #109/#110: Native on-device `voicevox_core` synthesis using the already-resolved
-            // per-character script (`applyTone: false` so manual edits stay verbatim and System TTS never leaks!).
             if shouldTryVoicevox {
                 isSynthesizingAudio = true
                 let vvmWav = await voicevox.synthesizeLoudnessBoostedWav(phrase: phrase, highBoost: voiceLoudnessBoost, applyTone: false)
@@ -1940,6 +2076,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                     currentItemEstimatedDuration = max(0.35, player.duration + pauseAfterSec)
                     activePlayer = player
                     if player.play() {
+                        armActivePlayerWatchdog(for: player, expectedEpoch: expectedEpoch)
                         refreshAudioDiagnostics(note: "VOICEVOX 雙聲道增幅播放中")
                         prefetchNextVoicevoxClauseIfNeeded(expectedEpoch: expectedEpoch)
                         return
@@ -1989,6 +2126,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 currentItemEstimatedDuration = max(0.35, player.duration + pauseAfterSec)
                 activePlayer = player
                 if player.play() {
+                    armActivePlayerWatchdog(for: player, expectedEpoch: expectedEpoch)
                     refreshAudioDiagnostics(note: "系統 TTS 雙聲道增幅播放中")
                     return
                 } else {
@@ -2034,6 +2172,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 currentItemEstimatedDuration = max(0.35, player.duration)
                 activePlayer = player
                 if player.play() {
+                    armActivePlayerWatchdog(for: player, expectedEpoch: expectedEpoch)
                     refreshAudioDiagnostics(note: processedResult?.note ?? (level == .off ? "原音立體聲播放" : "解碼失敗→改播原檔"))
                     prefetchNextQueueItemIfNeeded(expectedEpoch: expectedEpoch)
                     return
@@ -2650,34 +2789,94 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return (header, inputDb, outputDb)
     }
 
+    /// Req #108 (v1.0.59) — NaviKingTM `KWSynchronizedAudioPlayer.play` (`0x1005b9244`) `duration + 1.0s` timeout guard:
+    /// Guarantees a dropped `audioPlayerDidFinishPlaying` callback never wedges the queue or leaves audio ducked forever.
+    private func armActivePlayerWatchdog(for player: AVAudioPlayer, expectedEpoch: UInt64) {
+        activePlayerWatchdogTask?.cancel()
+        let watchedID = ObjectIdentifier(player)
+        let timeoutSec = max(0.5, player.duration) + 1.0
+        activePlayerWatchdogTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(timeoutSec * 1_000_000_000))
+            guard let self, !Task.isCancelled,
+                  self.playbackEpoch == expectedEpoch,
+                  let cur = self.activePlayer,
+                  ObjectIdentifier(cur) == watchedID else { return }
+            cur.delegate = nil
+            cur.stop()
+            self.activePlayer = nil
+            self.currentSpeechPauseAfterSec = 0.0
+            if self.isPlayingQueue && !self.isMuted {
+                await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
+            } else {
+                self.isPlayingQueue = false
+                self.activePriority = nil
+                self.activeIsSafetyAlert = false
+                self.activeIsProtected = false
+                self.deactivateAudioSessionImmediatelyIfIdle()
+            }
+        }
+    }
+
+    private func armChimeWatchdog(for player: AVAudioPlayer) {
+        chimeWatchdogTask?.cancel()
+        let watchedID = ObjectIdentifier(player)
+        let timeoutSec = max(0.3, player.duration) + 1.0
+        chimeWatchdogTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(timeoutSec * 1_000_000_000))
+            guard let self, !Task.isCancelled,
+                  let cur = self.chimePlayer,
+                  ObjectIdentifier(cur) == watchedID else { return }
+            cur.delegate = nil
+            cur.stop()
+            self.chimePlayer = nil
+            self.deactivateAudioSessionImmediatelyIfIdle()
+        }
+    }
+
     nonisolated public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         let finishedPlayerID = ObjectIdentifier(player)
         Task { @MainActor in
-            if self.chimePlayer.map({ ObjectIdentifier($0) }) == finishedPlayerID {
-                self.chimePlayer = nil
-                self.scheduleDeactivateAudioSessionIfIdle()
-                return
-            }
-            if self.activePlayer.map({ ObjectIdentifier($0) }) == finishedPlayerID {
-                self.activePlayer = nil
-            }
-            guard !self.isMuted else {
-                self.isPlayingQueue = false
-                self.scheduleDeactivateAudioSessionIfIdle()
-                return
-            }
-            let pauseSec = self.currentSpeechPauseAfterSec
-            self.currentSpeechPauseAfterSec = 0.0
-            let expectedEpoch = self.playbackEpoch
-            if pauseSec > 0.01 && self.isPlayingQueue && !self.promptQueue.isEmpty {
-                try? await Task.sleep(nanoseconds: UInt64(pauseSec * 1_000_000_000))
-                guard expectedEpoch == self.playbackEpoch, !self.isMuted else { return }
-            }
-            if self.isPlayingQueue {
-                await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
-            } else {
-                self.scheduleDeactivateAudioSessionIfIdle()
-            }
+            await self.handleAudioPlayerCompleted(finishedPlayerID: finishedPlayerID)
+        }
+    }
+
+    nonisolated public func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        let failedPlayerID = ObjectIdentifier(player)
+        Task { @MainActor in
+            await self.handleAudioPlayerCompleted(finishedPlayerID: failedPlayerID)
+        }
+    }
+
+    private func handleAudioPlayerCompleted(finishedPlayerID: ObjectIdentifier) async {
+        if chimePlayer.map({ ObjectIdentifier($0) }) == finishedPlayerID {
+            chimeWatchdogTask?.cancel()
+            chimeWatchdogTask = nil
+            chimePlayer = nil
+            deactivateAudioSessionImmediatelyIfIdle()
+            return
+        }
+        guard activePlayer.map({ ObjectIdentifier($0) }) == finishedPlayerID else {
+            return
+        }
+        activePlayerWatchdogTask?.cancel()
+        activePlayerWatchdogTask = nil
+        activePlayer = nil
+        guard !isMuted else {
+            isPlayingQueue = false
+            deactivateAudioSessionImmediatelyIfIdle()
+            return
+        }
+        let pauseSec = currentSpeechPauseAfterSec
+        currentSpeechPauseAfterSec = 0.0
+        let expectedEpoch = playbackEpoch
+        if pauseSec > 0.01 && isPlayingQueue && !promptQueue.isEmpty {
+            try? await Task.sleep(nanoseconds: UInt64(pauseSec * 1_000_000_000))
+            guard expectedEpoch == playbackEpoch, !isMuted else { return }
+        }
+        if isPlayingQueue {
+            await playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: expectedEpoch)
+        } else {
+            deactivateAudioSessionImmediatelyIfIdle()
         }
     }
 
@@ -2764,7 +2963,7 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 self.activePriority = nil
                 self.activeIsSafetyAlert = false
                 self.activeIsProtected = false
-                self.scheduleDeactivateAudioSessionIfIdle()
+                self.deactivateAudioSessionImmediatelyIfIdle()
                 return
             }
             await self.playNextInQueue(needsBluetoothWakeLeadIn: false, expectedEpoch: self.playbackEpoch)
@@ -2785,132 +2984,62 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
                 self.activePriority = nil
                 self.activeIsSafetyAlert = false
                 self.activeIsProtected = false
-                self.scheduleDeactivateAudioSessionIfIdle()
+                self.deactivateAudioSessionImmediatelyIfIdle()
             }
         }
     }
 
-    private func activateAudioSession(forceMixForShortChime: Bool = false) {
-        deactivateSessionTask?.cancel()
-        deactivateSessionTask = nil
+    /// Req #108 (v1.0.59): Full NaviKingTM iOS v3.5.162 audio session activation (`0x100017528`):
+    /// 1. Resolves category/mode/options freshly from live Bluetooth/CarPlay route, CallKit call state, navigation state & settings.
+    /// 2. Always unconditionally applies `setCategory` + `setActive(true)` (never skips via stale local cache).
+    /// 3. Bluetooth HFP auto-activates ONLY when `promptPlayAsPhoneCallOnBluetooth` is ON and a Bluetooth output is connected.
+    /// 4. Phone call auto-falls back to `.default` mode; CarPlay forces `.duckOthers`.
+    @discardableResult
+    private func activateAudioSession(allowDuckOthers: Bool = true) -> Bool {
         let session = AVAudioSession.sharedInstance()
-        // Bug #100, #123, #124, #129 & Req #98/#105/#106/#107 (v1.0.57):
-        // 1. `.voicePrompt` (default): `.playback` + `.voicePrompt` -> iOS's true independent `VoicePrompt` hardware volume + hi-fi A2DP stereo + CarPlay!
-        //    When `musicMixMode == .exclusiveLoud` (default: "切回導航音量"), takes exclusive non-mixable `VoicePrompt` focus (`options: []`)
-        //    at the exact moment of speaking so iOS switches from low-volume Music (`Audio/Video`) straight into the user's remembered
-        //    independent `VoicePrompt` Navigation Volume, then releases 220ms after finishing (`.notifyOthersOnDeactivation`) to auto-resume music!
-        // 2. `.independentVoice`: `.playAndRecord` + `.voiceChat` + `.defaultToSpeaker` + `.allowBluetooth` (Bluetooth HFP call bus).
-        // 3. `.mediaChannel`: `.playback` + `.default` (standard Media bus for car stereos that mute `.voicePrompt`).
-        // 4. Bug #129 Fix: Always explicitly include `.mixWithOthers` whenever `.duckOthers` or `.interruptSpokenAudioAndMixWithOthers`
-        //    is set so `session.categoryOptions == targetOptions` matches cleanly (no redundant `setCategory` churn per prompt!).
-        let effectiveMixMode: NKNavigationMusicMixMode = (forceMixForShortChime && musicMixMode == .exclusiveLoud)
-            ? .duckMusic
-            : musicMixMode
+        let outputPorts = session.currentRoute.outputs.map(\.portType)
+        let isBT = NKNaviKingAudioSessionPolicy.isBluetoothAudioConnected(portTypes: outputPorts)
+        let isCarPlay = NKNaviKingAudioSessionPolicy.isCarPlayAudioConnected(portTypes: outputPorts)
+        let hasCall = currentHasPhoneCall()
+        let supportsVoicePrompt = session.availableModes.contains(.voicePrompt)
 
-        let targetCategory: AVAudioSession.Category
-        let targetMode: AVAudioSession.Mode
-        var targetOptions: AVAudioSession.CategoryOptions
-        switch voiceOutputChannel {
-        case .independentVoice:
-            targetCategory = .playAndRecord
-            targetMode = .voiceChat
-            targetOptions = [.defaultToSpeaker, .allowBluetooth]
-            switch effectiveMixMode {
-            case .duckMusic:
-                targetOptions.insert(.duckOthers)
-                targetOptions.insert(.mixWithOthers)
-            case .mixWithMusic:
-                targetOptions.insert(.mixWithOthers)
-            case .pauseSpokenAudio:
-                targetOptions.insert(.interruptSpokenAudioAndMixWithOthers)
-                targetOptions.insert(.duckOthers)
-                targetOptions.insert(.mixWithOthers)
-            case .exclusiveLoud:
-                break
-            }
-        case .voicePrompt, .mediaChannel:
-            targetCategory = .playback
-            targetMode = (voiceOutputChannel == .mediaChannel) ? .default : .voicePrompt
-            switch effectiveMixMode {
-            case .duckMusic:
-                targetOptions = [.duckOthers, .mixWithOthers]
-            case .mixWithMusic:
-                targetOptions = [.mixWithOthers]
-            case .pauseSpokenAudio:
-                targetOptions = [.interruptSpokenAudioAndMixWithOthers, .duckOthers, .mixWithOthers]
-            case .exclusiveLoud:
-                targetOptions = []
-            }
-        }
-        let needsCategoryUpdate = (lastAppliedMixMode != effectiveMixMode)
-            || (lastAppliedOutputChannel != voiceOutputChannel)
-            || (session.category != targetCategory)
-            || (session.mode != targetMode)
-            || (session.categoryOptions != targetOptions)
-        if needsCategoryUpdate {
-            if isAudioSessionActive && (session.category != targetCategory || session.mode != targetMode || session.categoryOptions != targetOptions) {
-                try? session.setActive(false, options: [.notifyOthersOnDeactivation])
-                isAudioSessionActive = false
-            }
+        let cfg = NKNaviKingAudioSessionPolicy.resolveSessionConfig(
+            allowDuckOthers: allowDuckOthers,
+            duckOtherApps: duckOtherAppsDuringSpeech,
+            interruptSpokenAudio: interruptSpokenAudioDuringSpeech,
+            promptPlayAsPhoneCallOnBluetooth: promptPlayAsPhoneCallOnBluetooth,
+            useMediaSessionForPrompts: useMediaSessionForPrompts,
+            useMediaSessionOnlyOnFreeDrive: useMediaSessionOnlyOnFreeDrive,
+            isNavigatingOrSimulating: isNavigatingOrSimulating,
+            hasPhoneCall: hasCall,
+            isBluetoothConnected: isBT,
+            isCarPlayConnected: isCarPlay,
+            supportsVoicePrompt: supportsVoicePrompt
+        )
+
+        do {
+            try session.setCategory(cfg.category, mode: cfg.mode, options: cfg.options)
+        } catch {
             do {
-                try session.setCategory(targetCategory, mode: targetMode, options: targetOptions)
-                lastAppliedMixMode = effectiveMixMode
-                lastAppliedOutputChannel = voiceOutputChannel
-            } catch {
-                if targetCategory == .playAndRecord {
-                    do {
-                        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth])
-                        lastAppliedMixMode = effectiveMixMode
-                        lastAppliedOutputChannel = voiceOutputChannel
-                    } catch {
-                        try? session.setCategory(.playback, mode: .voicePrompt, options: [])
-                        lastAppliedMixMode = nil
-                        lastAppliedOutputChannel = nil
-                    }
-                } else {
-                    try? session.setCategory(.playback, mode: .default, options: targetOptions)
-                    lastAppliedMixMode = nil
-                    lastAppliedOutputChannel = nil
-                }
-            }
-        }
-        if !isAudioSessionActive {
-            do {
-                try session.setActive(true)
-                isAudioSessionActive = true
+                try session.setCategory(.playback, mode: .default, options: cfg.options)
             } catch {
                 isAudioSessionActive = false
+                return false
             }
         }
-        // Req #106 Critical Guard: `.playAndRecord` + `.voiceChat` can route to the quiet top earpiece (`.builtInReceiver`)
-        // on some iOS builds even with `.defaultToSpeaker`. Force bottom main speaker ONLY when currently on earpiece!
-        if voiceOutputChannel == .independentVoice &&
-           session.currentRoute.outputs.contains(where: { $0.portType == .builtInReceiver }) {
-            try? session.overrideOutputAudioPort(.speaker)
+        do {
+            try session.setActive(true)
+            isAudioSessionActive = true
+            return true
+        } catch {
+            isAudioSessionActive = false
+            return false
         }
     }
 
-    /// v1.0.21 + Req #106 + Req #107 Fix: Releases the session briskly once speaking finishes
-    /// (220ms when switching to exclusive Navigation Volume so background music auto-resumes seamlessly,
-    /// 450ms for VoicePrompt/HFP mixing modes, 1200ms for standard Media mode).
-    private func scheduleDeactivateAudioSessionIfIdle() {
-        deactivateSessionTask?.cancel()
-        let delayMs: Int
-        if musicMixMode == .exclusiveLoud {
-            delayMs = 220
-        } else if voiceOutputChannel == .voicePrompt || voiceOutputChannel == .independentVoice {
-            delayMs = 450
-        } else {
-            delayMs = 1200
-        }
-        deactivateSessionTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(delayMs))
-            guard let self, !Task.isCancelled else { return }
-            self.deactivateAudioSessionIfIdle()
-        }
-    }
-
-    private func deactivateAudioSessionIfIdle() {
+    /// Req #108 (v1.0.59): Exact NaviKingTM `rousenInterfaceDidPlayIndication:` (`0x10011e520`) 0ms immediate deactivation
+    /// with `.notifyOthersOnDeactivation` so background music & volume controls restore with zero trailing lag.
+    private func deactivateAudioSessionImmediatelyIfIdle() {
         guard isAudioSessionActive,
               !isPlayingQueue,
               !isOverspeedAlarmActive,
@@ -2923,8 +3052,12 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
               !speechSynthesizer.isSpeaking else {
             return
         }
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
-        isAudioSessionActive = false
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+            isAudioSessionActive = false
+        } catch {
+            // Keep state truthful if deactivation failed while another transient audio action held the session
+        }
     }
 
     /// DEF-08 Fix: Synthesizes a 16kHz 16-bit mono RIFF WAVE buffer with `-65 dBFS` imperceptible
@@ -3115,3 +3248,21 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         return header
     }
 }
+
+#if canImport(CallKit)
+extension AudioPromptManager: CXCallObserverDelegate {
+    nonisolated public func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+        let activeNow = callObserver.calls.contains { !$0.hasEnded }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let wasActive = self.hasActivePhoneCall
+            self.hasActivePhoneCall = activeNow
+            if activeNow && !wasActive && !self.playVoiceDuringPhoneCall {
+                self.setContinuousOverspeedAlarm(active: false)
+                self.interruptCurrentPlaybackOnly()
+                self.deactivateAudioSessionImmediatelyIfIdle()
+            }
+        }
+    }
+}
+#endif

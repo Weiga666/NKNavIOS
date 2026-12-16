@@ -1,4 +1,5 @@
 import XCTest
+import AVFoundation
 import CoreLocation
 import NKMapCoreSwift
 @testable import NKNavIOS
@@ -806,5 +807,130 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         let p2 = eng.evaluateWithCurrentSpeed(remainingDistanceToStep: { _ in 75 }, currentRouteStepIndex: 1, trafficLightsAheadCount: { _ in 0 })
         XCTAssertEqual(p2?.priority, .p2PreManeuver)
         XCTAssertEqual(p2?.renderedDefaultText, "前方進入慢車道")
+    }
+
+    /// Req #108 (v1.0.59): Full verification of NaviKingTM iOS v3.5.162 AVAudioSession policy matrix:
+    /// - Default: Playback + VoicePrompt + [.mixWithOthers, .duckOthers, .interruptSpokenAudioAndMixWithOthers] (0x13)
+    /// - Active phone call -> forces ModeDefault
+    /// - Media volume toggle + free-drive-only guard
+    /// - Bluetooth HFP auto-switching ONLY when BT output is connected
+    /// - CarPlay forces DuckOthers even when duck toggle is off
+    func testNaviKingAudioSessionPolicyMatrix() {
+        // 1. Factory defaults (speaker, no call)
+        let defCfg = NKNaviKingAudioSessionPolicy.resolveSessionConfig(
+            allowDuckOthers: true,
+            duckOtherApps: true,
+            interruptSpokenAudio: true,
+            promptPlayAsPhoneCallOnBluetooth: false,
+            useMediaSessionForPrompts: false,
+            useMediaSessionOnlyOnFreeDrive: true,
+            isNavigatingOrSimulating: true,
+            hasPhoneCall: false,
+            isBluetoothConnected: false,
+            isCarPlayConnected: false,
+            supportsVoicePrompt: true
+        )
+        XCTAssertEqual(defCfg.category, .playback)
+        XCTAssertEqual(defCfg.mode, .voicePrompt)
+        XCTAssertEqual(defCfg.options, [.mixWithOthers, .duckOthers, .interruptSpokenAudioAndMixWithOthers])
+
+        // 2. Active phone call forces ModeDefault even when VoicePrompt is supported
+        let callCfg = NKNaviKingAudioSessionPolicy.resolveSessionConfig(
+            allowDuckOthers: true,
+            duckOtherApps: true,
+            interruptSpokenAudio: true,
+            promptPlayAsPhoneCallOnBluetooth: false,
+            useMediaSessionForPrompts: false,
+            useMediaSessionOnlyOnFreeDrive: true,
+            isNavigatingOrSimulating: true,
+            hasPhoneCall: true,
+            isBluetoothConnected: false,
+            isCarPlayConnected: false,
+            supportsVoicePrompt: true
+        )
+        XCTAssertEqual(callCfg.category, .playback)
+        XCTAssertEqual(callCfg.mode, .default)
+
+        // 3. Bluetooth HFP auto-switch: ON + Bluetooth connected -> PlayAndRecord + VoiceChat + AllowBluetooth
+        XCTAssertTrue(NKNaviKingAudioSessionPolicy.isBluetoothAudioConnected(portTypes: [.bluetoothA2DP]))
+        XCTAssertTrue(NKNaviKingAudioSessionPolicy.isBluetoothAudioConnected(portTypes: [.bluetoothHFP]))
+        XCTAssertTrue(NKNaviKingAudioSessionPolicy.isBluetoothAudioConnected(portTypes: [.bluetoothLE]))
+        XCTAssertFalse(NKNaviKingAudioSessionPolicy.isBluetoothAudioConnected(portTypes: [.builtInSpeaker]))
+
+        let btHfpCfg = NKNaviKingAudioSessionPolicy.resolveSessionConfig(
+            allowDuckOthers: true,
+            duckOtherApps: true,
+            interruptSpokenAudio: false,
+            promptPlayAsPhoneCallOnBluetooth: true,
+            useMediaSessionForPrompts: false,
+            useMediaSessionOnlyOnFreeDrive: true,
+            isNavigatingOrSimulating: true,
+            hasPhoneCall: false,
+            isBluetoothConnected: true,
+            isCarPlayConnected: false,
+            supportsVoicePrompt: true
+        )
+        XCTAssertEqual(btHfpCfg.category, .playAndRecord)
+        XCTAssertEqual(btHfpCfg.mode, .voiceChat)
+        XCTAssertEqual(btHfpCfg.options, [.duckOthers, .allowBluetooth])
+
+        // 4. Bluetooth HFP toggle ON, but Bluetooth disconnected -> seamlessly reverts to Playback + VoicePrompt
+        let btDisconnectedCfg = NKNaviKingAudioSessionPolicy.resolveSessionConfig(
+            allowDuckOthers: true,
+            duckOtherApps: true,
+            interruptSpokenAudio: true,
+            promptPlayAsPhoneCallOnBluetooth: true,
+            useMediaSessionForPrompts: false,
+            useMediaSessionOnlyOnFreeDrive: true,
+            isNavigatingOrSimulating: true,
+            hasPhoneCall: false,
+            isBluetoothConnected: false,
+            isCarPlayConnected: false,
+            supportsVoicePrompt: true
+        )
+        XCTAssertEqual(btDisconnectedCfg.category, .playback)
+        XCTAssertEqual(btDisconnectedCfg.mode, .voicePrompt)
+
+        // 5. CarPlay forces DuckOthers even when user disables duckOtherApps
+        let carPlayCfg = NKNaviKingAudioSessionPolicy.resolveSessionConfig(
+            allowDuckOthers: true,
+            duckOtherApps: false,
+            interruptSpokenAudio: false,
+            promptPlayAsPhoneCallOnBluetooth: false,
+            useMediaSessionForPrompts: false,
+            useMediaSessionOnlyOnFreeDrive: true,
+            isNavigatingOrSimulating: true,
+            hasPhoneCall: false,
+            isBluetoothConnected: false,
+            isCarPlayConnected: true,
+            supportsVoicePrompt: true
+        )
+        XCTAssertEqual(carPlayCfg.options, [.duckOthers])
+
+        // 6. Media session toggle with onlyOnFreeDrive: Cruise -> Default; Navigating -> VoicePrompt
+        let mediaFreeDrive = NKNaviKingAudioSessionPolicy.resolveMode(
+            useMediaSessionForPrompts: true,
+            useMediaSessionOnlyOnFreeDrive: true,
+            isNavigatingOrSimulating: false,
+            hasPhoneCall: false,
+            supportsVoicePrompt: true
+        )
+        let mediaActiveNav = NKNaviKingAudioSessionPolicy.resolveMode(
+            useMediaSessionForPrompts: true,
+            useMediaSessionOnlyOnFreeDrive: true,
+            isNavigatingOrSimulating: true,
+            hasPhoneCall: false,
+            supportsVoicePrompt: true
+        )
+        let mediaAlways = NKNaviKingAudioSessionPolicy.resolveMode(
+            useMediaSessionForPrompts: true,
+            useMediaSessionOnlyOnFreeDrive: false,
+            isNavigatingOrSimulating: true,
+            hasPhoneCall: false,
+            supportsVoicePrompt: true
+        )
+        XCTAssertEqual(mediaFreeDrive, .default)
+        XCTAssertEqual(mediaActiveNav, .voicePrompt)
+        XCTAssertEqual(mediaAlways, .default)
     }
 }

@@ -602,16 +602,20 @@ private struct VoiceSettingsContainerView: View {
                     )
                 }
 
-                Picker(theme.tr("同時播放音樂行為", "Music Mixing"), selection: $audio.musicMixMode) {
-                    ForEach(NKNavigationMusicMixMode.allCases) { mode in
-                        Text(mode.localizedName(theme.appLanguage)).tag(mode)
-                    }
+                Toggle(isOn: $audio.playVoiceDuringPhoneCall) {
+                    Label(
+                        theme.tr("通話中播報導航語音", "Voice Prompts During Calls", "通話中も案内音声を再生"),
+                        systemImage: "phone.fill"
+                    )
+                    .font(.subheadline)
                 }
 
-                Picker(theme.tr("語音輸出通道", "Voice Output Channel", "音声出力チャンネル"), selection: $audio.voiceOutputChannel) {
-                    ForEach(NKVoiceOutputChannel.allCases) { ch in
-                        Text(ch.localizedName(theme.appLanguage)).tag(ch)
-                    }
+                Toggle(isOn: $audio.duckOtherAppsDuringSpeech) {
+                    Label(
+                        theme.tr("播報語音時降低其他 App 音量", "Duck Other Apps", "案内時に他アプリの音量を下げる"),
+                        systemImage: "speaker.wave.2.fill"
+                    )
+                    .font(.subheadline)
                 }
 
                 if audio.isContinuousVolumeTestPlaying && !audio.lastAudioDiagnosticsSummary.isEmpty {
@@ -630,6 +634,43 @@ private struct VoiceSettingsContainerView: View {
                 Toggle(isOn: $theme.enableRerouteVoicePrompt) {
                     Label(theme.tr("偏離時播報重新規劃語音", "Announce Recalculating"), systemImage: "arrow.triangle.branch")
                         .font(.subheadline)
+                }
+            }
+
+            // 4. Advanced Audio & Bluetooth Routing (NaviKingTM Standard)
+            Section(theme.tr("藍牙與進階音訊", "Bluetooth & Advanced Audio", "Bluetooth・詳細音声")) {
+                Toggle(isOn: $audio.interruptSpokenAudioDuringSpeech) {
+                    Label(
+                        theme.tr("導航播報暫停語音音訊", "Pause Spoken Audio (Podcasts)", "案内時にポッドキャストを一時停止"),
+                        systemImage: "pause.circle.fill"
+                    )
+                    .font(.subheadline)
+                }
+
+                Toggle(isOn: $audio.promptPlayAsPhoneCallOnBluetooth) {
+                    Label(
+                        theme.tr("藍牙裝置以通話方式播報", "Bluetooth Phone-Call Channel (HFP)", "Bluetooth通話チャンネルで案内"),
+                        systemImage: "phone.connection.fill"
+                    )
+                    .font(.subheadline)
+                }
+
+                Toggle(isOn: $audio.useMediaSessionForPrompts) {
+                    Label(
+                        theme.tr("使用媒體音量播報導航語音", "Use Media Volume for Prompts", "メディア音量で案内音声を再生"),
+                        systemImage: "music.note"
+                    )
+                    .font(.subheadline)
+                }
+
+                if audio.useMediaSessionForPrompts {
+                    Toggle(isOn: $audio.useMediaSessionOnlyOnFreeDrive) {
+                        Label(
+                            theme.tr("僅於巡航模式使用媒體音量", "Media Volume in Cruise Only", "巡航モード時のみメディア音量"),
+                            systemImage: "car.fill"
+                        )
+                        .font(.subheadline)
+                    }
                 }
             }
         }

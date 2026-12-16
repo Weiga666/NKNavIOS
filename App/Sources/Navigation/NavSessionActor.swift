@@ -76,7 +76,9 @@ public enum NKDeveloperVoiceTestKind: String, Sendable {
 @Observable
 public final class NavSessionController {
     // Default to always-on Cruise Radar protection on app launch!
-    public private(set) var driveMode: NKNavigationDriveMode = .cruiseRadar
+    public private(set) var driveMode: NKNavigationDriveMode = .cruiseRadar {
+        didSet { syncAudioNavigationState() }
+    }
     public var preferences = NKRoutePreferences()
 
     // Live Telemetry & Map-Matched Road State
@@ -169,7 +171,9 @@ public final class NavSessionController {
     var lastRerouteTimestamp: TimeInterval = 0
 
     // Simulation Mode (realistic 1x / 2x arc-length speed + Bug #93 custom km/h override)
-    public internal(set) var isSimulating: Bool = false
+    public internal(set) var isSimulating: Bool = false {
+        didSet { syncAudioNavigationState() }
+    }
     public var simulationSpeedMultiplier: Double = 1.0
     public var simulationUseCustomSpeed: Bool = false
     public var simulationCustomSpeedKmh: Double = 60.0
@@ -247,11 +251,21 @@ public final class NavSessionController {
             }
         }
         refreshIdleTimerAndPerformanceMode()
+        syncAudioNavigationState()
+    }
+
+    private func syncAudioNavigationState() {
+        audioManager.isNavigatingOrSimulating = (driveMode == .activeNavigation || isSimulating)
     }
 
     public func setSceneActive(_ active: Bool) {
         isAppForegroundActive = active
         refreshIdleTimerAndPerformanceMode()
+        syncAudioNavigationState()
+    }
+
+    private func syncAudioNavigationState() {
+        audioManager.isNavigatingOrSimulating = (driveMode == .activeNavigation || isSimulating)
     }
 
     /// Bug #30 & Req #60 (v1.0.27) Fix: Applies independent IMU sampling rate & screen idle-timer policy.
@@ -422,6 +436,11 @@ public final class NavSessionController {
         destinationEtaWeather = nil
         driveMode = .cruiseRadar
         refreshIdleTimerAndPerformanceMode()
+        syncAudioNavigationState()
+    }
+
+    private func syncAudioNavigationState() {
+        audioManager.isNavigatingOrSimulating = (driveMode == .activeNavigation || isSimulating)
     }
 
     // MARK: - Start / Stop Modes
