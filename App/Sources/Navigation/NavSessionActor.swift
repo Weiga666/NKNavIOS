@@ -150,6 +150,8 @@ public final class NavSessionController {
     public internal(set) var approachingCameras: [NKSpeedCameraAlert] = []
     public internal(set) var activeSectionSpeedZone: NKSectionSpeedZoneState?
     public internal(set) var destinationEtaWeather: NKDestinationWeatherSummary?
+    /// Req #116 (v1.0.63): Spatially sampled hourly forecasts along the active route for instant per-step weather badges.
+    public internal(set) var routeWeatherSamples: [NKRouteWeatherSample] = []
 
     var loadedJunctionImageName: String?
     var dismissedJunctionImageName: String?
@@ -569,13 +571,56 @@ public final class NavSessionController {
         )
 
         let etaDate = Date().addingTimeInterval(route.expectedTravelTimeSeconds)
-        if let weather = await liveClient.fetchEtaWeather(at: destination, arrivalTime: etaDate) {
-            destinationEtaWeather = weather
+        let samples = await liveClient.fetchRouteWeatherSamples(
+            coordinates: route.coordinates,
+            totalDistanceMeters: route.totalDistanceMeters
+        )
+        if driveMode == .activeNavigation {
+            routeWeatherSamples = samples
+        }
+        if let weather = samples.last?.summary(at: etaDate)
+            ?? (await liveClient.fetchEtaWeather(at: destination, arrivalTime: etaDate)) {
+            if driveMode == .activeNavigation {
+                destinationEtaWeather = weather
+            }
             // Req #76: Rainy destination reminder Easter Egg (slot 990008) when >= 60% rain chance
             if themeManager.enableVoiceGuidance && weather.precipitationProbabilityPercent >= 60 {
                 audioManager.enqueueEasterEggPrompt(slotID: 990008, cooldownSeconds: 300.0, allowQueueIfBusy: true)
             }
         }
+    }
+
+    /// Req #116 (v1.0.63): Predicts compact weather icon + precipitation `%` for the exact estimated arrival time
+    /// after completing `stepIndex` along the currently active route!
+    public func predictedWeatherBadge(forStepAt stepIndex: Int, referenceDate: Date = Date()) -> NKStepWeatherBadge? {
+        guard let route = activeRoute, stepIndex >= 0, stepIndex < route.steps.count else { return nil }
+        var etaOffsetSec: Double = 0.0
+        if stepIndex <= currentStepIndex {
+            let curStep = route.steps[min(currentStepIndex, route.steps.count - 1)]
+            let ratio = curStep.distanceMeters > 1.0
+                ? min(1.0, max(0.0, distanceToNextManeuverMeters / curStep.distanceMeters))
+                : 0.0
+            etaOffsetSec = curStep.durationSeconds * ratio
+        } else {
+            let curStep = route.steps[min(currentStepIndex, route.steps.count - 1)]
+            let firstRatio = curStep.distanceMeters > 1.0
+                ? min(1.0, max(0.0, distanceToNextManeuverMeters / curStep.distanceMeters))
+                : 0.0
+            etaOffsetSec += curStep.durationSeconds * firstRatio
+            if currentStepIndex + 1 <= stepIndex {
+                for idx in (currentStepIndex + 1)...stepIndex {
+                    etaOffsetSec += max(0.0, route.steps[idx].durationSeconds)
+                }
+            }
+        }
+        let stepCoord = route.steps[stepIndex].coordinate
+        let targetDate = referenceDate.addingTimeInterval(max(0.0, etaOffsetSec))
+        return ServerlessLiveClient.weatherBadge(
+            for: stepCoord,
+            at: targetDate,
+            samples: routeWeatherSamples,
+            fallback: destinationEtaWeather
+        )
     }
 
     func applyNewActiveRoute(_ route: NKCalculatedRoute) {
@@ -656,6 +701,7 @@ public final class NavSessionController {
         dismissedJunctionImageName = nil
         activeJunctionImage = nil
         destinationEtaWeather = nil
+        routeWeatherSamples = []
         showParallelLayerSwitchButton = false
         preferences.startLayer = .automatic
     }
@@ -694,6 +740,7 @@ public final class NavSessionController {
         lastSectionOverspeedVoiceTimestamp = 0
         lastSectionTargetSpeedKmh = nil
         destinationEtaWeather = nil
+        routeWeatherSamples = []
         showParallelLayerSwitchButton = false
         preferences.startLayer = .automatic
         themeManager.setTunnelEnvironment(false)

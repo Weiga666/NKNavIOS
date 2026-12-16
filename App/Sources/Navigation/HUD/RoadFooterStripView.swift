@@ -8,6 +8,9 @@ import NKMapCoreSwift
 struct CurrentRoadFooterStripView: View {
     let nav: NavSessionController
     let theme: ThemeManager
+    /// Req #115 (v1.0.63): When `true`, embeds seamlessly as the bottom footer band INSIDE the active navigation ETA card
+    /// (without an extra outer glass pill), preserving parallel-lane switching, Emergency SOS long-press & Parked Finder triple-tap!
+    var embeddedInBottomCard: Bool = false
     var onLongPressEmergencyCard: (() -> Void)? = nil
     var onTripleTapParkedFinder: (() -> Void)? = nil
 
@@ -66,7 +69,11 @@ struct CurrentRoadFooterStripView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .nkAppleMapsSheetGlass(theme, cornerRadius: 100)
+                .background(
+                    embeddedInBottomCard ? Color.primary.opacity(0.08) : Color.clear,
+                    in: Capsule()
+                )
+                .modifier(ConditionalStandalonePillGlass(isEnabled: !embeddedInBottomCard, theme: theme, cornerRadius: 100))
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
@@ -113,7 +120,7 @@ struct CurrentRoadFooterStripView: View {
                     .clipped()
                 }
                 .padding(.bottom, 6)
-                .nkAppleMapsSheetGlass(theme, cornerRadius: 26)
+                .modifier(ConditionalStandalonePillGlass(isEnabled: !embeddedInBottomCard, theme: theme, cornerRadius: 26))
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
@@ -209,9 +216,18 @@ struct CurrentRoadFooterStripView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 6.5)
-                .nkAppleMapsSheetGlass(theme, cornerRadius: 100)
+                .padding(.horizontal, embeddedInBottomCard ? 14 : 13)
+                .padding(.vertical, embeddedInBottomCard ? 8 : 6.5)
+                .frame(maxWidth: embeddedInBottomCard ? .infinity : nil)
+                .background(embeddedInBottomCard ? Color.primary.opacity(0.05) : Color.clear)
+                .overlay(alignment: .top) {
+                    if embeddedInBottomCard {
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.10))
+                            .frame(height: 0.5)
+                    }
+                }
+                .modifier(ConditionalStandalonePillGlass(isEnabled: !embeddedInBottomCard, theme: theme, cornerRadius: 100))
             }
             .buttonStyle(.plain)
             .simultaneousGesture(
@@ -265,6 +281,20 @@ struct CurrentRoadFooterStripView: View {
             withAnimation(.easeOut(duration: 0.25)) {
                 showNoParallelToast = false
             }
+        }
+    }
+}
+
+private struct ConditionalStandalonePillGlass: ViewModifier {
+    let isEnabled: Bool
+    let theme: ThemeManager
+    let cornerRadius: CGFloat
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.nkAppleMapsSheetGlass(theme, cornerRadius: cornerRadius)
+        } else {
+            content
         }
     }
 }

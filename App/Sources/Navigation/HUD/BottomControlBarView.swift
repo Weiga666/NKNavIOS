@@ -1,18 +1,22 @@
 import SwiftUI
+import UIKit
 import NKMapCoreSwift
 
-/// Req #109 (v1.0.61): Authentic iOS 26 Apple Maps Floating 3-Column Liquid Glass Navigation Card.
-/// - Displays Arrival Clock Time (`15:49 抵達`), Remaining Minutes (`23 分`), and Distance (`8.2 km`)
-///   in crisp equal-width tabular columns inside a concentric `30pt` crystal glass card with top grabber pill.
-/// - Preserves 100% of all navigation actions (Add Stop / Extend Route, Simulation Speed/Multiplier/Toggle in Dev mode,
-///   and End Navigation) in a clean smoothly collapsible strip inside the same card!
+/// Req #109 (v1.0.61), #114 & #115 (v1.0.63): Authentic iOS 26 Apple Maps Floating 3-Column Liquid Glass Navigation Card.
+/// - Interactive top grabber pill: drag UP (or tap) to expand route actions & simulation controls; drag DOWN to collapse!
+/// - Displays Arrival Clock Time (`15:49 抵達`), Remaining Minutes (`23 分`), and Distance (`8.2 km`) in equal-width columns.
+/// - Integrates `CurrentRoadFooterStripView` cleanly at the very bottom of the same concentric `30pt` glass card!
 struct BottomNavigationControlBarView: View {
     let nav: NavSessionController
     let theme: ThemeManager
-    let showActionButtons: Bool
+    @Binding var isExpanded: Bool
     var compact: Bool = false
     let onOpenWaypoints: () -> Void
-    let onExpandControls: () -> Void
+    let onUserInteraction: () -> Void
+    var onLongPressRoadFooter: (() -> Void)? = nil
+    var onTripleTapRoadFooter: (() -> Void)? = nil
+
+    @State private var liveDragDelta: CGFloat = 0
 
     private func arrivalTimeText(now: Date) -> String {
         let etaDate = now.addingTimeInterval(max(60.0, nav.remainingDurationSeconds))
@@ -40,44 +44,78 @@ struct BottomNavigationControlBarView: View {
         return ("\(max(10, Int((m / 10.0).rounded() * 10)))", "m")
     }
 
+    private func bottomVerticalDragGesture() -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .local)
+            .onChanged { value in
+                guard Swift.abs(value.translation.height) > Swift.abs(value.translation.width) * 0.7 else { return }
+                let raw = value.translation.height
+                if isExpanded {
+                    liveDragDelta = max(-14, min(36, raw * 0.35))
+                } else {
+                    liveDragDelta = max(-36, min(14, raw * 0.35))
+                }
+            }
+            .onEnded { value in
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                    liveDragDelta = 0
+                    if !isExpanded && (value.translation.height < -22 || value.predictedEndTranslation.height < -44) {
+                        isExpanded = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onUserInteraction()
+                    } else if isExpanded && (value.translation.height > 22 || value.predictedEndTranslation.height > 44) {
+                        isExpanded = false
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onUserInteraction()
+                    }
+                }
+            }
+    }
+
     var body: some View {
         let timePair = remainingTimePair
         let distPair = remainingDistancePair
 
         VStack(spacing: 0) {
-            // Iconic Apple Maps top centered grabber pill
-            Capsule()
-                .fill(Color.primary.opacity(0.22))
-                .frame(width: 36, height: 4)
-                .padding(.top, 8)
-                .padding(.bottom, 10)
+            // Iconic Apple Maps top centered grabber pill + 3-Column Metrics (drag UP to expand, drag DOWN / tap to toggle)
+            VStack(spacing: 0) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.28))
+                    .frame(width: 38, height: 4)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
 
-            // Iconic 3-Column Metrics Row: Arrival | Minutes | Distance
-            HStack(spacing: 0) {
-                TimelineView(.periodic(from: .now, by: 30)) { context in
+                // Iconic 3-Column Metrics Row: Arrival | Minutes | Distance
+                HStack(spacing: 0) {
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
+                        metricColumn(
+                            value: arrivalTimeText(now: context.date),
+                            label: theme.tr("抵達", "arrival", "到着")
+                        )
+                    }
                     metricColumn(
-                        value: arrivalTimeText(now: context.date),
-                        label: theme.tr("抵達", "arrival", "到着")
+                        value: timePair.value,
+                        label: timePair.unit
+                    )
+                    metricColumn(
+                        value: distPair.value,
+                        label: distPair.unit
                     )
                 }
-                metricColumn(
-                    value: timePair.value,
-                    label: timePair.unit
-                )
-                metricColumn(
-                    value: distPair.value,
-                    label: distPair.unit
-                )
+                .padding(.horizontal, compact ? 10 : 12)
+                .padding(.bottom, isExpanded ? (compact ? 8 : 11) : (compact ? 8 : 11))
             }
-            .padding(.horizontal, compact ? 10 : 12)
-            .padding(.bottom, showActionButtons ? (compact ? 8 : 12) : (compact ? 10 : 14))
             .contentShape(Rectangle())
             .onTapGesture {
-                onExpandControls()
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                    isExpanded.toggle()
+                }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onUserInteraction()
             }
+            .highPriorityGesture(bottomVerticalDragGesture())
 
             // Expandable Compact Action Strip (all buttons preserved cleanly!)
-            if showActionButtons {
+            if isExpanded {
                 Rectangle()
                     .fill(Color.primary.opacity(0.10))
                     .frame(height: 0.5)
@@ -204,10 +242,20 @@ struct BottomNavigationControlBarView: View {
                 .padding(.vertical, 10)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+
+            // Req #115 (v1.0.63): Road Name, District, Lane Badge & Doorplate integrated at the very bottom of this card!
+            CurrentRoadFooterStripView(
+                nav: nav,
+                theme: theme,
+                embeddedInBottomCard: true,
+                onLongPressEmergencyCard: onLongPressRoadFooter,
+                onTripleTapParkedFinder: onTripleTapRoadFooter
+            )
         }
         .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
         .nkAppleMapsSheetGlass(theme, cornerRadius: 30)
-        .animation(.spring(response: 0.34, dampingFraction: 0.85), value: showActionButtons)
+        .offset(y: liveDragDelta * 0.28)
+        .animation(.spring(response: 0.34, dampingFraction: 0.85), value: isExpanded)
     }
 
     private func metricColumn(value: String, label: String) -> some View {

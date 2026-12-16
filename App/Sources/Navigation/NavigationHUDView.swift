@@ -29,6 +29,8 @@ public struct NavigationHUDView: View {
     public var onTripleTapRoadFooter: () -> Void
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var isTopStepsExpanded: Bool = false
+    @State private var isBottomControlsExpanded: Bool = false
 
     private var isLandscape: Bool { verticalSizeClass == .compact }
 
@@ -81,6 +83,12 @@ public struct NavigationHUDView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
+        .onChange(of: nav.driveMode) { _, newMode in
+            if newMode != .activeNavigation {
+                isTopStepsExpanded = false
+                isBottomControlsExpanded = false
+            }
+        }
     }
 
     private var portraitHUDLayout: some View {
@@ -91,8 +99,10 @@ public struct NavigationHUDView: View {
                     nav: nav,
                     theme: theme,
                     compact: false,
+                    isStepsExpanded: $isTopStepsExpanded,
                     onInspectEnforcement: onInspectEnforcement,
-                    onLongPressSpeedometer: onLongPressSpeedometer
+                    onLongPressSpeedometer: onLongPressSpeedometer,
+                    onUserInteraction: onHudInteraction
                 )
             } else {
                 HStack(alignment: .top, spacing: 8) {
@@ -112,8 +122,10 @@ public struct NavigationHUDView: View {
                         nav: nav,
                         theme: theme,
                         compact: false,
+                        isStepsExpanded: .constant(false),
                         onInspectEnforcement: onInspectEnforcement,
-                        onLongPressSpeedometer: onLongPressSpeedometer
+                        onLongPressSpeedometer: onLongPressSpeedometer,
+                        onUserInteraction: onHudInteraction
                     )
                 }
             }
@@ -169,33 +181,29 @@ public struct NavigationHUDView: View {
                 RecenterCameraButtonView(theme: theme, isFollowingMapCamera: $isFollowingMapCamera)
             }
 
-            if showControls {
-                HStack(alignment: .bottom) {
-                    EtaWeatherSlotView(nav: nav, theme: theme)
-                    Spacer(minLength: 0)
-                }
-                .transition(.opacity)
-            }
-
-            // Req #109 (v1.0.61): Keep the iconic 30pt Apple Maps floating ETA sheet flush at the concentric bottom edge,
-            // with the whisper-slim road-name capsule tucked cleanly right above it!
-            CurrentRoadFooterStripView(
-                nav: nav,
-                theme: theme,
-                onLongPressEmergencyCard: onLongPressRoadFooter,
-                onTripleTapParkedFinder: onTripleTapRoadFooter
-            )
-
+            // Req #115 & #116 (v1.0.63):
+            // - During Active Navigation: Road Footer is integrated at the bottom of the 3-column ETA card,
+            //   and per-step Weather (icon + %) is integrated directly inside the Top Banner & its pulled-down drawer!
+            // - During Cruise Radar (no bottom ETA card): keep the standalone floating road-name pill at bottom.
             if nav.driveMode == .activeNavigation {
                 BottomNavigationControlBarView(
                     nav: nav,
                     theme: theme,
-                    showActionButtons: showControls,
+                    isExpanded: $isBottomControlsExpanded,
                     onOpenWaypoints: {
                         onHudInteraction()
                         onOpenWaypoints()
                     },
-                    onExpandControls: onHudInteraction
+                    onUserInteraction: onHudInteraction,
+                    onLongPressRoadFooter: onLongPressRoadFooter,
+                    onTripleTapRoadFooter: onTripleTapRoadFooter
+                )
+            } else {
+                CurrentRoadFooterStripView(
+                    nav: nav,
+                    theme: theme,
+                    onLongPressEmergencyCard: onLongPressRoadFooter,
+                    onTripleTapParkedFinder: onTripleTapRoadFooter
                 )
             }
         }
@@ -210,8 +218,10 @@ public struct NavigationHUDView: View {
                     nav: nav,
                     theme: theme,
                     compact: true,
+                    isStepsExpanded: $isTopStepsExpanded,
                     onInspectEnforcement: onInspectEnforcement,
-                    onLongPressSpeedometer: onLongPressSpeedometer
+                    onLongPressSpeedometer: onLongPressSpeedometer,
+                    onUserInteraction: onHudInteraction
                 )
             } else {
                 HStack(alignment: .top, spacing: 8) {
@@ -231,8 +241,10 @@ public struct NavigationHUDView: View {
                         nav: nav,
                         theme: theme,
                         compact: true,
+                        isStepsExpanded: .constant(false),
                         onInspectEnforcement: onInspectEnforcement,
-                        onLongPressSpeedometer: onLongPressSpeedometer
+                        onLongPressSpeedometer: onLongPressSpeedometer,
+                        onUserInteraction: onHudInteraction
                     )
                 }
             }
@@ -261,16 +273,14 @@ public struct NavigationHUDView: View {
                             .frame(maxWidth: 320)
                     }
                     Spacer(minLength: 4)
-                    if showControls {
-                        EtaWeatherSlotView(nav: nav, theme: theme)
-                            .transition(.opacity)
+                    if nav.driveMode != .activeNavigation {
+                        CurrentRoadFooterStripView(
+                            nav: nav,
+                            theme: theme,
+                            onLongPressEmergencyCard: onLongPressRoadFooter,
+                            onTripleTapParkedFinder: onTripleTapRoadFooter
+                        )
                     }
-                    CurrentRoadFooterStripView(
-                        nav: nav,
-                        theme: theme,
-                        onLongPressEmergencyCard: onLongPressRoadFooter,
-                        onTripleTapParkedFinder: onTripleTapRoadFooter
-                    )
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -284,15 +294,17 @@ public struct NavigationHUDView: View {
                             BottomNavigationControlBarView(
                                 nav: nav,
                                 theme: theme,
-                                showActionButtons: showControls,
+                                isExpanded: $isBottomControlsExpanded,
                                 compact: true,
                                 onOpenWaypoints: {
                                     onHudInteraction()
                                     onOpenWaypoints()
                                 },
-                                onExpandControls: onHudInteraction
+                                onUserInteraction: onHudInteraction,
+                                onLongPressRoadFooter: onLongPressRoadFooter,
+                                onTripleTapRoadFooter: onTripleTapRoadFooter
                             )
-                            .frame(maxWidth: 330)
+                            .frame(maxWidth: 340)
                         }
                     }
                 }
@@ -404,39 +416,6 @@ private struct JunctionRealViewCard: View {
                 .accessibilityLabel("關閉路口實景圖")
             }
             .transition(AnyTransition.move(edge: .top).combined(with: .opacity))
-        }
-    }
-}
-
-private struct EtaWeatherSlotView: View {
-    let nav: NavSessionController
-    let theme: ThemeManager
-
-    var body: some View {
-        if let weather = nav.destinationEtaWeather {
-            let rainAlert = (nav.preferences.vehicle != .car && weather.precipitationProbabilityPercent >= 60)
-            HStack(spacing: 7) {
-                Image(systemName: rainAlert ? "cloud.heavyrain.fill" : weather.sfSymbolName)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(rainAlert ? Color.orange : Color.primary)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(theme.tr(
-                        "抵達時 \(Int(weather.temperatureCelsius.rounded()))°C • 降雨 \(weather.precipitationProbabilityPercent)%",
-                        "ETA \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%",
-                        "到着時 \(Int(weather.temperatureCelsius.rounded()))°C • 降水 \(weather.precipitationProbabilityPercent)%"
-                    ))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.primary)
-                    if rainAlert {
-                        Text(theme.tr("建議騎士備妥雨衣", "Rain gear recommended"))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.orange)
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .nkAppleMapsSheetGlass(theme, cornerRadius: 100)
         }
     }
 }

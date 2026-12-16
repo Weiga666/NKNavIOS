@@ -1095,4 +1095,49 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(mgr.voiceBoostLevel, .ultra)
         XCTAssertEqual(mgr.bluetoothLeadInSilenceMs, 240)
     }
+
+    /// Req #116 (v1.0.63): Verifies per-step spatial + temporal ETA weather lookup selects both the nearest
+    /// geographic sample along the route AND the closest hourly forecast slot for that maneuver's arrival time.
+    func testRouteStepSpatialAndTemporalWeatherBadgeLookup() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let t1 = t0.addingTimeInterval(3600)
+        let taipeiSample = NKRouteWeatherSample(
+            latitude: 25.033,
+            longitude: 121.565,
+            hourlyDates: [t0, t1],
+            hourlyTemperaturesC: [26.0, 24.0],
+            hourlyRainProbabilities: [15, 45],
+            hourlyWeatherCodes: [1, 3],
+            hourlyWindKmh: [8.0, 12.0]
+        )
+        let hsinchuSample = NKRouteWeatherSample(
+            latitude: 24.804,
+            longitude: 120.971,
+            hourlyDates: [t0, t1],
+            hourlyTemperaturesC: [23.0, 21.0],
+            hourlyRainProbabilities: [20, 80],
+            hourlyWeatherCodes: [2, 61],
+            hourlyWindKmh: [15.0, 22.0]
+        )
+
+        // Near Taipei right now (t0 + 10m) -> Taipei t0 (15%, cloud.sun.fill)
+        let nearStart = ServerlessLiveClient.weatherBadge(
+            for: CLLocationCoordinate2D(latitude: 25.01, longitude: 121.53),
+            at: t0.addingTimeInterval(600),
+            samples: [taipeiSample, hsinchuSample],
+            fallback: nil
+        )
+        XCTAssertEqual(nearStart?.precipitationProbabilityPercent, 15)
+        XCTAssertEqual(nearStart?.sfSymbolName, "cloud.sun.fill")
+
+        // Near Hsinchu 55 minutes later -> Hsinchu t1 (80%, cloud.rain.fill)
+        let nearDest = ServerlessLiveClient.weatherBadge(
+            for: CLLocationCoordinate2D(latitude: 24.82, longitude: 120.99),
+            at: t0.addingTimeInterval(3300),
+            samples: [taipeiSample, hsinchuSample],
+            fallback: nil
+        )
+        XCTAssertEqual(nearDest?.precipitationProbabilityPercent, 80)
+        XCTAssertEqual(nearDest?.sfSymbolName, "cloud.rain.fill")
+    }
 }

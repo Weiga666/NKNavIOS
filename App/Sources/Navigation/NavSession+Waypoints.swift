@@ -137,6 +137,19 @@ extension NavSessionController {
     private func refreshDestinationEtaWeather(for dest: CLLocationCoordinate2D) async {
         let etaSec = activeRoute?.expectedTravelTimeSeconds ?? 900
         let etaDate = Date().addingTimeInterval(etaSec)
+        if let route = activeRoute, driveMode == .activeNavigation {
+            let samples = await liveClient.fetchRouteWeatherSamples(
+                coordinates: route.coordinates,
+                totalDistanceMeters: route.totalDistanceMeters
+            )
+            if driveMode == .activeNavigation {
+                routeWeatherSamples = samples
+                if let w = samples.last?.summary(at: etaDate) {
+                    destinationEtaWeather = w
+                    return
+                }
+            }
+        }
         if let w = await liveClient.fetchEtaWeather(at: dest, arrivalTime: etaDate),
            (driveMode == .activeNavigation || driveMode == .routePreview) {
             destinationEtaWeather = w

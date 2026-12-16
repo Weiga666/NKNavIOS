@@ -178,8 +178,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.62"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "64"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.63"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "65"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -893,14 +893,59 @@ private struct ThemeAppearanceSubView: View {
                     set: { theme.selectedPreset = .custom; theme.routeGlowColor = $0 }
                 ), supportsOpacity: false)
 
-                VStack(alignment: .leading) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text(theme.tr(
-                        "玻璃透明度：\(Int(theme.glassOpacity * 100))%",
-                        "Glass Opacity: \(Int(theme.glassOpacity * 100))%",
-                        "ガラス透明度：\(Int(theme.glassOpacity * 100))%"
+                        "玻璃不透明度：\(Int((theme.glassOpacity * 100).rounded()))%",
+                        "Glass Opacity: \(Int((theme.glassOpacity * 100).rounded()))%",
+                        "ガラス不透明度：\(Int((theme.glassOpacity * 100).rounded()))%"
                     ))
                         .font(.caption)
                     Slider(value: $theme.glassOpacity, in: 0.25...0.92)
+
+                    // Bug #135 (v1.0.63): Live visual preview over a simulated map grid so opacity changes are visible immediately!
+                    ZStack {
+                        LinearGradient(
+                            colors: theme.effectiveDarkMapMode
+                                ? [Color(hex: "#0D1B2A"), Color(hex: "#1B3A5C"), Color(hex: "#153B2C")]
+                                : [Color(hex: "#D6E8F8"), Color(hex: "#B7D6EE"), Color(hex: "#C5E8C8")],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        Path { p in
+                            p.move(to: CGPoint(x: 16, y: 58))
+                            p.addLine(to: CGPoint(x: 140, y: 22))
+                            p.addLine(to: CGPoint(x: 290, y: 44))
+                        }
+                        .stroke(theme.routeGlowColor, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+
+                        HStack(spacing: 10) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.turn.up.right")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.white)
+                                Text("620 m")
+                                    .font(.caption.bold().monospacedDigit())
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .nkAppleMapsTopBannerGlass(theme, cornerRadius: 14)
+
+                            HStack(spacing: 6) {
+                                Text("24")
+                                    .font(.caption.bold().monospacedDigit())
+                                Text(theme.tr("分", "min", "分"))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .nkAppleMapsSheetGlass(theme, cornerRadius: 14)
+                        }
+                    }
+                    .frame(height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
                 }
             }
 

@@ -1,33 +1,89 @@
 import SwiftUI
+import UIKit
 import NKMapCoreSwift
 
-/// Req #109 (v1.0.61) + Bug #24 & Audit #2 Granularly Isolated iOS 26 Apple Maps Smoked-Glass Top Banner:
+/// Req #109 (v1.0.61), #114 & #116 (v1.0.63) + Bug #24 & Audit #2 Granularly Isolated iOS 26 Apple Maps Smoked-Glass Top Banner:
 /// - Upper primary tier: crisp pure-white maneuver arrow, distance, road name & observation-isolated speedometer cluster.
 /// - Lower integrated translucent tier (within the same `28pt` continuous glass card): overhead signpost, monochrome
-///   lane arrows, next-step "Then / 然後" preview, active speed camera & section speed status, plus a subtle bottom handle.
+///   lane arrows, next-step "Then / 然後" preview WITH compact rightmost weather icon + rain `%`, active speed camera &
+///   section speed status, interactive drag-down / tap handle opening upcoming turn-by-turn steps with per-step ETA weather!
 /// - `TopUnifiedNavAndSpeedBannerCard` NEVER reads `nav.currentSpeedKmh` directly so high-frequency speed ticks only
 ///   invalidate `TopSpeedAndLimitClusterView` and `TopBannerOverspeedTintBackground`.
 struct TopUnifiedNavAndSpeedBannerCard: View {
     let nav: NavSessionController
     let theme: ThemeManager
     let compact: Bool
+    @Binding var isStepsExpanded: Bool
     let onInspectEnforcement: ((NKEnforcementDetailItem) -> Void)?
     var onLongPressSpeedometer: (() -> Void)? = nil
+    var onUserInteraction: (() -> Void)? = nil
+
+    @State private var liveDragDelta: CGFloat = 0
 
     private var btnScale: CGFloat {
         let base: CGFloat = compact ? 0.90 : 1.0
         return theme.isGloveLargeButtonMode ? (base * 1.12) : base
     }
 
-    private func nextActionableStep(in route: NKCalculatedRoute, after idx: Int) -> NKRouteStep? {
+    private func nextActionableStepEntry(in route: NKCalculatedRoute, after idx: Int) -> (index: Int, step: NKRouteStep)? {
         guard idx + 1 < route.steps.count else { return nil }
         for k in (idx + 1)..<route.steps.count {
             let cand = route.steps[k]
             if cand.maneuver == .depart { continue }
             if cand.maneuver != .arrive && cand.voiceSemanticCode == 900003 { continue }
-            return cand
+            return (k, cand)
         }
         return nil
+    }
+
+    private struct UpcomingStepEntry: Identifiable {
+        let index: Int
+        let step: NKRouteStep
+        var id: Int { index }
+    }
+
+    private func upcomingActionableStepEntries(in route: NKCalculatedRoute, from idx: Int) -> [UpcomingStepEntry] {
+        var list: [UpcomingStepEntry] = []
+        let start = min(max(0, idx + 1), route.steps.count)
+        if start < route.steps.count {
+            for k in start..<route.steps.count {
+                let cand = route.steps[k]
+                if cand.maneuver == .depart { continue }
+                if cand.maneuver != .arrive && cand.voiceSemanticCode == 900003 && cand.voiceSemanticCode != 900018 { continue }
+                list.append(UpcomingStepEntry(index: k, step: cand))
+            }
+        }
+        if list.isEmpty && idx < route.steps.count {
+            list.append(UpcomingStepEntry(index: idx, step: route.steps[idx]))
+        }
+        return list
+    }
+
+    private func handleVerticalDragGesture() -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .local)
+            .onChanged { value in
+                guard Swift.abs(value.translation.height) > Swift.abs(value.translation.width) * 0.7 else { return }
+                let raw = value.translation.height
+                if isStepsExpanded {
+                    liveDragDelta = max(-36, min(16, raw * 0.35))
+                } else {
+                    liveDragDelta = max(-14, min(36, raw * 0.35))
+                }
+            }
+            .onEnded { value in
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                    liveDragDelta = 0
+                    if !isStepsExpanded && (value.translation.height > 22 || value.predictedEndTranslation.height > 44) {
+                        isStepsExpanded = true
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onUserInteraction?()
+                    } else if isStepsExpanded && (value.translation.height < -22 || value.predictedEndTranslation.height < -44) {
+                        isStepsExpanded = false
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onUserInteraction?()
+                    }
+                }
+            }
     }
 
     var body: some View {
@@ -41,14 +97,13 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
            let route = nav.activeRoute,
            nav.currentStepIndex < route.steps.count {
             let step = route.steps[nav.currentStepIndex]
-            let nextStep = nextActionableStep(in: route, after: nav.currentStepIndex)
+            let nextEntry = nextActionableStepEntry(in: route, after: nav.currentStepIndex)
             let maxLaneDisplayMeters: Double = (step.roadFRC <= 1) ? 800.0 : 400.0
             let showLaneGuidance = (step.maneuver != .depart && step.maneuver != .arrive &&
                 nav.distanceToNextManeuverMeters <= maxLaneDisplayMeters &&
                 (!step.laneArrowMasks.isEmpty || step.recommendedLaneMask != 0))
             let hasSignpost = (step.signpostText?.isEmpty == false)
-            let showNextStepRow = (nextStep != nil && activeCam == nil && activeSectionZone == nil && !hasSignpost)
-            let hasSecondaryTier = hasSignpost || showLaneGuidance || activeCam != nil || activeSectionZone != nil || showNextStepRow
+            let showNextStepRow = (!isStepsExpanded && nextEntry != nil && activeCam == nil && activeSectionZone == nil && !hasSignpost)
             let cornerRadius: CGFloat = compact ? 22 : 28
 
             VStack(spacing: 0) {
@@ -78,76 +133,122 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                 }
                 .padding(.horizontal, compact ? 14 : 18)
                 .padding(.top, compact ? 10 : 14)
-                .padding(.bottom, hasSecondaryTier ? (compact ? 9 : 12) : (compact ? 10 : 14))
+                .padding(.bottom, compact ? 9 : 12)
 
-                // LOWER SECONDARY TIER — Apple Maps Signature Translucent Sub-Band inside the Same Card
-                if hasSecondaryTier {
-                    VStack(alignment: .leading, spacing: compact ? 6 : 8) {
-                        if let spText = step.signpostText, !spText.isEmpty {
-                            TopOverheadSignpostPill(
-                                text: spText,
-                                style: step.signpostBoardStyle,
-                                compact: compact
-                            )
-                        }
-
-                        if showLaneGuidance {
-                            TopMonochromeLaneBarView(
-                                step: step,
-                                theme: theme
-                            )
-                        }
-
-                        if showNextStepRow, let next = nextStep {
-                            TopNextManeuverPreviewRow(
-                                nextStep: next,
-                                theme: theme,
-                                compact: compact
-                            )
-                        }
-
-                        if let sectionZone = activeSectionZone {
-                            TopSectionSpeedLeftTimerRow(
-                                zone: sectionZone,
-                                theme: theme,
-                                btnScale: btnScale,
-                                onInspectEnforcement: onInspectEnforcement
-                            )
-                        }
-
-                        if let cam = activeCam {
-                            TopCameraAlertRowView(
-                                nav: nav,
-                                theme: theme,
-                                cam: cam,
-                                btnScale: btnScale,
-                                onInspectEnforcement: onInspectEnforcement
-                            )
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .transition(.opacity)
-                        }
-
-                        // Apple Maps subtle centered bottom handle pill
-                        HStack {
-                            Spacer(minLength: 0)
-                            Capsule()
-                                .fill(Color.white.opacity(0.28))
-                                .frame(width: 32, height: 3.5)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.top, 1)
+                // LOWER SECONDARY TIER — Always present during active navigation with live drag-down/tap drawer!
+                VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+                    if let spText = step.signpostText, !spText.isEmpty {
+                        TopOverheadSignpostPill(
+                            text: spText,
+                            style: step.signpostBoardStyle,
+                            compact: compact
+                        )
                     }
-                    .padding(.horizontal, compact ? 14 : 18)
-                    .padding(.top, compact ? 8 : 10)
-                    .padding(.bottom, compact ? 7 : 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.white.opacity(0.08))
-                    .overlay(alignment: .top) {
-                        Rectangle()
-                            .fill(Color.white.opacity(0.10))
-                            .frame(height: 0.5)
+
+                    if showLaneGuidance {
+                        TopMonochromeLaneBarView(
+                            step: step,
+                            theme: theme
+                        )
                     }
+
+                    if showNextStepRow, let next = nextEntry {
+                        TopNextManeuverPreviewRow(
+                            nextStep: next.step,
+                            weatherBadge: nav.predictedWeatherBadge(forStepAt: next.index),
+                            theme: theme,
+                            compact: compact
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                                isStepsExpanded = true
+                            }
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onUserInteraction?()
+                        }
+                    }
+
+                    if let sectionZone = activeSectionZone {
+                        TopSectionSpeedLeftTimerRow(
+                            zone: sectionZone,
+                            theme: theme,
+                            btnScale: btnScale,
+                            onInspectEnforcement: onInspectEnforcement
+                        )
+                    }
+
+                    if let cam = activeCam {
+                        TopCameraAlertRowView(
+                            nav: nav,
+                            theme: theme,
+                            cam: cam,
+                            btnScale: btnScale,
+                            onInspectEnforcement: onInspectEnforcement
+                        )
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.opacity)
+                    }
+
+                    // Req #114 & #116 (v1.0.63): Pulled-down upcoming maneuver steps with predicted per-step weather (icon + % only)!
+                    if isStepsExpanded {
+                        let upcoming = upcomingActionableStepEntries(in: route, from: nav.currentStepIndex)
+                        if !upcoming.isEmpty {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.12))
+                                .frame(height: 0.5)
+                                .padding(.vertical, 2)
+
+                            ScrollView(.vertical, showsIndicators: true) {
+                                LazyVStack(spacing: 6) {
+                                    ForEach(upcoming) { entry in
+                                        TopExpandedManeuverStepRow(
+                                            step: entry.step,
+                                            weatherBadge: nav.predictedWeatherBadge(forStepAt: entry.index),
+                                            theme: theme,
+                                            compact: compact
+                                        )
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            .frame(maxHeight: compact ? 168 : 275)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                        }
+                    }
+
+                    // Interactive Apple Maps centered bottom grabber handle (generous touch target: drag DOWN to expand, drag UP or tap to collapse)
+                    HStack {
+                        Spacer(minLength: 0)
+                        Capsule()
+                            .fill(Color.white.opacity(0.38))
+                            .frame(width: 38, height: 4)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                            isStepsExpanded.toggle()
+                        }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onUserInteraction?()
+                    }
+                    .highPriorityGesture(handleVerticalDragGesture())
                 }
+                .padding(.horizontal, compact ? 14 : 18)
+                .padding(.top, compact ? 8 : 10)
+                .padding(.bottom, compact ? 3 : 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white.opacity(0.08))
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.10))
+                        .frame(height: 0.5)
+                }
+                // Only attach drag-to-expand on the whole lower tier when collapsed so scrolling inside
+                // the expanded upcoming-steps ScrollView NEVER accidentally triggers collapse!
+                .simultaneousGesture(handleVerticalDragGesture(), including: isStepsExpanded ? .subviews : .all)
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .background {
@@ -160,6 +261,8 @@ struct TopUnifiedNavAndSpeedBannerCard: View {
                 )
             }
             .nkAppleMapsTopBannerGlass(theme, cornerRadius: cornerRadius)
+            .offset(y: liveDragDelta * 0.28)
+            .animation(.spring(response: 0.34, dampingFraction: 0.84), value: isStepsExpanded)
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activeCam?.id)
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: activeSectionZone?.startCameraID)
             .animation(.spring(response: 0.34, dampingFraction: 0.84), value: nav.driveMode)
@@ -311,9 +414,10 @@ private struct TopPrimaryManeuverHeaderView: View {
     }
 }
 
-/// Apple Maps-style lower-tier "Then / 然後" next-maneuver preview row (matching `↰ Huaxin St Ln 109`).
+/// Apple Maps-style lower-tier "Then / 然後" next-maneuver preview row with compact rightmost weather icon + `%` (Req #116).
 private struct TopNextManeuverPreviewRow: View {
     let nextStep: NKRouteStep
+    let weatherBadge: NKStepWeatherBadge?
     let theme: ThemeManager
     let compact: Bool
 
@@ -345,7 +449,119 @@ private struct TopNextManeuverPreviewRow: View {
                 .foregroundStyle(.white.opacity(0.90))
                 .lineLimit(1)
                 .minimumScaleFactor(0.80)
+
+            Spacer(minLength: 6)
+
+            if let badge = weatherBadge {
+                TopStepCompactWeatherBadgeView(badge: badge)
+            }
         }
+    }
+}
+
+/// Req #114 & #116 (v1.0.63): Upcoming maneuver row inside the pulled-down top banner drawer,
+/// showing maneuver arrow, road/action, leg distance, and rightmost compact weather icon + rain `%` (no text!).
+private struct TopExpandedManeuverStepRow: View {
+    let step: NKRouteStep
+    let weatherBadge: NKStepWeatherBadge?
+    let theme: ThemeManager
+    let compact: Bool
+
+    private var fallbackActionLabel: String {
+        switch step.maneuver {
+        case .turnLeft: return theme.tr("左轉", "Turn left", "左折")
+        case .slightLeft: return theme.tr("靠左行駛", "Keep left", "左寄り")
+        case .sharpLeft: return theme.tr("轉左後方", "Sharp left", "左後方へ")
+        case .turnRight: return theme.tr("右轉", "Turn right", "右折")
+        case .slightRight: return theme.tr("靠右行駛", "Keep right", "右寄り")
+        case .sharpRight: return theme.tr("轉右後方", "Sharp right", "右後方へ")
+        case .uTurn: return theme.tr("迴轉", "U-turn", "Uターン")
+        case .twoStageLeftTurn: return theme.tr("兩段式左轉", "2-stage left", "二段階左折")
+        case .enterRamp: return theme.tr("靠右上匝道", "Ramp right", "右ランプへ")
+        case .enterRampLeft: return theme.tr("靠左上匝道", "Ramp left", "左ランプへ")
+        case .enterRoundabout: return theme.tr("進入圓環", "Roundabout", "ロータリー")
+        case .enterTunnel: return theme.tr("進入隧道", "Tunnel", "トンネル")
+        case .arrive: return theme.tr("抵達目的地", "Arrive at destination", "目的地に到着")
+        default: return theme.tr("繼續行駛", "Continue", "直進")
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: step.maneuver == .arrive ? "flag.checkered" : step.maneuver.sfSymbolName)
+                .font(.system(size: compact ? 13 : 15, weight: .semibold))
+                .foregroundStyle(step.maneuver == .arrive ? Color.green : Color.white.opacity(0.90))
+                .frame(width: 26, height: 26)
+                .background(Color.white.opacity(0.11), in: Circle())
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(step.roadName.isEmpty ? fallbackActionLabel : step.roadName)
+                    .font(.system(size: compact ? 13 : 14, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+
+                HStack(spacing: 6) {
+                    if step.distanceMeters > 0 {
+                        Text(NavigationHUDView.formatDistance(step.distanceMeters))
+                            .font(.caption2.weight(.medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.58))
+                    }
+                    if !step.roadName.isEmpty && step.maneuver != .straight {
+                        Text(fallbackActionLabel)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.52))
+                            .lineLimit(1)
+                    }
+                    if step.hasTrafficLight {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 5, height: 5)
+                    }
+                }
+            }
+
+            Spacer(minLength: 6)
+
+            if let badge = weatherBadge {
+                TopStepCompactWeatherBadgeView(badge: badge)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+}
+
+/// Req #116 (v1.0.63): Ultra-clean icon + `%` only weather indicator (zero text clutter).
+private struct TopStepCompactWeatherBadgeView: View {
+    let badge: NKStepWeatherBadge
+
+    private var iconTint: Color {
+        if badge.precipitationProbabilityPercent >= 45 ||
+            badge.sfSymbolName.contains("rain") ||
+            badge.sfSymbolName.contains("drizzle") {
+            return Color(red: 0.44, green: 0.84, blue: 1.0)
+        }
+        if badge.sfSymbolName == "sun.max.fill" {
+            return Color(red: 1.0, green: 0.85, blue: 0.30)
+        }
+        if badge.sfSymbolName == "cloud.sun.fill" {
+            return Color(red: 1.0, green: 0.88, blue: 0.54)
+        }
+        return Color.white.opacity(0.84)
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: badge.sfSymbolName)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(iconTint)
+            Text("\(badge.precipitationProbabilityPercent)%")
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(badge.precipitationProbabilityPercent >= 50 ? Color(red: 0.56, green: 0.88, blue: 1.0) : Color.white.opacity(0.76))
+        }
+        .fixedSize()
     }
 }
 

@@ -414,6 +414,12 @@ public final class ThemeManager {
 
 // MARK: - iOS 26 Native Liquid Glass ViewModifiers (Apple Maps Minimalist Style + iOS 18 Fallback)
 
+/// Bug #135 (v1.0.63): Normalizes user's `theme.glassOpacity` slider (`0.25...0.92`) into `0.0...1.0`
+/// so ALL Apple Maps Liquid Glass surfaces visibly scale from airy ultra-transparent glass to deep frosted solid!
+private func normalizedGlassOpacityProgress(_ rawOpacity: Double) -> Double {
+    min(1.0, max(0.0, (rawOpacity - 0.25) / (0.92 - 0.25)))
+}
+
 /// Authentic iOS 26 Apple Maps smoked dark frosted glass for the Top Navigation Banner:
 /// high-contrast neutral charcoal glass with pure white foreground over both light & dark maps.
 public struct NKAppleMapsTopBannerGlassModifier: ViewModifier {
@@ -425,44 +431,49 @@ public struct NKAppleMapsTopBannerGlassModifier: ViewModifier {
         let smokeColor = theme.isTunnelDarkActive
             ? Color(red: 0.08, green: 0.09, blue: 0.12)
             : Color(red: 0.13, green: 0.14, blue: 0.16)
+        let t = normalizedGlassOpacityProgress(theme.glassOpacity)
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
+            let tintAlpha = theme.isSunlightHighContrast ? 0.90 : (0.24 + t * 0.68)
             content
                 .environment(\.colorScheme, .dark)
                 .glassEffect(
-                    .regular.tint(smokeColor.opacity(theme.isSunlightHighContrast ? 0.86 : 0.72)),
+                    .regular.tint(smokeColor.opacity(tintAlpha)),
                     in: shape
                 )
                 .overlay(
                     shape.strokeBorder(
-                        Color.white.opacity(theme.isSunlightHighContrast ? 0.72 : 0.16),
+                        Color.white.opacity(theme.isSunlightHighContrast ? 0.72 : (0.14 + t * 0.10)),
                         lineWidth: theme.isSunlightHighContrast ? 1.5 : 0.6
                     )
                 )
-                .shadow(color: .black.opacity(0.22), radius: 18, x: 0, y: 8)
+                .shadow(color: .black.opacity(0.14 + t * 0.14), radius: 18, x: 0, y: 8)
         } else {
-            fallbackTopSmoke(content: content, shape: shape, smokeColor: smokeColor)
+            fallbackTopSmoke(content: content, shape: shape, smokeColor: smokeColor, t: t)
         }
         #else
-        fallbackTopSmoke(content: content, shape: shape, smokeColor: smokeColor)
+        fallbackTopSmoke(content: content, shape: shape, smokeColor: smokeColor, t: t)
         #endif
     }
 
     @ViewBuilder
-    private func fallbackTopSmoke(content: Content, shape: RoundedRectangle, smokeColor: Color) -> some View {
+    private func fallbackTopSmoke(content: Content, shape: RoundedRectangle, smokeColor: Color, t: Double) -> some View {
+        let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.32 + t * 0.68)
+        let smokeFillAlpha = theme.isSunlightHighContrast ? 0.94 : (0.24 + t * 0.70)
         content
             .environment(\.colorScheme, .dark)
             .background {
                 ZStack {
-                    shape.fill(.ultraThinMaterial)
-                    shape.fill(smokeColor.opacity(theme.isSunlightHighContrast ? 0.90 : 0.78))
+                    shape.fill(Material.ultraThinMaterial)
+                        .opacity(materialAlpha)
+                    shape.fill(smokeColor.opacity(smokeFillAlpha))
                 }
             }
             .overlay(
                 shape.strokeBorder(
                     LinearGradient(
                         colors: [
-                            Color.white.opacity(theme.isSunlightHighContrast ? 0.80 : 0.28),
+                            Color.white.opacity(theme.isSunlightHighContrast ? 0.80 : (0.20 + t * 0.14)),
                             Color.white.opacity(0.06)
                         ],
                         startPoint: .top,
@@ -471,7 +482,7 @@ public struct NKAppleMapsTopBannerGlassModifier: ViewModifier {
                     lineWidth: theme.isSunlightHighContrast ? 1.6 : 0.7
                 )
             )
-            .shadow(color: .black.opacity(0.26), radius: 18, x: 0, y: 8)
+            .shadow(color: .black.opacity(0.16 + t * 0.16), radius: 18, x: 0, y: 8)
     }
 }
 
@@ -481,48 +492,44 @@ public struct NKAppleMapsOrbGlassModifier: ViewModifier {
     let highlightedTint: Color?
 
     public func body(content: Content) -> some View {
+        let t = normalizedGlassOpacityProgress(theme.glassOpacity)
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            if let tint = highlightedTint {
-                content
-                    .glassEffect(.regular.tint(tint.opacity(0.24)).interactive(), in: Circle())
-                    .overlay(
-                        Circle().strokeBorder(
-                            tint.opacity(theme.isSunlightHighContrast ? 0.90 : 0.55),
-                            lineWidth: theme.isSunlightHighContrast ? 1.8 : 0.8
-                        )
+            let isDark = theme.effectiveDarkMapMode
+            let baseTint: Color = highlightedTint ?? (isDark ? Color(white: 0.12) : Color.white)
+            let tintAlpha = highlightedTint != nil ? (0.16 + t * 0.26) : (0.04 + t * 0.62)
+            content
+                .glassEffect(.regular.tint(baseTint.opacity(tintAlpha)).interactive(), in: Circle())
+                .overlay(
+                    Circle().strokeBorder(
+                        highlightedTint?.opacity(theme.isSunlightHighContrast ? 0.90 : 0.55)
+                            ?? Color.white.opacity(theme.isSunlightHighContrast ? 0.85 : 0.26),
+                        lineWidth: theme.isSunlightHighContrast ? 1.6 : 0.7
                     )
-                    .shadow(color: .black.opacity(0.16), radius: 10, x: 0, y: 4)
-            } else {
-                content
-                    .glassEffect(.regular.interactive(), in: Circle())
-                    .overlay(
-                        Circle().strokeBorder(
-                            Color.white.opacity(theme.isSunlightHighContrast ? 0.85 : 0.26),
-                            lineWidth: theme.isSunlightHighContrast ? 1.5 : 0.6
-                        )
-                    )
-                    .shadow(color: .black.opacity(0.16), radius: 10, x: 0, y: 4)
-            }
+                )
+                .shadow(color: .black.opacity(0.12 + t * 0.12), radius: 10, x: 0, y: 4)
         } else {
-            fallbackOrb(content: content)
+            fallbackOrb(content: content, t: t)
         }
         #else
-        fallbackOrb(content: content)
+        fallbackOrb(content: content, t: t)
         #endif
     }
 
     @ViewBuilder
-    private func fallbackOrb(content: Content) -> some View {
+    private func fallbackOrb(content: Content, t: Double) -> some View {
         let isDark = theme.effectiveDarkMapMode
+        let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.24 + t * 0.76)
+        let fillAlpha = theme.isSunlightHighContrast ? 0.90 : (isDark ? (0.12 + t * 0.78) : (0.18 + t * 0.76))
         content
             .background {
                 ZStack {
                     Circle().fill(isDark ? Material.ultraThinMaterial : Material.regularMaterial)
+                        .opacity(materialAlpha)
                     if let tint = highlightedTint {
-                        Circle().fill(tint.opacity(0.22))
+                        Circle().fill(tint.opacity(0.18 + t * 0.28))
                     } else {
-                        Circle().fill(isDark ? Color(white: 0.14).opacity(0.45) : Color.white.opacity(0.62))
+                        Circle().fill(isDark ? Color(white: 0.12).opacity(fillAlpha) : Color.white.opacity(fillAlpha))
                     }
                 }
             }
@@ -533,7 +540,7 @@ public struct NKAppleMapsOrbGlassModifier: ViewModifier {
                     lineWidth: theme.isSunlightHighContrast ? 1.6 : 0.7
                 )
             )
-            .shadow(color: .black.opacity(isDark ? 0.28 : 0.14), radius: 10, x: 0, y: 4)
+            .shadow(color: .black.opacity(isDark ? (0.16 + t * 0.18) : (0.08 + t * 0.12)), radius: 10, x: 0, y: 4)
     }
 }
 
@@ -544,33 +551,40 @@ public struct NKAppleMapsSheetGlassModifier: ViewModifier {
 
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let t = normalizedGlassOpacityProgress(theme.glassOpacity)
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
+            let isDark = theme.effectiveDarkMapMode
+            let tintBase = isDark ? Color(white: 0.10) : Color.white
+            let tintAlpha = theme.isSunlightHighContrast ? 0.86 : (0.05 + t * 0.72)
             content
-                .glassEffect(.regular, in: shape)
+                .glassEffect(.regular.tint(tintBase.opacity(tintAlpha)), in: shape)
                 .overlay(
                     shape.strokeBorder(
                         Color.white.opacity(theme.isSunlightHighContrast ? 0.88 : 0.28),
                         lineWidth: theme.isSunlightHighContrast ? 1.6 : 0.6
                     )
                 )
-                .shadow(color: .black.opacity(0.16), radius: 16, x: 0, y: 6)
+                .shadow(color: .black.opacity(0.12 + t * 0.14), radius: 16, x: 0, y: 6)
         } else {
-            fallbackSheet(content: content, shape: shape)
+            fallbackSheet(content: content, shape: shape, t: t)
         }
         #else
-        fallbackSheet(content: content, shape: shape)
+        fallbackSheet(content: content, shape: shape, t: t)
         #endif
     }
 
     @ViewBuilder
-    private func fallbackSheet(content: Content, shape: RoundedRectangle) -> some View {
+    private func fallbackSheet(content: Content, shape: RoundedRectangle, t: Double) -> some View {
         let isDark = theme.effectiveDarkMapMode
+        let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.22 + t * 0.78)
+        let fillAlpha = theme.isSunlightHighContrast ? 0.90 : (isDark ? (0.12 + t * 0.80) : (0.18 + t * 0.76))
         content
             .background {
                 ZStack {
                     shape.fill(isDark ? Material.ultraThinMaterial : Material.regularMaterial)
-                    shape.fill(isDark ? Color(white: 0.12).opacity(0.48) : Color.white.opacity(0.62))
+                        .opacity(materialAlpha)
+                    shape.fill(isDark ? Color(white: 0.11).opacity(fillAlpha) : Color.white.opacity(fillAlpha))
                 }
             }
             .overlay(
@@ -586,7 +600,7 @@ public struct NKAppleMapsSheetGlassModifier: ViewModifier {
                     lineWidth: theme.isSunlightHighContrast ? 1.8 : 0.7
                 )
             )
-            .shadow(color: .black.opacity(isDark ? 0.28 : 0.14), radius: 16, x: 0, y: 6)
+            .shadow(color: .black.opacity(isDark ? (0.16 + t * 0.18) : (0.08 + t * 0.12)), radius: 16, x: 0, y: 6)
     }
 }
 
@@ -597,48 +611,52 @@ public struct NKLiquidGlassModifier: ViewModifier {
 
     public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        // Req #109 (v1.0.61): Keep standard presets crystal-neutral (avoiding muddy brown/orange wash over dark maps),
-        // while still honoring explicit custom color-wheel selections!
+        let t = normalizedGlassOpacityProgress(theme.glassOpacity)
+        // Req #109 + Bug #135: Keep standard presets crystal-neutral while faithfully responding to `theme.glassOpacity`!
         let useNeutralCrystal = (theme.selectedPreset != .custom && !theme.isTunnelDarkActive)
         let effectiveTintAlpha: Double = useNeutralCrystal
-            ? (prominent ? 0.10 : 0.05)
-            : (theme.glassOpacity * (prominent ? 0.42 : 0.26))
+            ? (0.06 + t * (prominent ? 0.68 : 0.54))
+            : (0.14 + t * (prominent ? 0.70 : 0.56))
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            Group {
-                if useNeutralCrystal {
-                    content.glassEffect(.regular, in: shape)
-                } else {
-                    content.glassEffect(
-                        .regular.tint(theme.effectiveGlassTint.opacity(effectiveTintAlpha)),
-                        in: shape
-                    )
-                }
-            }
-            .overlay(
-                shape.strokeBorder(
-                    Color.white.opacity(theme.isSunlightHighContrast ? 0.88 : 0.24),
-                    lineWidth: theme.isSunlightHighContrast ? 1.8 : 0.6
+            let isDark = theme.effectiveDarkMapMode
+            let baseTint: Color = useNeutralCrystal
+                ? (isDark ? Color(white: 0.12) : Color.white)
+                : theme.effectiveGlassTint
+            content
+                .glassEffect(
+                    .regular.tint(baseTint.opacity(effectiveTintAlpha)),
+                    in: shape
                 )
-            )
-            .shadow(color: .black.opacity(0.16), radius: 12, x: 0, y: 5)
+                .overlay(
+                    shape.strokeBorder(
+                        Color.white.opacity(theme.isSunlightHighContrast ? 0.88 : 0.24),
+                        lineWidth: theme.isSunlightHighContrast ? 1.8 : 0.6
+                    )
+                )
+                .shadow(color: .black.opacity(0.12 + t * 0.12), radius: 12, x: 0, y: 5)
         } else {
-            fallbackGlass(content: content, shape: shape, useNeutralCrystal: useNeutralCrystal, tintAlpha: effectiveTintAlpha)
+            fallbackGlass(content: content, shape: shape, useNeutralCrystal: useNeutralCrystal, tintAlpha: effectiveTintAlpha, t: t)
         }
         #else
-        fallbackGlass(content: content, shape: shape, useNeutralCrystal: useNeutralCrystal, tintAlpha: effectiveTintAlpha)
+        fallbackGlass(content: content, shape: shape, useNeutralCrystal: useNeutralCrystal, tintAlpha: effectiveTintAlpha, t: t)
         #endif
     }
 
     @ViewBuilder
-    private func fallbackGlass(content: Content, shape: RoundedRectangle, useNeutralCrystal: Bool, tintAlpha: Double) -> some View {
+    private func fallbackGlass(content: Content, shape: RoundedRectangle, useNeutralCrystal: Bool, tintAlpha: Double, t: Double) -> some View {
         let isDark = theme.effectiveDarkMapMode
+        let materialAlpha = theme.isSunlightHighContrast ? 1.0 : (0.22 + t * 0.78)
+        let neutralFillAlpha = theme.isSunlightHighContrast
+            ? 0.90
+            : (isDark ? ((prominent ? 0.16 : 0.10) + t * 0.76) : (0.18 + t * 0.76))
         content
             .background {
                 ZStack {
                     shape.fill(isDark ? Material.ultraThinMaterial : Material.regularMaterial)
+                        .opacity(materialAlpha)
                     if useNeutralCrystal {
-                        shape.fill(isDark ? Color(white: 0.13).opacity(prominent ? 0.56 : 0.42) : Color.white.opacity(0.60))
+                        shape.fill(isDark ? Color(white: 0.12).opacity(neutralFillAlpha) : Color.white.opacity(neutralFillAlpha))
                     } else {
                         shape.fill(theme.effectiveGlassTint.opacity(tintAlpha))
                     }
@@ -657,7 +675,7 @@ public struct NKLiquidGlassModifier: ViewModifier {
                     lineWidth: theme.isSunlightHighContrast ? 1.8 : 0.7
                 )
             )
-            .shadow(color: .black.opacity(isDark ? 0.24 : 0.14), radius: 12, x: 0, y: 5)
+            .shadow(color: .black.opacity(isDark ? (0.14 + t * 0.16) : (0.08 + t * 0.12)), radius: 12, x: 0, y: 5)
     }
 }
 

@@ -11,8 +11,67 @@ public struct NKDestinationWeatherSummary: Sendable, Equatable {
     public let sfSymbolName: String
 }
 
+/// Req #116 (v1.0.63): Compact icon + precipitation `%` weather badge displayed on each upcoming maneuver step.
+public struct NKStepWeatherBadge: Sendable, Equatable {
+    public let sfSymbolName: String
+    public let precipitationProbabilityPercent: Int
+    public let temperatureCelsius: Double
+    public let weatherCode: Int
+
+    public init(
+        sfSymbolName: String,
+        precipitationProbabilityPercent: Int,
+        temperatureCelsius: Double,
+        weatherCode: Int
+    ) {
+        self.sfSymbolName = sfSymbolName
+        self.precipitationProbabilityPercent = precipitationProbabilityPercent
+        self.temperatureCelsius = temperatureCelsius
+        self.weatherCode = weatherCode
+    }
+}
+
+/// Req #116 (v1.0.63): Cached hourly Open-Meteo forecast sample at one geographic point along the active route,
+/// enabling instant offline O(1) lookup of predicted weather at ANY future maneuver's exact `(coordinate, ETA)`!
+public struct NKRouteWeatherSample: Sendable, Equatable {
+    public let latitude: Double
+    public let longitude: Double
+    public let hourlyDates: [Date]
+    public let hourlyTemperaturesC: [Double]
+    public let hourlyRainProbabilities: [Int]
+    public let hourlyWeatherCodes: [Int]
+    public let hourlyWindKmh: [Double]
+
+    public func summary(at targetDate: Date) -> NKDestinationWeatherSummary? {
+        guard !hourlyDates.isEmpty else { return nil }
+        var bestIdx = 0
+        var bestDiff = Double.greatestFiniteMagnitude
+        for (i, dt) in hourlyDates.enumerated() {
+            let diff = Swift.abs(dt.timeIntervalSince(targetDate))
+            if diff < bestDiff {
+                bestDiff = diff
+                bestIdx = i
+            }
+        }
+        let temp = bestIdx < hourlyTemperaturesC.count ? hourlyTemperaturesC[bestIdx] : 25.0
+        let rain = bestIdx < hourlyRainProbabilities.count ? hourlyRainProbabilities[bestIdx] : 0
+        let wcode = bestIdx < hourlyWeatherCodes.count ? hourlyWeatherCodes[bestIdx] : 0
+        let wind = bestIdx < hourlyWindKmh.count ? hourlyWindKmh[bestIdx] : 0.0
+        let (label, symbol) = ServerlessLiveClient.decodeWmoWeatherCode(wcode)
+        return NKDestinationWeatherSummary(
+            arrivalDate: targetDate,
+            temperatureCelsius: temp,
+            precipitationProbabilityPercent: rain,
+            windSpeedKmh: wind,
+            weatherCode: wcode,
+            conditionText: label,
+            sfSymbolName: symbol
+        )
+    }
+}
+
 /// Serverless, zero-entitlement live data client (100% Free Personal Apple ID compatible — NO Apple WeatherKit!):
-/// 1. Keyless **Open-Meteo API** aligned to exact **Destination ETA (`arrivalTime`)** for temperature, rain %, and wind!
+/// 1. Keyless **Open-Meteo API** aligned to exact **Destination ETA (`arrivalTime`)** & **per-step route ETAs**!
 /// 2. Optional user-supplied Taiwan **CWA (`中央氣象署`)** Open Data key & **MOTC TDX** traffic credentials.
 public struct ServerlessLiveClient: Sendable {
     public init() {}
@@ -21,10 +80,93 @@ public struct ServerlessLiveClient: Sendable {
         at destination: CLLocationCoordinate2D,
         arrivalTime: Date
     ) async -> NKDestinationWeatherSummary? {
+        guard let sample = await fetchHourlyWeatherSample(at: destination) else { return nil }
+        return sample.summary(at: arrivalTime)
+    }
+
+    /// Req #116 (v1.0.63): Fetches up to 4 spatially distributed hourly forecast samples along a route in parallel
+    /// so EVERY upcoming turn/action displays accurate weather icon & rain `%` for the exact predicted arrival time!
+    public func fetchRouteWeatherSamples(
+        coordinates: [CLLocationCoordinate2D],
+        totalDistanceMeters: Double
+    ) async -> [NKRouteWeatherSample] {
+        guard let first = coordinates.first, let last = coordinates.last else { return [] }
+        let sampleCoords: [CLLocationCoordinate2D]
+        if totalDistanceMeters <= 6_000 || coordinates.count < 3 {
+            sampleCoords = [last]
+        } else if totalDistanceMeters <= 25_000 {
+            sampleCoords = [first, last]
+        } else if totalDistanceMeters <= 65_000 {
+            let mid = coordinates[coordinates.count / 2]
+            sampleCoords = [first, mid, last]
+        } else {
+            let p1 = coordinates[coordinates.count / 3]
+            let p2 = coordinates[(coordinates.count * 2) / 3]
+            sampleCoords = [first, p1, p2, last]
+        }
+
+        return await withTaskGroup(of: (Int, NKRouteWeatherSample?).self) { group in
+            for (idx, coord) in sampleCoords.enumerated() {
+                group.addTask {
+                    let s = await self.fetchHourlyWeatherSample(at: coord)
+                    return (idx, s)
+                }
+            }
+            var ordered: [(Int, NKRouteWeatherSample)] = []
+            for await (idx, sample) in group {
+                if let sample {
+                    ordered.append((idx, sample))
+                }
+            }
+            ordered.sort { $0.0 < $1.0 }
+            return ordered.map(\.1)
+        }
+    }
+
+    public static func weatherBadge(
+        for coordinate: CLLocationCoordinate2D,
+        at targetDate: Date,
+        samples: [NKRouteWeatherSample],
+        fallback: NKDestinationWeatherSummary?
+    ) -> NKStepWeatherBadge? {
+        if !samples.isEmpty {
+            let cosLat = cos(coordinate.latitude * .pi / 180.0)
+            var bestSample = samples[0]
+            var bestDistSq = Double.greatestFiniteMagnitude
+            for s in samples {
+                let dx = (s.longitude - coordinate.longitude) * cosLat
+                let dy = s.latitude - coordinate.latitude
+                let d2 = dx * dx + dy * dy
+                if d2 < bestDistSq {
+                    bestDistSq = d2
+                    bestSample = s
+                }
+            }
+            if let sum = bestSample.summary(at: targetDate) {
+                return NKStepWeatherBadge(
+                    sfSymbolName: sum.sfSymbolName,
+                    precipitationProbabilityPercent: sum.precipitationProbabilityPercent,
+                    temperatureCelsius: sum.temperatureCelsius,
+                    weatherCode: sum.weatherCode
+                )
+            }
+        }
+        if let fb = fallback {
+            return NKStepWeatherBadge(
+                sfSymbolName: fb.sfSymbolName,
+                precipitationProbabilityPercent: fb.precipitationProbabilityPercent,
+                temperatureCelsius: fb.temperatureCelsius,
+                weatherCode: fb.weatherCode
+            )
+        }
+        return nil
+    }
+
+    public func fetchHourlyWeatherSample(at coord: CLLocationCoordinate2D) async -> NKRouteWeatherSample? {
         let urlString = String(
-            format: "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&hourly=temperature_2m,precipitation_probability,weather_code,wind_speed_10m&timezone=GMT",
-            destination.latitude,
-            destination.longitude
+            format: "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&hourly=temperature_2m,precipitation_probability,weather_code,wind_speed_10m&forecast_days=2&timezone=GMT",
+            coord.latitude,
+            coord.longitude
         )
         guard let url = URL(string: urlString) else { return nil }
 
@@ -34,7 +176,36 @@ public struct ServerlessLiveClient: Sendable {
         do {
             let (data, _) = try await URLSession.shared.data(for: req)
             let decoded = try JSONDecoder().decode(OpenMeteoResponse.self, from: data)
-            return Self.matchClosestHour(in: decoded.hourly, targetDate: arrivalTime)
+            let hourly = decoded.hourly
+            guard !hourly.time.isEmpty else { return nil }
+            let df = DateFormatter()
+            df.dateFormat = "yyyy-MM-dd'T'HH:mm"
+            df.timeZone = TimeZone(secondsFromGMT: 0)
+            var dates: [Date] = []
+            var temps: [Double] = []
+            var rains: [Int] = []
+            var codes: [Int] = []
+            var winds: [Double] = []
+            dates.reserveCapacity(hourly.time.count)
+            for (i, tStr) in hourly.time.enumerated() {
+                if let dt = df.date(from: tStr) {
+                    dates.append(dt)
+                    temps.append(i < hourly.temperature_2m.count ? hourly.temperature_2m[i] : 25.0)
+                    rains.append((hourly.precipitation_probability != nil && i < hourly.precipitation_probability!.count) ? hourly.precipitation_probability![i] : 0)
+                    codes.append(i < hourly.weather_code.count ? hourly.weather_code[i] : 0)
+                    winds.append(i < hourly.wind_speed_10m.count ? hourly.wind_speed_10m[i] : 0.0)
+                }
+            }
+            guard !dates.isEmpty else { return nil }
+            return NKRouteWeatherSample(
+                latitude: coord.latitude,
+                longitude: coord.longitude,
+                hourlyDates: dates,
+                hourlyTemperaturesC: temps,
+                hourlyRainProbabilities: rains,
+                hourlyWeatherCodes: codes,
+                hourlyWindKmh: winds
+            )
         } catch {
             return nil
         }
@@ -51,43 +222,7 @@ public struct ServerlessLiveClient: Sendable {
         let hourly: Hourly
     }
 
-    private static func matchClosestHour(in hourly: OpenMeteoResponse.Hourly, targetDate: Date) -> NKDestinationWeatherSummary? {
-        guard !hourly.time.isEmpty else { return nil }
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd'T'HH:mm"
-        df.timeZone = TimeZone(secondsFromGMT: 0)
-
-        var bestIdx = 0
-        var bestDiff = Double.greatestFiniteMagnitude
-        for (i, tStr) in hourly.time.enumerated() {
-            if let dt = df.date(from: tStr) {
-                let diff = Swift.abs(dt.timeIntervalSince(targetDate))
-                if diff < bestDiff {
-                    bestDiff = diff
-                    bestIdx = i
-                }
-            }
-        }
-
-        let temp = bestIdx < hourly.temperature_2m.count ? hourly.temperature_2m[bestIdx] : 25.0
-        let rain = (hourly.precipitation_probability != nil && bestIdx < hourly.precipitation_probability!.count)
-            ? hourly.precipitation_probability![bestIdx] : 0
-        let wcode = bestIdx < hourly.weather_code.count ? hourly.weather_code[bestIdx] : 0
-        let wind = bestIdx < hourly.wind_speed_10m.count ? hourly.wind_speed_10m[bestIdx] : 0.0
-        let (label, symbol) = decodeWmoWeatherCode(wcode)
-
-        return NKDestinationWeatherSummary(
-            arrivalDate: targetDate,
-            temperatureCelsius: temp,
-            precipitationProbabilityPercent: rain,
-            windSpeedKmh: wind,
-            weatherCode: wcode,
-            conditionText: label,
-            sfSymbolName: symbol
-        )
-    }
-
-    private static func decodeWmoWeatherCode(_ code: Int) -> (String, String) {
+    static func decodeWmoWeatherCode(_ code: Int) -> (String, String) {
         switch code {
         case 0: return ("晴朗", "sun.max.fill")
         case 1, 2: return ("晴時多雲", "cloud.sun.fill")
