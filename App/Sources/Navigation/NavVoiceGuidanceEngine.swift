@@ -149,7 +149,9 @@ public struct NKVoiceGuidanceStep: Sendable, Equatable {
 /// - P1 > P2 > P3 > P4 priority outputs
 public struct NavVoiceGuidanceEngine: Sendable {
     public static let defaultBufferMeters: Double = 150.0
-    public static let arrivalTriggerRadiusMeters: Double = 30.0
+    /// Bug #138 (v1.0.65): Tightened arrival radius centered on the road-snapped route endpoint (15m vs 30m)
+    /// so active navigation never ends prematurely 35–40m before reaching the destination.
+    public static let arrivalTriggerRadiusMeters: Double = 15.0
 
     public private(set) var steps: [NKVoiceGuidanceStep] = []
     public private(set) var activeIndex: Int = 0

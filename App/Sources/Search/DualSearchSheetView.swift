@@ -1088,6 +1088,8 @@ public struct DualSearchSheetView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
+                        Toggle(theme.tr("離線路況", "Offline Traffic", "オフライン渋滞"), isOn: $nav.preferences.useOfflineTraffic)
+                            .toggleStyle(.button)
                         Toggle(theme.tr("少紅綠燈優先", "Fewer Lights"), isOn: $nav.preferences.fewerTrafficLights)
                             .toggleStyle(.button)
                         Toggle(theme.tr("避開極窄小巷", "Avoid Alleys"), isOn: $nav.preferences.avoidNarrowAlleys)

@@ -2175,6 +2175,24 @@ public final class AudioPromptManager: NSObject, AVAudioPlayerDelegate, AVSpeech
         enqueueNavigationTokens(tokens, priority: .p4PostManeuver, allowSoftYield: true)
     }
 
+    /// Bug #141 (v1.0.65): Returns an eligible Easter Egg token (e.g. `990001` "開始導航") and marks its
+    /// cooldown so callers can prepend it atomically BEFORE initial route guidance tokens — ensuring
+    /// "開始導航" ALWAYS plays first, followed naturally by the initial road direction!
+    public func consumeEasterEggTokenIfEligible(slotID: UInt32, cooldownSeconds: TimeInterval = 30.0) -> NKVoiceToken? {
+        guard canPlayNavigationAudioNow(), !isOverspeedAlarmActive, canPlayEasterEggVoice(for: slotID) else { return nil }
+        let now = Date().timeIntervalSince1970
+        if let last = lastEasterEggTimestamps[slotID], (now - last) < cooldownSeconds {
+            return nil
+        }
+        let text = isVoicevoxSpeechActive
+            ? voicevox.effectiveScript(for: slotID)
+            : NKVoiceSlotCatalog.defaultText(for: slotID, language: voiceLanguage)
+        let token = NKVoiceToken(slotID: slotID, text: text, pauseAfter: true)
+        guard !resolveTokensToItems([token]).isEmpty else { return nil }
+        lastEasterEggTimestamps[slotID] = now
+        return token
+    }
+
     public func enqueueGuidedTurnSpeech(_ phrase: String, urgent: Bool = false) {
         enqueueNavigationTokens([NKVoiceToken(slotID: nil, text: phrase)], priority: urgent ? .p2PreManeuver : .p3Preview)
     }

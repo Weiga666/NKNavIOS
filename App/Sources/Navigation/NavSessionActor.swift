@@ -79,7 +79,13 @@ public final class NavSessionController {
     public private(set) var driveMode: NKNavigationDriveMode = .cruiseRadar {
         didSet { syncAudioNavigationState() }
     }
-    public var preferences = NKRoutePreferences()
+    public var preferences = NKRoutePreferences() {
+        didSet {
+            guard !isLoadingPreferences else { return }
+            persistPreferencesToUserDefaults()
+        }
+    }
+    private var isLoadingPreferences: Bool = false
 
     // Live Telemetry & Map-Matched Road State
     public internal(set) var currentCoordinate = CLLocationCoordinate2D(latitude: 25.033964, longitude: 121.564468)
@@ -199,6 +205,11 @@ public final class NavSessionController {
 
     // Dedup, Cooldown & Spec-Compliant Voice Guidance State Machine (`NavVoiceGuidanceEngine`)
     static let savedVehicleDefaultsKey = "nknav.prefs.selectedVehicle"
+    static let savedAvoidTollsDefaultsKey = "nknav.prefs.avoidTolls"
+    static let savedFewerTrafficLightsDefaultsKey = "nknav.prefs.fewerTrafficLights"
+    static let savedAvoidNarrowAlleysDefaultsKey = "nknav.prefs.avoidNarrowAlleys"
+    static let savedUnlockBigBikeFreewayDefaultsKey = "nknav.prefs.unlockBigBikeFreeway"
+    static let savedUseOfflineTrafficDefaultsKey = "nknav.prefs.useOfflineTraffic"
     var voiceGuidanceEngine = NavVoiceGuidanceEngine()
     var lastSpokenRouteStepIndex: Int?
     /// Item #5 Spec Compliance: Monotonic set of already-announced camera IDs (mapped to pole coordinate so
@@ -234,14 +245,8 @@ public final class NavSessionController {
         self.tripRecorder = tripRecorder
         self.liveClient = liveClient
 
-        // Bug #37 Fix: Restore persisted vehicle mode across launches
-        if let savedNum = UserDefaults.standard.object(forKey: Self.savedVehicleDefaultsKey) as? NSNumber,
-           let savedMode = NKVehicleMode(rawValue: savedNum.uint8Value) {
-            self.preferences.vehicle = savedMode
-            if savedMode == .scooter {
-                self.preferences.avoidNarrowAlleys = false
-            }
-        }
+        // Bug #37 & #137 (v1.0.65): Restore persisted vehicle mode & ALL route planning preferences across launches!
+        reloadPreferencesFromUserDefaults()
 
         self.sensorFusion.onTelemetryUpdate = { [weak self] sample in
             Task { @MainActor [weak self] in
@@ -288,10 +293,54 @@ public final class NavSessionController {
         )
     }
 
+    /// Bug #137 (v1.0.65): Restores all routing preferences from UserDefaults (cold launch & `.nkbak` restore).
+    public func reloadPreferencesFromUserDefaults() {
+        isLoadingPreferences = true
+        defer { isLoadingPreferences = false }
+        let d = UserDefaults.standard
+        var restored = NKRoutePreferences()
+        if let savedNum = d.object(forKey: Self.savedVehicleDefaultsKey) as? NSNumber,
+           let savedMode = NKVehicleMode(rawValue: savedNum.uint8Value) {
+            restored.vehicle = savedMode
+        }
+        if d.object(forKey: Self.savedAvoidTollsDefaultsKey) != nil {
+            restored.avoidTolls = d.bool(forKey: Self.savedAvoidTollsDefaultsKey)
+        }
+        if d.object(forKey: Self.savedFewerTrafficLightsDefaultsKey) != nil {
+            restored.fewerTrafficLights = d.bool(forKey: Self.savedFewerTrafficLightsDefaultsKey)
+        }
+        if d.object(forKey: Self.savedAvoidNarrowAlleysDefaultsKey) != nil {
+            restored.avoidNarrowAlleys = d.bool(forKey: Self.savedAvoidNarrowAlleysDefaultsKey)
+        } else if restored.vehicle == .scooter {
+            restored.avoidNarrowAlleys = false
+        }
+        if d.object(forKey: Self.savedUnlockBigBikeFreewayDefaultsKey) != nil {
+            restored.unlockBigBikeFreeway = d.bool(forKey: Self.savedUnlockBigBikeFreewayDefaultsKey)
+        }
+        if d.object(forKey: Self.savedUseOfflineTrafficDefaultsKey) != nil {
+            restored.useOfflineTraffic = d.bool(forKey: Self.savedUseOfflineTrafficDefaultsKey)
+        }
+        restored.startLayer = preferences.startLayer
+        preferences = restored
+    }
+
+    private func persistPreferencesToUserDefaults() {
+        let d = UserDefaults.standard
+        d.set(Int(preferences.vehicle.rawValue), forKey: Self.savedVehicleDefaultsKey)
+        d.set(preferences.avoidTolls, forKey: Self.savedAvoidTollsDefaultsKey)
+        d.set(preferences.fewerTrafficLights, forKey: Self.savedFewerTrafficLightsDefaultsKey)
+        d.set(preferences.avoidNarrowAlleys, forKey: Self.savedAvoidNarrowAlleysDefaultsKey)
+        d.set(preferences.unlockBigBikeFreeway, forKey: Self.savedUnlockBigBikeFreewayDefaultsKey)
+        d.set(preferences.useOfflineTraffic, forKey: Self.savedUseOfflineTrafficDefaultsKey)
+    }
+
     public func setVehicleMode(_ mode: NKVehicleMode) {
-        preferences.vehicle = mode
-        if mode == .scooter { preferences.avoidNarrowAlleys = false }
-        UserDefaults.standard.set(Int(mode.rawValue), forKey: Self.savedVehicleDefaultsKey)
+        var updated = preferences
+        updated.vehicle = mode
+        if mode == .scooter && UserDefaults.standard.object(forKey: Self.savedAvoidNarrowAlleysDefaultsKey) == nil {
+            updated.avoidNarrowAlleys = false
+        }
+        preferences = updated
         themeManager.onVehicleModeChanged(mode)
         if driveMode == .activeNavigation, let dest = destinationCoordinate {
             Task { await startNavigation(to: dest, title: destinationName) }
@@ -522,23 +571,27 @@ public final class NavSessionController {
 
         sensorFusion.start()
         tripRecorder.beginTripIfNeeded(modeLabel: "導航行程", vehicle: preferences.vehicle, destinationTitle: title)
-        // Bug #71 & Req #25 Fix: Immediately evaluate INIT_CHECK on route start so departure next-maneuver voice fires right away!
+        // Bug #71, Req #25 & Bug #141 (v1.0.65): Evaluate INIT_CHECK immediately and prepend "開始導航" (990001)
+        // BEFORE initial road guidance in one atomic sequence so start-navigation voice ALWAYS plays first!
         voiceGuidanceEngine.language = audioManager.voiceLanguage
-        if themeManager.enableVoiceGuidance,
-           let initialEmission = voiceGuidanceEngine.evaluateWithCurrentSpeed(
-               remainingDistanceToStep: { vStep in
-                   let vIdx = min(max(0, vStep.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
-                   let rawRem: Double = (vIdx < cumulativeRemainingMeters.count)
-                       ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vIdx])
-                       : vStep.distanceFromPrevMeters
-                   let vStopOffset: Double = (vStep.roadFRC <= 1 || vStep.isDestination) ? 0.0 : 14.0
-                   return max(0.0, rawRem - vStopOffset)
-               },
-               currentRouteStepIndex: currentStepIndex,
-               signalContextForStep: { vStep in
-                   self.computeSignalAheadContext(for: vStep, in: route, currentSegIndex: 0)
-               }
-           ) {
+        let initialEmission: NKVoiceGuidanceEmission? = themeManager.enableVoiceGuidance
+            ? voiceGuidanceEngine.evaluateWithCurrentSpeed(
+                remainingDistanceToStep: { vStep in
+                    let vIdx = min(max(0, vStep.polylineVertexIndex), max(0, cumulativeRemainingMeters.count - 1))
+                    let rawRem: Double = (vIdx < cumulativeRemainingMeters.count)
+                        ? max(0.0, remainingDistanceMeters - cumulativeRemainingMeters[vIdx])
+                        : vStep.distanceFromPrevMeters
+                    let vStopOffset: Double = (vStep.roadFRC <= 1 || vStep.isDestination) ? 0.0 : 14.0
+                    return max(0.0, rawRem - vStopOffset)
+                },
+                currentRouteStepIndex: currentStepIndex,
+                signalContextForStep: { vStep in
+                    self.computeSignalAheadContext(for: vStep, in: route, currentSegIndex: 0)
+                }
+            )
+            : nil
+
+        if let initialEmission {
             let pTag: String
             switch initialEmission.priority {
             case .p1Arrival: pTag = "P1"
@@ -547,7 +600,13 @@ public final class NavSessionController {
             case .p4PostManeuver: pTag = "P4"
             }
             lastVoiceDebugSummary = "[\(pTag) 啟程] \(initialEmission.renderedDefaultText)"
-            audioManager.enqueueNavigationTokens(initialEmission.tokens, priority: initialEmission.priority)
+            var combinedTokens: [NKVoiceToken] = []
+            if voiceGuidanceEngine.state != .arrived,
+               let departToken = audioManager.consumeEasterEggTokenIfEligible(slotID: 990001, cooldownSeconds: 30.0) {
+                combinedTokens.append(departToken)
+            }
+            combinedTokens.append(contentsOf: initialEmission.tokens)
+            audioManager.enqueueNavigationTokens(combinedTokens, priority: initialEmission.priority)
             if voiceGuidanceEngine.state == .arrived {
                 audioManager.enqueueEasterEggPrompt(slotID: 990002, cooldownSeconds: 60.0, allowQueueIfBusy: true)
                 completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
@@ -556,9 +615,8 @@ public final class NavSessionController {
         } else if voiceGuidanceEngine.state == .arrived {
             completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)
             return
-        }
-        // Req #76 (v1.0.33): Playful Depart Cheer Easter Egg (slot 990001 — Zundamon TTS / VOICEVOX clip)
-        if themeManager.enableVoiceGuidance {
+        } else if themeManager.enableVoiceGuidance {
+            // Req #76 (v1.0.33): Playful Depart Cheer Easter Egg (slot 990001 — solo fallback if no initial maneuver)
             audioManager.enqueueEasterEggPrompt(slotID: 990001, cooldownSeconds: 30.0, allowQueueIfBusy: true)
         }
         let firstStep = route.steps[min(currentStepIndex, max(0, route.steps.count - 1))]
@@ -889,6 +947,11 @@ public final class NavSessionController {
             showParallelLayerSwitchButton = snap.hasParallelElevatedOrSurface
         }
         sensorFusion.notifyParallelOverlapState(snap.hasParallelElevatedOrSurface)
+        // Bug #140 (v1.0.65): Once cleanly committed to a non-elevated, non-ramp surface road outside
+        // parallel viaduct overlap, clear any leftover elevated barometer latch.
+        if !snap.isElevated && !snap.isRamp && !snap.hasParallelElevatedOrSurface && preferences.startLayer == .automatic {
+            sensorFusion.clearElevatedBarometerLatch()
+        }
         sensorFusion.currentRoadIsTunnel = snap.isTunnel
         sensorFusion.tunnelReferenceHeadingDeg = snap.isTunnel ? snap.roadHeadingDegrees : nil
         themeManager.setTunnelEnvironment(snap.isTunnel)
@@ -930,30 +993,58 @@ public final class NavSessionController {
             previousLinkID: lastSnappedLinkID,
             activeRouteLinkIDs: routeLinksForAffinity
         )
-        // Bug #33 Fix: If inferred elevation/lane lock yielded nil snap while automatic, retry with .automatic lock
-        if rawMatchedSnap == nil && sample.inferredLayerLock != .automatic && preferences.startLayer == .automatic {
-            rawMatchedSnap = await routingClient.snapLocation(
-                sample.coordinate,
-                headingDegrees: effectiveHeadingHint,
-                vehicle: preferences.vehicle,
-                layerLock: .automatic,
-                unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
-                previousLinkID: lastSnappedLinkID,
-                activeRouteLinkIDs: routeLinksForAffinity
-            )
+        // Bug #33 & #140 (v1.0.65): If barometer-inferred layer lock (while user is in .automatic mode!)
+        // yields nil, wrong-way, OR a distant snap (> 18m — e.g. stuck on elevated latch after exiting
+        // 敦化南路出口匝道 and jumping 65m sideways onto 樂業街入口匝道!), probe `.automatic` and clear
+        // the stale barometer latch whenever a legal surface road sits right underneath actual GPS!
+        if sample.inferredLayerLock != .automatic && preferences.startLayer == .automatic {
+            let needsAutomaticProbe = (rawMatchedSnap == nil) ||
+                (rawMatchedSnap!.distanceMeters > 18.0) ||
+                rawMatchedSnap!.isWrongWay
+            if needsAutomaticProbe {
+                if let autoSnap = await routingClient.snapLocation(
+                    sample.coordinate,
+                    headingDegrees: effectiveHeadingHint,
+                    vehicle: preferences.vehicle,
+                    layerLock: .automatic,
+                    unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
+                    previousLinkID: lastSnappedLinkID,
+                    activeRouteLinkIDs: routeLinksForAffinity
+                ) {
+                    let curDist = rawMatchedSnap?.distanceMeters ?? .greatestFiniteMagnitude
+                    let autoIsClearlyBetter = (rawMatchedSnap == nil) ||
+                        (rawMatchedSnap!.isWrongWay && !autoSnap.isWrongWay) ||
+                        (!autoSnap.isWrongWay && autoSnap.distanceMeters <= 15.0 && (autoSnap.distanceMeters + 8.0) < curDist)
+                    if autoIsClearlyBetter {
+                        rawMatchedSnap = autoSnap
+                        if !autoSnap.isElevated {
+                            sensorFusion.clearElevatedBarometerLatch()
+                        }
+                    }
+                }
+            }
         }
-        // If previous-link/route affinity accidentally contributed to a wrong-way snap, re-snap fresh without history
-        if rawMatchedSnap?.isWrongWay == true && lastSnappedLinkID != nil {
+        // Bug #140 Defense-in-Depth: If previous-link/route affinity caused a wrong-way OR distant (> 20m) snap
+        // while automatic, re-snap fresh without history so stale viaduct/ramp links cannot hold GPS off the real road!
+        if let curSnap = rawMatchedSnap,
+           (curSnap.isWrongWay || (preferences.startLayer == .automatic && curSnap.distanceMeters > 20.0)),
+           (lastSnappedLinkID != nil || !routeLinksForAffinity.isEmpty) {
+            let probeLock: NKRoadLayerLock = (preferences.startLayer == .automatic) ? .automatic : sample.inferredLayerLock
             if let freshLegalSnap = await routingClient.snapLocation(
                 sample.coordinate,
                 headingDegrees: effectiveHeadingHint,
                 vehicle: preferences.vehicle,
-                layerLock: sample.inferredLayerLock,
+                layerLock: probeLock,
                 unlockBigBikeFreeway: preferences.unlockBigBikeFreeway,
                 previousLinkID: nil,
                 activeRouteLinkIDs: []
             ), !freshLegalSnap.isWrongWay {
-                rawMatchedSnap = freshLegalSnap
+                if curSnap.isWrongWay || (freshLegalSnap.distanceMeters <= 14.0 && (freshLegalSnap.distanceMeters + 10.0) < curSnap.distanceMeters) {
+                    rawMatchedSnap = freshLegalSnap
+                    if !freshLegalSnap.isElevated && preferences.startLayer == .automatic {
+                        sensorFusion.clearElevatedBarometerLatch()
+                    }
+                }
             }
         }
 
@@ -1023,7 +1114,11 @@ public final class NavSessionController {
                     return candOff && candidate.distanceMeters <= 12.0 &&
                         (headingDivergedFromPrev || candidate.distanceMeters + 6.0 < prevSnap.distanceMeters)
                 }()
-                if connected || clearlyOffActiveRouteCand ||
+                let liveDistFromPrevSnap = Self.planarApproxDistanceMeters(sample.coordinate, prevSnap.snappedCoordinate)
+                let escapedDistantPrevSnap = !candidate.isWrongWay &&
+                    liveDistFromPrevSnap > 28.0 &&
+                    candidate.distanceMeters <= 14.0
+                if connected || clearlyOffActiveRouteCand || escapedDistantPrevSnap ||
                    (!disconnectedLayerOrRampJump && !pullingOffRouteBackToRoute &&
                     candidate.distanceMeters < 3.0 && prevSnap.distanceMeters > 14.0) {
                     pendingSwitchLinkID = nil
@@ -1031,6 +1126,7 @@ public final class NavSessionController {
                     effectiveSnap = candidate
                 } else if (disconnectedLayerOrRampJump || pullingOffRouteBackToRoute) &&
                           !barometerMatchesCandidateLayer &&
+                          liveDistFromPrevSnap <= 22.0 &&
                           prevSnap.distanceMeters <= 15.0 &&
                           candidate.distanceMeters + 5.0 >= prevSnap.distanceMeters {
                     // Reject spurious sideways/vertical jump (surface <-> ramp/viaduct or off-route -> route pull-back)
@@ -1534,14 +1630,16 @@ public final class NavSessionController {
             ? 1
             : ((proj.perpendicularDistanceMeters <= 14.0 && snappedOffRouteLink) ? 3 : 2)
 
-        // Bug #130 (v1.0.58): Suppress off-route rerouting once within final destination arrival zone (~38m)
-        // so pulling into a driveway/parking lot never resets `voiceGuidanceEngine` and replays arrival announcements!
-        let directDistToFinalDest: Double = destinationCoordinate.map {
+        // Bug #130 & #138 (v1.0.65): Center arrival detection on the road-snapped destination endpoint
+        // (`route.coordinates.last`, projected onto the road) rather than an off-road building pin, and
+        // tighten the arrival zone so navigation never terminates prematurely 35–40m before the destination!
+        let roadSnappedDestCoord = route.coordinates.last ?? destinationCoordinate
+        let distToRoadSnappedDest: Double = roadSnappedDestCoord.map {
             Self.planarApproxDistanceMeters(currentCoordinate, $0)
         } ?? .greatestFiniteMagnitude
         let nearFinalDestination = waypoints.isEmpty && (
-            (directDistToFinalDest <= 38.0 && remainingDistanceMeters <= 80.0) ||
-            remainingDistanceMeters <= NavVoiceGuidanceEngine.arrivalTriggerRadiusMeters + 8.0
+            (distToRoadSnappedDest <= 26.0 && remainingDistanceMeters <= 42.0) ||
+            remainingDistanceMeters <= NavVoiceGuidanceEngine.arrivalTriggerRadiusMeters + 6.0
         )
 
         if !sample.isPredictedSubTick && !isSimulating && !isInTunnel && !nearFinalDestination && sample.speedKmh > 3.5 && isClearlyOffRoute {
@@ -1701,7 +1799,9 @@ public final class NavSessionController {
                     rawRem = Self.planarApproxDistanceMeters(currentCoordinate, route.steps[min(vStep.routeStepIndex, route.steps.count - 1)].coordinate)
                 }
                 let vStopOffset: Double = (vStep.roadFRC <= 1 || vStep.isDestination) ? 0.0 : 14.0
-                let lagComp: Double = vStep.isDestination ? hudLagPredictM : voiceLagPredictM
+                // Bug #138 (v1.0.65): Never subtract forward-prediction lag for final destination arrival
+                // so the 15m arrival circle triggers right alongside the road-snapped endpoint (not ~25m early!).
+                let lagComp: Double = vStep.isDestination ? 0.0 : voiceLagPredictM
                 return max(0.0, rawRem - vStopOffset - lagComp)
             },
             currentRouteStepIndex: currentStepIndex,
@@ -1737,11 +1837,11 @@ public final class NavSessionController {
             }
         }
 
-        // Bug #130 (v1.0.58): Immediately terminate active navigation on arrival (whether via voice state machine
-        // or direct proximity when pin is offset from road), preserving the queued arrival speech so it NEVER repeats!
+        // Bug #130 & #138 (v1.0.65): Immediately terminate active navigation only when within the tight 15m
+        // circle centered on the road-snapped destination endpoint, preserving the queued arrival speech!
         let reachedDirectDestination = waypoints.isEmpty &&
-            directDistToFinalDest <= 26.0 &&
-            remainingDistanceMeters <= 70.0 &&
+            distToRoadSnappedDest <= NavVoiceGuidanceEngine.arrivalTriggerRadiusMeters &&
+            remainingDistanceMeters <= 24.0 &&
             currentStepIndex >= max(0, route.steps.count - 1)
         if voiceGuidanceEngine.state == .arrived {
             completeNavigationOnArrival(emitFallbackVoiceIfNotSpoken: false)

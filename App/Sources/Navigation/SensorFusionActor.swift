@@ -62,6 +62,8 @@ public protocol NKTelemetryProviding: AnyObject {
     func setManualLayerLock(_ lock: NKRoadLayerLock)
     func notifyParallelOverlapState(_ hasParallelOverlap: Bool)
     func clearManualLayerLock()
+    /// Bug #140 (v1.0.65): Clears any stale elevated barometer latch & climb window when confirmed on surface roads.
+    func clearElevatedBarometerLatch()
 }
 
 /// Deterministic preview/unit-test telemetry mock (`#Preview` safe).
@@ -89,6 +91,7 @@ public final class NKPreviewTelemetryService: NKTelemetryProviding {
 
     public func notifyParallelOverlapState(_ hasParallelOverlap: Bool) {}
     public func clearManualLayerLock() { layerOverride = .automatic }
+    public func clearElevatedBarometerLatch() {}
 }
 
 /// Fuses GPS (`CLLocationManager`), Compass (`CLHeading`), Barometer (`CMAltimeter`), and 6-axis IMU (`CMDeviceMotion`).
@@ -367,8 +370,11 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         lastParallelOverlapTimestamp = Date().timeIntervalSince1970
         if lock == .elevatedOnly {
             hmmLockedOnElevated = true
-        } else if lock == .surfaceOnly || lock == .fastLaneOnly || lock == .slowLaneOnly {
+        } else {
+            // Bug #140 (v1.0.65): Explicitly switching to .automatic ("智慧自動判別") OR any surface/lane mode
+            // MUST clear any stale elevated barometer latch & climb history so the next tick won't yank back to elevated!
             hmmLockedOnElevated = false
+            motionState.mutex.withLock { $0.altitudeWindow.removeAll() }
         }
     }
 
@@ -386,6 +392,13 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
 
     public func clearManualLayerLock() {
         manualLayerOverride = .automatic
+        hmmLockedOnElevated = false
+        motionState.mutex.withLock { $0.altitudeWindow.removeAll() }
+    }
+
+    public func clearElevatedBarometerLatch() {
+        hmmLockedOnElevated = false
+        motionState.mutex.withLock { $0.altitudeWindow.removeAll() }
     }
 
     private func currentMotionMetrics() -> (climbDelta8s: Double, deltaPitch: Double, yawRate: Double, horizAccel: Double) {
@@ -394,13 +407,15 @@ public final class SensorFusionService: NSObject, CLLocationManagerDelegate, NKT
         }
     }
 
-    private func inferEffectiveLayerLock(climbDelta8s dh: Double, deltaPitch: Double) -> NKRoadLayerLock {
+    func inferEffectiveLayerLock(climbDelta8s dh: Double, deltaPitch: Double) -> NKRoadLayerLock {
         if manualLayerOverride != .automatic {
             return manualLayerOverride
         }
         if dh >= 4.2 && deltaPitch >= 1.8 {
             hmmLockedOnElevated = true
-        } else if dh <= -4.2 && deltaPitch <= -1.8 {
+        } else if dh <= -3.0 || (dh <= -2.0 && deltaPitch <= -1.2) {
+            // Bug #140 (v1.0.65): Gentle urban exit ramps (e.g. 敦化南路出口匝道) often descend slowly
+            // with shallow pitch; release elevated latch reliably on -3.0m drop (or -2.0m with downward pitch).
             hmmLockedOnElevated = false
         }
         return hmmLockedOnElevated ? .elevatedOnly : .automatic

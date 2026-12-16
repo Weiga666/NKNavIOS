@@ -284,9 +284,18 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         XCTAssertEqual(emApproach?.priority, .p1Arrival)
         XCTAssertEqual(emApproach?.renderedDefaultText, "目的地就在您的右側")
 
-        // Reach <= 30m: P1 arrival prompt -> ARRIVED
+        // Bug #138 (v1.0.65): 22m is still outside the tightened 15m road-snapped arrival radius -> must NOT arrive early!
+        let emStillApproaching = engine.evaluateWithCurrentSpeed(
+            remainingDistanceToStep: { _ in 22.0 },
+            currentRouteStepIndex: 2,
+            trafficLightsAheadCount: { _ in 0 }
+        )
+        XCTAssertNil(emStillApproaching)
+        XCTAssertNotEqual(engine.state, .arrived)
+
+        // Reach <= 15m: P1 arrival prompt -> ARRIVED
         let emArrive = engine.evaluateWithCurrentSpeed(
-            remainingDistanceToStep: { _ in 18.0 },
+            remainingDistanceToStep: { _ in 14.0 },
             currentRouteStepIndex: 2,
             trafficLightsAheadCount: { _ in 0 }
         )
@@ -1139,5 +1148,73 @@ final class NavVoiceGuidanceEngineTests: XCTestCase {
         )
         XCTAssertEqual(nearDest?.precipitationProbabilityPercent, 80)
         XCTAssertEqual(nearDest?.sfSymbolName, "cloud.rain.fill")
+    }
+
+    /// Bug #137 (v1.0.65): Verifies ALL routing preferences (`avoidNarrowAlleys`, `fewerTrafficLights`,
+    /// `avoidTolls`, `useOfflineTraffic`, `unlockBigBikeFreeway`) persist across launches and vehicle changes.
+    @MainActor
+    func testRoutePreferencesPersistenceAcrossSessions() {
+        let keys = [
+            NavSessionController.savedVehicleDefaultsKey,
+            NavSessionController.savedAvoidTollsDefaultsKey,
+            NavSessionController.savedFewerTrafficLightsDefaultsKey,
+            NavSessionController.savedAvoidNarrowAlleysDefaultsKey,
+            NavSessionController.savedUnlockBigBikeFreewayDefaultsKey,
+            NavSessionController.savedUseOfflineTrafficDefaultsKey
+        ]
+        let defaults = UserDefaults.standard
+        let backupValues: [String: Any?] = Dictionary(uniqueKeysWithValues: keys.map { ($0, defaults.object(forKey: $0)) })
+        defer {
+            for (k, v) in backupValues {
+                if let val = v { defaults.set(val, forKey: k) } else { defaults.removeObject(forKey: k) }
+            }
+        }
+        for k in keys { defaults.removeObject(forKey: k) }
+
+        let container = NKNavDataContainerFactory.makePreviewContainer()
+        let first = NavSessionController.makePreviewController(modelContainer: container)
+        XCTAssertTrue(first.preferences.avoidNarrowAlleys)
+        first.preferences.avoidNarrowAlleys = false
+        first.preferences.fewerTrafficLights = true
+        first.preferences.avoidTolls = true
+        first.preferences.useOfflineTraffic = false
+        first.preferences.unlockBigBikeFreeway = true
+
+        // Cold re-instantiation must restore every single toggle without reverting `avoidNarrowAlleys` to true!
+        let restored = NavSessionController.makePreviewController(modelContainer: container)
+        XCTAssertFalse(restored.preferences.avoidNarrowAlleys)
+        XCTAssertTrue(restored.preferences.fewerTrafficLights)
+        XCTAssertTrue(restored.preferences.avoidTolls)
+        XCTAssertFalse(restored.preferences.useOfflineTraffic)
+        XCTAssertTrue(restored.preferences.unlockBigBikeFreeway)
+
+        // Switching vehicle mode must preserve the user's explicit `avoidNarrowAlleys = false` choice
+        restored.setVehicleMode(.car)
+        XCTAssertFalse(restored.preferences.avoidNarrowAlleys)
+    }
+
+    /// Bug #140 (v1.0.65): Verifies barometer elevated latch releases on gentle exit-ramp descent,
+    /// on explicit `.automatic` ("智慧自動判別") selection, and on `clearElevatedBarometerLatch()`.
+    @MainActor
+    func testSensorFusionClearsElevatedBarometerLatchOnAutomaticAndGentleDescent() {
+        let fusion = SensorFusionService()
+        XCTAssertEqual(fusion.inferEffectiveLayerLock(climbDelta8s: 0.0, deltaPitch: 0.0), .automatic)
+
+        // Climbing viaduct latches elevated mode
+        XCTAssertEqual(fusion.inferEffectiveLayerLock(climbDelta8s: 5.0, deltaPitch: 2.4), .elevatedOnly)
+        XCTAssertEqual(fusion.inferEffectiveLayerLock(climbDelta8s: 0.0, deltaPitch: 0.0), .elevatedOnly)
+
+        // Gentle exit ramp descent (-3.2m drop even with shallow pitch) releases latch back to .automatic
+        XCTAssertEqual(fusion.inferEffectiveLayerLock(climbDelta8s: -3.2, deltaPitch: -0.4), .automatic)
+
+        // Re-latch elevated, then user picks "智慧自動判別" (.automatic) -> must clear latch permanently!
+        XCTAssertEqual(fusion.inferEffectiveLayerLock(climbDelta8s: 5.0, deltaPitch: 2.4), .elevatedOnly)
+        fusion.setManualLayerLock(.automatic)
+        XCTAssertEqual(fusion.inferEffectiveLayerLock(climbDelta8s: 0.0, deltaPitch: 0.0), .automatic)
+
+        // Re-latch elevated, then surface-road snap clears latch via `clearElevatedBarometerLatch()`
+        XCTAssertEqual(fusion.inferEffectiveLayerLock(climbDelta8s: 5.0, deltaPitch: 2.4), .elevatedOnly)
+        fusion.clearElevatedBarometerLatch()
+        XCTAssertEqual(fusion.inferEffectiveLayerLock(climbDelta8s: 0.0, deltaPitch: 0.0), .automatic)
     }
 }

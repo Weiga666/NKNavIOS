@@ -618,25 +618,36 @@ private struct TopMonochromeLaneBarView: View {
         )
         if !step.laneArrowMasks.isEmpty {
             let masks = step.laneArrowMasks
-            let boxMinSize: CGFloat = masks.count >= 6 ? 20 : 22
+            // Req #120 (v1.0.65): Slightly larger, clearer lane boxes & arrows for instant driving readability!
+            let laneScale: CGFloat = theme.isGloveLargeButtonMode ? 1.10 : 1.0
+            let boxMinSize: CGFloat = (masks.count >= 7 ? 24 : (masks.count >= 5 ? 26 : 29)) * laneScale
+            let singleArrowPt: CGFloat = (masks.count >= 7 ? 13.5 : 15.5) * laneScale
+            let dualArrowPt: CGFloat = (masks.count >= 7 ? 11.0 : 12.5) * laneScale
+            let tripleArrowPt: CGFloat = (masks.count >= 7 ? 9.5 : 11.0) * laneScale
             HStack(spacing: 8) {
-                HStack(spacing: masks.count >= 6 ? 3 : 4) {
+                HStack(spacing: masks.count >= 7 ? 3 : 4.5) {
                     ForEach(Array(masks.enumerated()), id: \.offset) { idx, mask in
                         let isRec = (step.recommendedLaneMask & UInt8(1 << min(idx, 7))) != 0
                         let tint: Color = isRec ? .white : Color.white.opacity(0.32)
-                        laneArrowSymbolView(for: mask, tint: tint)
+                        laneArrowSymbolView(
+                            for: mask,
+                            tint: tint,
+                            singleSize: singleArrowPt,
+                            dualSize: dualArrowPt,
+                            tripleSize: tripleArrowPt
+                        )
                             .frame(minWidth: boxMinSize, minHeight: boxMinSize)
-                            .padding(.horizontal, 2)
+                            .padding(.horizontal, 3)
                             .background(
                                 isRec ? Color.white.opacity(0.18) : Color.white.opacity(0.05),
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                in: RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                             )
                     }
                 }
                 if let hint {
                     Text(hint)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.82))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.86))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 }
@@ -644,14 +655,20 @@ private struct TopMonochromeLaneBarView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if let hint {
             Label(hint, systemImage: "road.lanes")
-                .font(.caption.weight(.medium))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.88))
                 .lineLimit(1)
         }
     }
 
     @ViewBuilder
-    private func laneArrowSymbolView(for mask: UInt16, tint: Color) -> some View {
+    private func laneArrowSymbolView(
+        for mask: UInt16,
+        tint: Color,
+        singleSize: CGFloat,
+        dualSize: CGFloat,
+        tripleSize: CGFloat
+    ) -> some View {
         let hasStraight = (mask & 0x02) != 0 || (mask & 0x40) != 0
         let hasRight = (mask & 0x08) != 0
         let hasLeft = (mask & 0x20) != 0
@@ -659,44 +676,44 @@ private struct TopMonochromeLaneBarView: View {
 
         if hasUTurn {
             Image(systemName: "arrow.uturn.down")
-                .font(.system(size: 11.5, weight: .bold))
+                .font(.system(size: singleSize, weight: .bold))
                 .foregroundStyle(tint)
         } else if hasLeft && hasStraight && hasRight {
             HStack(spacing: -3) {
-                Image(systemName: "arrow.turn.up.left").font(.system(size: 8.5, weight: .bold))
-                Image(systemName: "arrow.up").font(.system(size: 8.5, weight: .bold))
-                Image(systemName: "arrow.turn.up.right").font(.system(size: 8.5, weight: .bold))
+                Image(systemName: "arrow.turn.up.left").font(.system(size: tripleSize, weight: .bold))
+                Image(systemName: "arrow.up").font(.system(size: tripleSize, weight: .bold))
+                Image(systemName: "arrow.turn.up.right").font(.system(size: tripleSize, weight: .bold))
             }
             .foregroundStyle(tint)
         } else if hasLeft && hasStraight {
-            HStack(spacing: -2) {
-                Image(systemName: "arrow.turn.up.left").font(.system(size: 9.5, weight: .bold))
-                Image(systemName: "arrow.up").font(.system(size: 9.5, weight: .bold))
+            HStack(spacing: -2.5) {
+                Image(systemName: "arrow.turn.up.left").font(.system(size: dualSize, weight: .bold))
+                Image(systemName: "arrow.up").font(.system(size: dualSize, weight: .bold))
             }
             .foregroundStyle(tint)
         } else if hasStraight && hasRight {
-            HStack(spacing: -2) {
-                Image(systemName: "arrow.up").font(.system(size: 9.5, weight: .bold))
-                Image(systemName: "arrow.turn.up.right").font(.system(size: 9.5, weight: .bold))
+            HStack(spacing: -2.5) {
+                Image(systemName: "arrow.up").font(.system(size: dualSize, weight: .bold))
+                Image(systemName: "arrow.turn.up.right").font(.system(size: dualSize, weight: .bold))
             }
             .foregroundStyle(tint)
         } else if hasLeft && hasRight {
-            HStack(spacing: -2) {
-                Image(systemName: "arrow.turn.up.left").font(.system(size: 9.5, weight: .bold))
-                Image(systemName: "arrow.turn.up.right").font(.system(size: 9.5, weight: .bold))
+            HStack(spacing: -2.5) {
+                Image(systemName: "arrow.turn.up.left").font(.system(size: dualSize, weight: .bold))
+                Image(systemName: "arrow.turn.up.right").font(.system(size: dualSize, weight: .bold))
             }
             .foregroundStyle(tint)
         } else if hasLeft {
             Image(systemName: "arrow.turn.up.left")
-                .font(.system(size: 11.5, weight: .bold))
+                .font(.system(size: singleSize, weight: .bold))
                 .foregroundStyle(tint)
         } else if hasRight {
             Image(systemName: "arrow.turn.up.right")
-                .font(.system(size: 11.5, weight: .bold))
+                .font(.system(size: singleSize, weight: .bold))
                 .foregroundStyle(tint)
         } else {
             Image(systemName: "arrow.up")
-                .font(.system(size: 11.5, weight: .bold))
+                .font(.system(size: singleSize, weight: .bold))
                 .foregroundStyle(tint)
         }
     }

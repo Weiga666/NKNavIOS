@@ -212,31 +212,37 @@ struct BottomNavigationControlBarView: View {
                         }
                     } else {
                         // Req #112 (v1.0.62): Clean crystal capsule opening the live-map draggable Stop Editor!
+                        let btnScale: CGFloat = theme.isGloveLargeButtonMode ? 1.12 : 1.0
                         Button(action: onOpenWaypoints) {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 5) {
                                 Image(systemName: nav.waypoints.isEmpty ? "plus" : "list.bullet")
-                                    .font(.system(size: 11, weight: .bold))
+                                    .font(.system(size: 12 * btnScale, weight: .bold))
                                 Text(nav.waypoints.isEmpty
                                      ? theme.tr("停靠點", "Stops", "経由地")
                                      : theme.tr("停靠點 (\(nav.waypoints.count))", "Stops (\(nav.waypoints.count))", "経由 (\(nav.waypoints.count))"))
-                                    .font(.caption.weight(.semibold))
+                                    .font(.system(size: (compact ? 13 : 14) * btnScale, weight: .semibold))
                             }
                             .foregroundStyle(.primary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: (compact ? 36 : 40) * btnScale)
                             .background(Color.primary.opacity(0.10), in: Capsule())
                         }
                         .buttonStyle(.plain)
                     }
 
-                    Button(theme.tr("結束", "End")) {
+                    // Req #119 (v1.0.65): Larger, glove-friendly End Navigation button for effortless one-tap dismissal!
+                    let endScale: CGFloat = theme.isGloveLargeButtonMode ? 1.12 : 1.0
+                    Button {
                         nav.stopSession()
+                    } label: {
+                        Text(theme.tr("結束", "End", "終了"))
+                            .font(.system(size: (compact ? 15 : 16.5) * endScale, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(minWidth: (compact ? 74 : 88) * endScale, minHeight: (compact ? 38 : 44) * endScale)
+                            .padding(.horizontal, 14)
+                            .background(Color.red.opacity(0.90), in: Capsule())
                     }
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .background(Color.red.opacity(0.88), in: Capsule())
+                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)

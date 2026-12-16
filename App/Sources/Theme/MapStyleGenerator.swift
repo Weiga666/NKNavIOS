@@ -112,7 +112,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 14.2, 0.0, 15.2, 0.92],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 14.3, 0.0, 15.6, 0.92],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 14, 1.2, 15, 2.2, 16, 3.8, 17, 6.2, 18, 9.6]
                 ]
             ],
@@ -126,7 +126,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 12.4, 0.0, 13.8, 0.95],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 12.35, 0.0, 13.8, 0.95],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 12, 1.0, 13, 1.5, 14, 2.6, 15, 4.4, 16, 6.8, 17, 10.2, 18, 14.8]
                 ]
             ],
@@ -140,7 +140,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.3, 0.0, 11.8, 0.96],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.55, 0.0, 12.1, 0.96],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 10, 1.1, 12, 2.3, 14, 4.8, 15, 7.2, 16, 10.4, 17, 14.8, 18, 20.5]
                 ]
             ],
@@ -149,13 +149,13 @@ public enum MapStyleGenerator {
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "roads",
-                "minzoom": 7,
+                "minzoom": 10,
                 "filter": ["all", [">=", ["get", "rank"], 4], ["<=", ["get", "rank"], 5]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 7.3, 0.0, 9.2, 1.0],
-                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 7, 1.0, 10, 2.2, 12, 4.0, 14, 7.2, 15, 9.8, 16, 13.4, 17, 18.2, 18, 24.5]
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.25, 0.0, 11.7, 1.0],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 10, 2.0, 12, 4.0, 14, 7.2, 15, 9.8, 16, 13.4, 17, 18.2, 18, 24.5]
                 ]
             ],
             [
@@ -163,13 +163,13 @@ public enum MapStyleGenerator {
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "roads",
-                "minzoom": 5,
+                "minzoom": 8,
                 "filter": ["==", ["get", "rank"], 3],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.6, 0.0, 7.6, 1.0],
-                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 0.8, 7, 1.2, 10, 2.3, 12, 4.2, 14, 7.4, 15, 10.0, 16, 13.6, 17, 18.4, 18, 24.8]
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 8.25, 0.0, 9.8, 1.0],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 8, 1.4, 10, 2.3, 12, 4.2, 14, 7.4, 15, 10.0, 16, 13.6, 17, 18.4, 18, 24.8]
                 ]
             ],
             [
@@ -182,7 +182,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadRampCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 9.4, 0.0, 11.2, 0.95],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 9.25, 0.0, 11.2, 0.95],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 9, 1.4, 12, 3.4, 14, 6.4, 15, 8.8, 16, 12.0, 17, 16.4, 18, 22.0]
                 ]
             ],
@@ -196,7 +196,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadExpressCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.6, 0.0, 7.6, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.4, 0.0, 7.2, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 1.3, 6, 1.6, 9, 2.8, 12, 5.2, 14, 8.6, 15, 11.4, 16, 15.2, 17, 20.4, 18, 27.0]
                 ]
             ],
@@ -210,13 +210,13 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadFreewayCasing,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.2, 0.25, 6.8, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.0, 0.40, 6.4, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 1.9, 8, 3.2, 11, 5.4, 14, 9.8, 15, 12.8, 16, 17.0, 17, 22.8, 18, 30.0]
                 ]
             ],
 
             // =========================================================================
-            // PASS 2: ALL ROAD CORES (clean seamless fade-out on zoom-out across EVERY road tier!)
+            // PASS 2: ALL ROAD CORES (Bug #139 v1.0.65: zero-pop LOD-aligned zoom fade across ALL tiers!)
             // =========================================================================
 
             [
@@ -229,7 +229,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadAlley,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 14.2, 0.0, 15.2, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 14.3, 0.0, 15.6, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 14, 0.7, 15, 1.4, 16, 2.6, 17, 4.6, 18, 7.4]
                 ]
             ],
@@ -243,7 +243,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadLocal,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 12.4, 0.0, 13.8, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 12.35, 0.0, 13.8, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 12, 0.6, 13, 0.9, 14, 1.7, 15, 3.1, 16, 5.2, 17, 8.2, 18, 12.2]
                 ]
             ],
@@ -257,7 +257,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadUrban,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.3, 0.0, 11.8, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.55, 0.0, 12.1, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 10, 0.7, 12, 1.5, 14, 3.5, 15, 5.5, 16, 8.4, 17, 12.4, 18, 17.6]
                 ]
             ],
@@ -266,13 +266,13 @@ public enum MapStyleGenerator {
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "roads",
-                "minzoom": 7,
+                "minzoom": 10,
                 "filter": ["all", [">=", ["get", "rank"], 4], ["<=", ["get", "rank"], 5]],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadArterial,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 7.3, 0.0, 9.2, 1.0],
-                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 7, 0.7, 10, 1.5, 12, 2.9, 14, 5.6, 15, 8.0, 16, 11.2, 17, 15.6, 18, 21.4]
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 10.25, 0.0, 11.7, 1.0],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 10, 1.3, 12, 2.9, 14, 5.6, 15, 8.0, 16, 11.2, 17, 15.6, 18, 21.4]
                 ]
             ],
             [
@@ -280,13 +280,13 @@ public enum MapStyleGenerator {
                 "type": "line",
                 "source": "nkmap",
                 "source-layer": "roads",
-                "minzoom": 5,
+                "minzoom": 8,
                 "filter": ["==", ["get", "rank"], 3],
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadArterial,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.6, 0.0, 7.6, 1.0],
-                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 0.5, 7, 0.8, 10, 1.6, 12, 3.0, 14, 5.8, 15, 8.2, 16, 11.4, 17, 15.8, 18, 21.6]
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 8.25, 0.0, 9.8, 1.0],
+                    "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 8, 0.9, 10, 1.6, 12, 3.0, 14, 5.8, 15, 8.2, 16, 11.4, 17, 15.8, 18, 21.6]
                 ]
             ],
             // Dedicated Interchange / Ramp Transition Layer (rank == 2) — smooth color & width bridge between surface & highway!
@@ -301,7 +301,7 @@ public enum MapStyleGenerator {
                 "paint": [
                     "line-color": roadRamp,
                     "line-blur": 0.25,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 9.4, 0.0, 11.2, 0.96],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 9.25, 0.0, 11.2, 0.96],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 9, 0.9, 12, 2.3, 14, 4.8, 15, 6.8, 16, 9.6, 17, 13.4, 18, 18.6]
                 ]
             ],
@@ -316,7 +316,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadExpress,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.6, 0.0, 7.6, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.4, 0.0, 7.2, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 0.8, 6, 1.1, 9, 2.0, 12, 3.8, 14, 6.6, 15, 9.0, 16, 12.4, 17, 17.0, 18, 23.0]
                 ]
             ],
@@ -331,7 +331,7 @@ public enum MapStyleGenerator {
                 "layout": ["line-cap": "round", "line-join": "round"],
                 "paint": [
                     "line-color": roadFreeway,
-                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.2, 0.30, 6.8, 1.0],
+                    "line-opacity": ["interpolate", ["linear"], ["zoom"], 5.0, 0.45, 6.4, 1.0],
                     "line-width": ["interpolate", ["exponential", 1.55], ["zoom"], 5, 1.3, 8, 2.3, 11, 4.0, 14, 7.6, 15, 10.2, 16, 14.0, 17, 19.0, 18, 25.5]
                 ]
             ],
@@ -489,7 +489,7 @@ public enum MapStyleGenerator {
 
         // Bug #103 (v1.0.38): Version-stamp offline MVT tile URLs with CFBundleVersion so upgrading the app
         // NEVER serves stale tiles from MapLibre's persistent on-disk SQLite ambient cache (`cache.db`)!
-        let tileBuildVer = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "40"
+        let tileBuildVer = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "67"
 
         let json: [String: Any] = [
             "version": 8,

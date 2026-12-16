@@ -15,6 +15,7 @@ public struct NavigationHUDView: View {
     @Binding public var isFollowingMapCamera: Bool
     @Binding public var isNorthUpCamera: Bool
     public let isHudControlsVisible: Bool
+    @Binding public var isBottomControlsExpanded: Bool
     public var onHudInteraction: () -> Void
     public var onOpenSearch: () -> Void
     public var onOpenCctvNearMe: () -> Void
@@ -30,7 +31,6 @@ public struct NavigationHUDView: View {
 
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var isTopStepsExpanded: Bool = false
-    @State private var isBottomControlsExpanded: Bool = false
 
     private var isLandscape: Bool { verticalSizeClass == .compact }
 
@@ -40,6 +40,7 @@ public struct NavigationHUDView: View {
         isFollowingMapCamera: Binding<Bool>,
         isNorthUpCamera: Binding<Bool> = .constant(false),
         isHudControlsVisible: Bool = true,
+        isBottomControlsExpanded: Binding<Bool> = .constant(false),
         onHudInteraction: @escaping () -> Void = {},
         onOpenSearch: @escaping () -> Void,
         onOpenCctvNearMe: @escaping () -> Void,
@@ -58,6 +59,7 @@ public struct NavigationHUDView: View {
         self._isFollowingMapCamera = isFollowingMapCamera
         self._isNorthUpCamera = isNorthUpCamera
         self.isHudControlsVisible = isHudControlsVisible
+        self._isBottomControlsExpanded = isBottomControlsExpanded
         self.onHudInteraction = onHudInteraction
         self.onOpenSearch = onOpenSearch
         self.onOpenCctvNearMe = onOpenCctvNearMe

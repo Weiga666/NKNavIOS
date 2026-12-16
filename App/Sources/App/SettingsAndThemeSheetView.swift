@@ -191,8 +191,8 @@ public struct SettingsAndThemeSheetView: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.64"
-                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "66"
+                            let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.65"
+                            let bld = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "67"
                             Text(versionTapCount > 0
                                  ? theme.tr(
                                      "v\(ver) (\(bld)) • 再點 \(5 - versionTapCount) 次",
@@ -1165,9 +1165,10 @@ private struct MapAndBackupSubView: View {
                 showingBackupRestoreImporter = false
                 Task {
                     if (try? await backup.restoreBackupArchive(from: url)) != nil {
-                        // Audit #12 (v1.0.25): Hot-reload restored preferences & voice packs immediately!
+                        // Audit #12 & Bug #137 (v1.0.65): Hot-reload restored theme, voice packs & route preferences immediately!
                         theme.reloadFromUserDefaults()
                         audio.reloadFromUserDefaults()
+                        nav.reloadPreferencesFromUserDefaults()
                         nav.refreshIdleTimerAndPerformanceMode()
                     }
                 }

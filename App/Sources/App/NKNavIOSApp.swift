@@ -216,6 +216,7 @@ public struct RootNavigationShellView: View {
     @State private var isFollowingMapCamera: Bool = true
     @State private var isNorthUpCamera: Bool = false
     @State private var isHudControlsVisible: Bool = true
+    @State private var isBottomControlsExpanded: Bool = false
     @State private var hudAutoHideTask: Task<Void, Never>?
     @State private var showWindshieldHud: Bool = false
     @State private var parkedVehicleStore = NKParkedVehicleStore()
@@ -622,6 +623,7 @@ public struct RootNavigationShellView: View {
                     isFollowingMapCamera: $isFollowingMapCamera,
                     isNorthUpCamera: $isNorthUpCamera,
                     isHudControlsVisible: isHudControlsVisible,
+                    isBottomControlsExpanded: $isBottomControlsExpanded,
                     onHudInteraction: {
                         wakeHudControls()
                     },
@@ -702,6 +704,7 @@ public struct RootNavigationShellView: View {
         guard nav.destinationCoordinate != nil else { return }
         hudAutoHideTask?.cancel()
         isFollowingMapCamera = false
+        isBottomControlsExpanded = false
         withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
             isEditingRouteStops = true
         }
@@ -721,7 +724,27 @@ public struct RootNavigationShellView: View {
     }
 
     private func toggleOrWakeHudControlsFromMapTap() {
-        guard theme.autoHideHudControls, nav.driveMode != .routePreview, !isEditingRouteStops else { return }
+        guard nav.driveMode != .routePreview, !isEditingRouteStops else { return }
+        if nav.driveMode == .activeNavigation {
+            // Req #118 (v1.0.65): Tapping the map once expands the bottom ETA capsule;
+            // tapping again collapses it cleanly (coordinated with auto-hide HUD controls).
+            let nextExpanded = !isBottomControlsExpanded
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) {
+                isBottomControlsExpanded = nextExpanded
+                if theme.autoHideHudControls {
+                    isHudControlsVisible = nextExpanded
+                }
+            }
+            if theme.autoHideHudControls {
+                if nextExpanded {
+                    scheduleHudAutoHide()
+                } else {
+                    hudAutoHideTask?.cancel()
+                }
+            }
+            return
+        }
+        guard theme.autoHideHudControls else { return }
         if isHudControlsVisible {
             hudAutoHideTask?.cancel()
             withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {

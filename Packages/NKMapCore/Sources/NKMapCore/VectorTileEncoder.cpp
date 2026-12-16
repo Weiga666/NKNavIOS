@@ -810,13 +810,15 @@ std::vector<uint8_t> VectorTileEncoder::encodeTile(
         rank = 8;
     };
 
-    // Bug #64 + Req #63 (v1.0.29): Feed local streets at z==13 & alleys at z>=14 so MapLibre
-    // can perform silky Google Maps-style opacity fade-in without sudden pop-in!
+    // Bug #64, Req #63 & Bug #139 (v1.0.65): Strictly align emitted road ranks with real map.tzip
+    // ROAD+VD LOD completeness (L0: R0..9+SROAD, L1: R0..7+VD0..7, L2: R0..6+VD0..6, L3: R0..3+VD0..3, L4: R0..2+VD0..2).
+    // Previously z==12 dropped rank 7 while opacity was 0.43, L3 dropped VD4/VD5 while opacity was 1.0,
+    // and L4 dropped VD3 while opacity was 1.0 — causing major roads to pop in/out abruptly!
     const int64_t max_rank_for_zoom =
         (z >= 14) ? 9 :
-        (z == 13) ? 7 :
+        (z >= 12) ? 7 :
         (z >= 10) ? 6 :
-        (z >= 7)  ? 5 : 3;
+        (z >= 8)  ? 3 : 2;
 
     // Bug #101 (v1.0.36): Reverted v1.0.31 zoom-out RDP simplification & corner smoothing because
     // map.tzip already supplies pre-generalized LOD levels (L0..L4); re-simplifying long ROAD* polylines
