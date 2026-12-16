@@ -80,6 +80,7 @@ public struct NavigationHUDView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .environment(\.colorScheme, theme.effectiveDarkMapMode ? .dark : .light)
     }
 
     private var portraitHUDLayout: some View {
@@ -117,7 +118,7 @@ public struct NavigationHUDView: View {
                 }
             }
 
-            // Row 2: Developer Debug Pill / Context Pills / Junction Real View on Left + Auto-Hideable Right Action Rail
+            // Row 2: Developer Debug Pill / Context Pills / Junction Real View on Left + Auto-Hideable Right Circular Orb Rail
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 8) {
                     if nav.driveMode == .activeNavigation && nav.isDeveloperDebugMode && (showControls || nav.isPickingDebugOriginOnMap) {
@@ -176,6 +177,15 @@ public struct NavigationHUDView: View {
                 .transition(.opacity)
             }
 
+            // Req #109 (v1.0.61): Keep the iconic 30pt Apple Maps floating ETA sheet flush at the concentric bottom edge,
+            // with the whisper-slim road-name capsule tucked cleanly right above it!
+            CurrentRoadFooterStripView(
+                nav: nav,
+                theme: theme,
+                onLongPressEmergencyCard: onLongPressRoadFooter,
+                onTripleTapParkedFinder: onTripleTapRoadFooter
+            )
+
             if nav.driveMode == .activeNavigation {
                 BottomNavigationControlBarView(
                     nav: nav,
@@ -188,13 +198,6 @@ public struct NavigationHUDView: View {
                     onExpandControls: onHudInteraction
                 )
             }
-
-            CurrentRoadFooterStripView(
-                nav: nav,
-                theme: theme,
-                onLongPressEmergencyCard: onLongPressRoadFooter,
-                onTripleTapParkedFinder: onTripleTapRoadFooter
-            )
         }
         .animation(.spring(response: 0.34, dampingFraction: 0.85), value: showControls)
     }
@@ -282,12 +285,14 @@ public struct NavigationHUDView: View {
                                 nav: nav,
                                 theme: theme,
                                 showActionButtons: showControls,
+                                compact: true,
                                 onOpenWaypoints: {
                                     onHudInteraction()
                                     onOpenWaypoints()
                                 },
                                 onExpandControls: onHudInteraction
                             )
+                            .frame(maxWidth: 330)
                         }
                     }
                 }
@@ -363,11 +368,7 @@ private struct DeveloperDebugStatusPillView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.orange.opacity(0.75), lineWidth: 1.5)
-        )
-        .nkLiquidGlass(theme, cornerRadius: 18, prominent: true)
+        .nkAppleMapsSheetGlass(theme, cornerRadius: 100)
     }
 }
 
@@ -383,8 +384,12 @@ private struct JunctionRealViewCard: View {
                     .resizable()
                     .frame(maxWidth: .infinity)
                     .frame(height: isLandscape ? 128 : 162)
-                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .nkLiquidGlass(theme, cornerRadius: 20, prominent: true)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.7)
+                    )
+                    .shadow(color: .black.opacity(0.22), radius: 14, x: 0, y: 6)
 
                 Button {
                     nav.dismissActiveJunctionImage()
@@ -410,26 +415,28 @@ private struct EtaWeatherSlotView: View {
     var body: some View {
         if let weather = nav.destinationEtaWeather {
             let rainAlert = (nav.preferences.vehicle != .car && weather.precipitationProbabilityPercent >= 60)
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 Image(systemName: rainAlert ? "cloud.heavyrain.fill" : weather.sfSymbolName)
-                    .foregroundStyle(rainAlert ? .yellow : .cyan)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(rainAlert ? Color.orange : Color.primary)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(theme.tr(
                         "抵達時 \(Int(weather.temperatureCelsius.rounded()))°C • 降雨 \(weather.precipitationProbabilityPercent)%",
                         "ETA \(Int(weather.temperatureCelsius.rounded()))°C • Rain \(weather.precipitationProbabilityPercent)%",
                         "到着時 \(Int(weather.temperatureCelsius.rounded()))°C • 降水 \(weather.precipitationProbabilityPercent)%"
                     ))
-                        .font(.caption.bold())
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
                     if rainAlert {
                         Text(theme.tr("建議騎士備妥雨衣", "Rain gear recommended"))
-                            .font(.caption2.bold())
-                            .foregroundStyle(.yellow)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
                     }
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .nkLiquidGlass(theme, cornerRadius: 18)
+            .padding(.vertical, 7)
+            .nkAppleMapsSheetGlass(theme, cornerRadius: 100)
         }
     }
 }
@@ -447,17 +454,19 @@ private struct RecenterCameraButtonView: View {
             }
         } label: {
             Label(theme.tr("回到目前位置", "Recenter"), systemImage: "location.fill")
-                .font(.subheadline.bold())
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
                 .padding(.horizontal, 16 * btnScale)
                 .padding(.vertical, 10 * btnScale)
-                .nkLiquidGlass(theme, cornerRadius: 22, prominent: true)
+                .nkAppleMapsSheetGlass(theme, cornerRadius: 100)
         }
         .buttonStyle(.plain)
     }
 }
 
-/// Trailing-Edge Liquid Glass Icon Rail:
-/// 1. 設定 (長按切換開發者調試)  2. CCTV  3. 搜尋  4. 改變模式 (downward drawer)  5. 指北針 (正北 / 車頭切換)
+/// Req #109 (v1.0.61): Authentic iOS 26 Apple Maps Trailing-Edge Floating Circular Liquid Glass Orbs.
+/// Preserves ALL 5 controls (zero buttons removed):
+/// 1. 設定 (長按切換開發者調試)  2. CCTV  3. 搜尋  4. 改變模式 (downward drawer)  5. 指北針 (正北 / 車頭，長按找車雷達)
 private struct EdgeActionIconRailView: View {
     let nav: NavSessionController
     let theme: ThemeManager
@@ -475,43 +484,40 @@ private struct EdgeActionIconRailView: View {
 
     private var btnScale: CGFloat {
         let base: CGFloat = compactForLandscape ? 0.84 : 1.0
-        return theme.isGloveLargeButtonMode ? (base * 1.15) : base
+        return theme.isGloveLargeButtonMode ? (base * 1.14) : base
     }
-    private var iconFrameSize: CGFloat { 44 * btnScale }
+    private var orbSize: CGFloat { 46 * btnScale }
 
     private var otherVehicleModes: [NKVehicleMode] {
         NKVehicleMode.allCases.filter { $0 != nav.preferences.vehicle }
     }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: compactForLandscape ? 6 : 9) {
+        VStack(alignment: .trailing, spacing: compactForLandscape ? 7 : 10) {
+            // 1. Settings (long-press toggles Developer Debug)
             ZStack(alignment: .topTrailing) {
-                VStack(spacing: 2) {
+                VStack(spacing: 1) {
                     Image(systemName: "gearshape.fill")
-                        .font(.system(size: 18 * btnScale, weight: .semibold))
+                        .font(.system(size: 18 * btnScale, weight: .medium))
                         .foregroundStyle(nav.isDeveloperDebugMode ? Color.orange : Color.primary)
                     if theme.isGloveLargeButtonMode {
-                        Text(theme.tr("設定", "Settings")).font(.system(size: 9, weight: .bold))
+                        Text(theme.tr("設定", "Settings"))
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(.primary)
                     }
                 }
-                .frame(width: iconFrameSize, height: iconFrameSize)
+                .frame(width: orbSize, height: orbSize)
 
                 if nav.isDeveloperDebugMode {
-                    Text("DEV")
-                        .font(.system(size: 7, weight: .black))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 3.5)
-                        .padding(.vertical, 1)
-                        .background(Color.orange, in: Capsule())
-                        .offset(x: -2, y: 2)
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 8, height: 8)
+                        .overlay(Circle().strokeBorder(.white, lineWidth: 1.2))
+                        .offset(x: -5, y: 5)
                 }
             }
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(nav.isDeveloperDebugMode ? Color.orange.opacity(0.90) : Color.clear, lineWidth: 2.0)
-            )
-            .nkLiquidGlass(theme, cornerRadius: 16, prominent: nav.isDeveloperDebugMode)
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .nkAppleMapsOrbGlass(theme, highlightedTint: nav.isDeveloperDebugMode ? .orange : nil)
+            .contentShape(Circle())
             .onTapGesture {
                 onHudInteraction()
                 collapseVehicleDrawerIfNeeded()
@@ -526,11 +532,10 @@ private struct EdgeActionIconRailView: View {
             )
             .accessibilityLabel(nav.isDeveloperDebugMode ? "設定（開發者調試中，長按退出並還原定位）" : "設定（長按進入開發者調試）")
 
-            hudIconButton(
+            // 2. CCTV / Live Road Cameras
+            hudOrbButton(
                 symbol: "video.fill",
                 label: theme.tr("路況", "CCTV"),
-                tint: .primary,
-                highlighted: false,
                 action: {
                     onHudInteraction()
                     collapseVehicleDrawerIfNeeded()
@@ -538,11 +543,10 @@ private struct EdgeActionIconRailView: View {
                 }
             )
 
-            hudIconButton(
+            // 3. Search
+            hudOrbButton(
                 symbol: "magnifyingglass",
                 label: theme.tr("搜尋", "Search"),
-                tint: theme.routeGlowColor,
-                highlighted: false,
                 action: {
                     onHudInteraction()
                     collapseVehicleDrawerIfNeeded()
@@ -550,6 +554,7 @@ private struct EdgeActionIconRailView: View {
                 }
             )
 
+            // 4. Vehicle Mode (expandable clean crystal pill drawer)
             VStack(alignment: .trailing, spacing: 8) {
                 Button {
                     onHudInteraction()
@@ -557,30 +562,19 @@ private struct EdgeActionIconRailView: View {
                         isVehicleDrawerExpanded.toggle()
                     }
                 } label: {
-                    ZStack(alignment: .bottomTrailing) {
-                        VStack(spacing: 2) {
-                            Image(systemName: nav.preferences.vehicle.sfSymbolName)
-                                .font(.system(size: 18 * btnScale, weight: .bold))
-                                .foregroundStyle(theme.routeGlowColor)
-                                .contentTransition(.symbolEffect(.replace))
-                            if theme.isGloveLargeButtonMode {
-                                Text(nav.preferences.vehicle.localizedName(theme.appLanguage))
-                                    .font(.system(size: 8, weight: .bold))
-                            }
+                    VStack(spacing: 1) {
+                        Image(systemName: nav.preferences.vehicle.sfSymbolName)
+                            .font(.system(size: 18 * btnScale, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .contentTransition(.symbolEffect(.replace))
+                        if theme.isGloveLargeButtonMode {
+                            Text(nav.preferences.vehicle.localizedName(theme.appLanguage))
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundStyle(.primary)
                         }
-                        .frame(width: iconFrameSize, height: iconFrameSize)
-
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .black))
-                            .foregroundStyle(Color.secondary)
-                            .rotationEffect(.degrees(isVehicleDrawerExpanded ? 180 : 0))
-                            .padding(5)
                     }
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(isVehicleDrawerExpanded ? theme.routeGlowColor.opacity(0.85) : Color.clear, lineWidth: 1.8)
-                    )
-                    .nkLiquidGlass(theme, cornerRadius: 16, prominent: isVehicleDrawerExpanded)
+                    .frame(width: orbSize, height: orbSize)
+                    .nkAppleMapsOrbGlass(theme, highlightedTint: isVehicleDrawerExpanded ? .blue : nil)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("改變模式：目前 \(nav.preferences.vehicle.displayName)")
@@ -596,17 +590,17 @@ private struct EdgeActionIconRailView: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     Text(mode.localizedName(theme.appLanguage))
-                                        .font(.caption.weight(.bold))
+                                        .font(.caption.weight(.semibold))
                                         .foregroundStyle(.primary)
                                         .fixedSize()
                                     Image(systemName: mode.sfSymbolName)
-                                        .font(.system(size: 17 * btnScale, weight: .bold))
-                                        .foregroundStyle(theme.routeGlowColor)
-                                        .frame(width: 24 * btnScale)
+                                        .font(.system(size: 16 * btnScale, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 22 * btnScale)
                                 }
-                                .padding(.horizontal, 12)
-                                .frame(height: 42 * btnScale)
-                                .nkLiquidGlass(theme, cornerRadius: 15, prominent: true)
+                                .padding(.horizontal, 14)
+                                .frame(height: 40 * btnScale)
+                                .nkAppleMapsSheetGlass(theme, cornerRadius: 100)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("切換至 \(mode.displayName) 模式")
@@ -623,34 +617,32 @@ private struct EdgeActionIconRailView: View {
                 }
             }
 
+            // 5. Compass (North-Up / Heading-Up toggle; long-press Parked Vehicle Finder)
             ZStack(alignment: .topTrailing) {
                 VStack(spacing: 1) {
-                    Image(systemName: isNorthUpCamera ? "location.north.fill" : "safari.fill")
-                        .font(.system(size: 18 * btnScale, weight: .bold))
-                        .foregroundStyle(isNorthUpCamera ? Color.cyan : theme.routeGlowColor)
+                    Image(systemName: isNorthUpCamera ? "location.north.fill" : "safari")
+                        .font(.system(size: 19 * btnScale, weight: .medium))
+                        .foregroundStyle(isNorthUpCamera ? Color.red : Color.primary)
                         .rotationEffect(.degrees(isNorthUpCamera ? 0.0 : -nav.currentHeading))
-                    Text(isNorthUpCamera ? theme.tr("正北", "North") : theme.tr("車頭", "Head"))
-                        .font(.system(size: 8.5 * btnScale, weight: .heavy))
-                        .foregroundStyle(isNorthUpCamera ? Color.cyan : Color.secondary)
+                    if theme.isGloveLargeButtonMode {
+                        Text(isNorthUpCamera ? theme.tr("正北", "North") : theme.tr("車頭", "Head"))
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .frame(width: iconFrameSize, height: iconFrameSize)
+                .frame(width: orbSize, height: orbSize)
 
                 if isNorthUpCamera {
                     Text("N")
-                        .font(.system(size: 8, weight: .black))
+                        .font(.system(size: 7.5, weight: .black))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Color.red, in: Capsule())
-                        .offset(x: -3, y: 3)
+                        .frame(width: 14, height: 14)
+                        .background(Color.red, in: Circle())
+                        .offset(x: -2, y: 2)
                 }
             }
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(isNorthUpCamera ? Color.cyan.opacity(0.90) : Color.clear, lineWidth: 2.0)
-            )
-            .nkLiquidGlass(theme, cornerRadius: 16, prominent: isNorthUpCamera)
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .nkAppleMapsOrbGlass(theme)
+            .contentShape(Circle())
             .onTapGesture {
                 onHudInteraction()
                 collapseVehicleDrawerIfNeeded()
@@ -677,28 +669,24 @@ private struct EdgeActionIconRailView: View {
         }
     }
 
-    private func hudIconButton(
+    private func hudOrbButton(
         symbol: String,
         label: String,
-        tint: Color,
-        highlighted: Bool,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 2) {
+            VStack(spacing: 1) {
                 Image(systemName: symbol)
-                    .font(.system(size: 18 * btnScale, weight: .semibold))
-                    .foregroundStyle(tint)
+                    .font(.system(size: 18 * btnScale, weight: .medium))
+                    .foregroundStyle(.primary)
                 if theme.isGloveLargeButtonMode {
-                    Text(label).font(.system(size: 9, weight: .bold))
+                    Text(label)
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.primary)
                 }
             }
-            .frame(width: iconFrameSize, height: iconFrameSize)
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(highlighted ? Color.green.opacity(0.90) : Color.clear, lineWidth: 2.0)
-            )
-            .nkLiquidGlass(theme, cornerRadius: 16, prominent: highlighted)
+            .frame(width: orbSize, height: orbSize)
+            .nkAppleMapsOrbGlass(theme)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)

@@ -66,7 +66,7 @@ struct CurrentRoadFooterStripView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .nkLiquidGlass(theme, cornerRadius: 16, prominent: true)
+                .nkAppleMapsSheetGlass(theme, cornerRadius: 100)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
@@ -96,7 +96,7 @@ struct CurrentRoadFooterStripView: View {
                             Task { await nav.selectRoadLayerLock(chosen) }
                         }
                         .font(.subheadline.weight(.bold))
-                        .foregroundStyle(theme.routeGlowColor)
+                        .foregroundStyle(.blue)
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
@@ -113,7 +113,7 @@ struct CurrentRoadFooterStripView: View {
                     .clipped()
                 }
                 .padding(.bottom, 6)
-                .nkLiquidGlass(theme, cornerRadius: 22, prominent: true)
+                .nkAppleMapsSheetGlass(theme, cornerRadius: 26)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
@@ -143,23 +143,23 @@ struct CurrentRoadFooterStripView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     if !nav.currentRouteNumber.isEmpty {
                         routeShieldBadge(nav.currentRouteNumber)
                     } else {
                         Image(systemName: "road.lanes")
-                            .font(.caption.bold())
-                            .foregroundStyle(theme.routeGlowColor)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
                         if !nav.currentAdminDistrict.isEmpty {
                             Text(nav.currentAdminDistrict)
-                                .font(.caption2.weight(.semibold))
+                                .font(.caption2.weight(.medium))
                                 .foregroundStyle(.secondary)
                                 .fixedSize()
                         }
                     }
 
                     Text(nav.currentRoadName.isEmpty ? theme.tr("定位道路中...", "Locating road...") : nav.currentRoadName)
-                        .font(.caption.weight(.bold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
@@ -167,10 +167,10 @@ struct CurrentRoadFooterStripView: View {
 
                     if !nav.currentLaneLabel.isEmpty {
                         Text(NKAppLocalizer.laneLabel(nav.currentLaneLabel, lang: theme.appLanguage))
-                            .font(.system(size: 11, weight: .bold))
-                            .padding(.horizontal, 7)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .padding(.horizontal, 6.5)
                             .padding(.vertical, 2)
-                            .background(laneBadgeColor.opacity(0.24), in: Capsule())
+                            .background(laneBadgeColor.opacity(0.18), in: Capsule())
                             .foregroundStyle(laneBadgeColor)
                             .fixedSize()
                     }
@@ -178,15 +178,15 @@ struct CurrentRoadFooterStripView: View {
                     if nav.preferences.startLayer != .automatic {
                         Image(systemName: "lock.fill")
                             .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.yellow)
+                            .foregroundStyle(.secondary)
                     }
 
                     if !nav.currentNearbyDoorplate.isEmpty {
                         Text("•")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.tertiary)
                         Text(nav.currentNearbyDoorplate)
-                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .font(.caption.weight(.medium).monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.72)
@@ -196,22 +196,22 @@ struct CurrentRoadFooterStripView: View {
                        let rightBadge = routeDirectionAndMileageText {
                         Text("•")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.tertiary)
                         Text(rightBadge)
-                            .font(.caption.weight(.bold).monospacedDigit())
-                            .foregroundStyle(theme.routeGlowColor)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
                             .fixedSize()
                     }
 
                     if hasSwitchableParallelRoad {
                         Image(systemName: showingWheelPicker ? "chevron.down" : "chevron.up.chevron.down")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(theme.routeGlowColor)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .nkLiquidGlass(theme, cornerRadius: 18)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 6.5)
+                .nkAppleMapsSheetGlass(theme, cornerRadius: 100)
             }
             .buttonStyle(.plain)
             .simultaneousGesture(

@@ -23,88 +23,76 @@ struct LiveRoadContextPillsView: View {
                 if hasShoulder {
                     HStack(spacing: 6) {
                         Image(systemName: "road.lanes.curved.right")
-                            .font(.caption.bold())
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.green)
                         Text(theme.tr(
                             "開放路肩 限速 \(nav.openShoulderSpeedKmh > 0 ? nav.openShoulderSpeedKmh : 60)",
                             "Open Shoulder \(nav.openShoulderSpeedKmh > 0 ? nav.openShoulderSpeedKmh : 60) km/h",
                             "路肩開放 制限 \(nav.openShoulderSpeedKmh > 0 ? nav.openShoulderSpeedKmh : 60) km/h"
                         ))
-                            .font(.caption.bold())
-                            .foregroundStyle(.white)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
                         if !nav.openShoulderHours.isEmpty {
                             Text(nav.openShoulderHours)
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.green)
+                                .font(.caption2.weight(.medium).monospacedDigit())
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 11)
                     .padding(.vertical, 6)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.green.opacity(0.75), lineWidth: 1.2)
-                    )
-                    .nkLiquidGlass(theme, cornerRadius: 14, prominent: true)
+                    .nkAppleMapsSheetGlass(theme, cornerRadius: 100)
                 }
 
                 if hasRoadkill {
                     HStack(spacing: 6) {
                         Image(systemName: "pawprint.fill")
-                            .font(.caption.bold())
-                            .foregroundStyle(.yellow)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
                         Text(theme.tr(
                             "注意動物出沒 • \(NavigationHUDView.formatDistance(nav.roadkillDistanceMeters))",
                             "Wildlife Ahead • \(NavigationHUDView.formatDistance(nav.roadkillDistanceMeters))",
                             "動物飛び出し注意 • \(NavigationHUDView.formatDistance(nav.roadkillDistanceMeters))"
                         ))
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(.yellow)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 11)
                     .padding(.vertical, 6)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.yellow.opacity(0.75), lineWidth: 1.2)
-                    )
-                    .nkLiquidGlass(theme, cornerRadius: 14, prominent: true)
+                    .nkAppleMapsSheetGlass(theme, cornerRadius: 100)
                 }
 
                 if hasHeight {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.up.and.down.square.fill")
-                            .font(.caption.bold())
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.orange)
                         Text(String(format: theme.tr("限高 %.1f m", "Height %.1f m"), nav.currentHeightLimitMeters))
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(.orange)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.primary)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.orange.opacity(0.75), lineWidth: 1.2)
-                    )
-                    .nkLiquidGlass(theme, cornerRadius: 14, prominent: true)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .nkAppleMapsSheetGlass(theme, cornerRadius: 100)
                 }
 
                 if hasFacility {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.up.right.square.fill")
-                            .font(.caption.bold())
-                            .foregroundStyle(Color(red: 0.25, green: 0.85, blue: 0.55))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.green)
                         Text(nav.nextHighwayFacilityName)
-                            .font(.caption.weight(.bold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                         Text(NavigationHUDView.formatDistance(nav.nextHighwayFacilityDistMeters))
-                            .font(.caption2.weight(.bold).monospacedDigit())
-                            .foregroundStyle(theme.routeGlowColor)
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
                             .fixedSize()
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .nkLiquidGlass(theme, cornerRadius: 14, prominent: false)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .nkAppleMapsSheetGlass(theme, cornerRadius: 100)
                 }
             }
         }
